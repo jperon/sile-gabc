@@ -1,0 +1,174 @@
+# sile-gabc
+
+Grave du chant grégorien écrit en **GABC** dans [SILE](https://sile-typesetter.org/),
+comme gregoriotex le fait pour LuaLaTeX — mais **sans aucune dépendance à
+TeX/LaTeX/TeX Live**. Le graveur est le portage Lua du moteur
+[exsurge](https://github.com/bbloomf/exsurge) livré par `gabc.koplugin`
+(vendorisé ici, voir `vendor/gabc/NOTICE`).
+
+Testé avec SILE 0.15.13 (LuaJIT).
+
+## Installation
+
+Le paquet se trouve par la variable d'environnement `SILE_PATH`, qui doit
+désigner la racine de ce dépôt (le dossier contenant `packages/`) :
+
+```sh
+export SILE_PATH=/chemin/vers/sile-gabc
+sile examples/demo.sil
+```
+
+SILE cherche alors `packages/gabc/init.lua`. Si `SILE_PATH` n'est pas défini,
+lancer SILE depuis la racine du dépôt suffit (SILE ajoute le répertoire
+courant à ses chemins).
+
+Dépendances à l'exécution :
+
+- SILE 0.15.13 ou compatible (LuaJIT) ;
+- `rsvg-convert` (librsvg) et Ghostscript (`gs`) pour la gravure : voir
+  « Rendu » plus bas. `nix-shell -p librsvg --run 'sile examples/demo.sil'`
+  fournit librsvg ;
+- une police installée que SILE et fontconfig voient tous les deux (par
+  défaut celle du document, par exemple `\font[family=FreeSerif]`).
+
+`make demo` construit `examples/demo.pdf` (sous `nix-shell -p librsvg`).
+
+## Utilisation
+
+```sil
+\begin{document}
+\use[module=packages.gabc]
+\font[family=FreeSerif]
+
+% Code GABC en ligne (en-tête facultatif)
+\gabc{(c4) Al(f)le(g)lú(h)ia.(g) (::)}
+
+% Environnement : le code GABC est du contenu SILE, donc échapper
+% % { } comme dans tout argument SILE (\% \% pour la ligne de séparation)
+\begin[width=80%fw]{gabc}
+name: Sanctus;
+mode: 3;
+\%\%
+(c3) San(f)ctus,(gh) * (.) San(g)ctus,(h) (::)
+\end{gabc}
+
+% Fichier GABC (lu tel quel, en-têtes et %% compris)
+\gabcfile[width=100%fw]{examples/kyrie.gabc}
+\end{document}
+```
+
+Pour du GABC réellement brut (sans échappement), le paquet enregistre aussi
+un gestionnaire `raw` :
+
+```sil
+\begin[type=gabc]{raw}
+name: Kyrie;
+%%
+(c4) Ký(f)ri(g)e(gh) (::)
+\end{raw}
+```
+
+### Options (par commande)
+
+| option | défaut | rôle |
+| --- | --- | --- |
+| `width` | largeur du cadre | largeur de gravure ; mesure SILE (`300pt`, `8cm`) ou pourcentage (`60%`, `60%fw`) |
+| `notescale` | `1` | échelle des neumes (facteur du moteur) |
+| `textscale` | `1` | échelle du texte lyrique (facteur du moteur) |
+| `stafflinecolor` | `#000000` | couleur des lignes de portée (et des accents qui les suivent) ; le noir par défaut n'est pas transmis au moteur, qui garde ses accents de rubrique |
+| `initial` | `auto` | lettrine : `auto` (en-tête `initial-style`), `none`/`0`, `1`, `2` |
+| `cache` | `tmp-gabc` | répertoire de cache ; `none` pour graver à chaque fois |
+| `textfont` | police du document | famille de police des paroles |
+| `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
+
+Réglages globaux, avant ou entre les blocs :
+
+```sil
+\gabcsetup[width=90%fw, notescale=0.95, textscale=1.05,
+           stafflinecolor=#000000, cache=tmp-gabc]
+```
+
+### Erreurs
+
+Une erreur de GABC devient une erreur SILE portant le message lisible du
+moteur (`readable_error`), par exemple :
+
+```
+! GABC invalide : aucune note dans le GABC
+```
+
+## Rendu : le choix, et sa raison mesurée
+
+Le moteur produit un SVG contenant des chemins (`<path>`), des lignes de
+portée (`<line>`), des glyphes référencés par `<use xlink:href="#...">`, des
+transformations de groupe et du texte (`<text>` pour les paroles, la lettrine
+et l'annotation).
+
+Trois voies ont été essayées, dans cet ordre :
+
+1. **Le paquet `svg` de SILE** (`\svg[src=...]`). Sa documentation dit qu'il ne
+   gère que « lines, curves, strokes and fills » (`share/sile/packages/svg/init.lua`,
+   ligne 105). Mesuré sur un SVG du moteur :
+   - `<text>` n'est pas rendu (les paroles, la lettrine et l'annotation
+     disparaissent) ;
+   - les `<use>` et les transformations de groupe non plus : même sans texte,
+     le SVG du moteur sort **blanc** (portées comprises).
+   Il ne suffit donc pas pour le GABC.
+2. **La vectorisation des paroles par le moteur** (`font.outline`, appelée par
+   `gabc_engine.moon` dans `render`). Le seul adaptateur de police qui
+   l'implémente est `gabc_font`, qui dépend de `ffi/freetype`, `fontlist` et
+   d'un `FONTDIR` de KOReader : ces modules ne sont pas disponibles dans le
+   SILE du projet, et les réécrire n'était pas requis pour la v1.
+3. **Conversion externe de chaque système** : `rsvg-convert` lit le SVG
+   complet (texte, `<use>`, transformations, couleurs) et produit un PDF ;
+   Ghostscript le réécrit en PDF 1.3, seule forme que `libtexpdf` accepte pour
+   `\img` (`share/sile/outputters/libtexpdf.lua`, ligne 214 : un PDF cairo 1.7
+   ou un EPS sont rejetés « Invalid image file », un PDF 1.3 passe). Chaque
+   système est ensuite inséré par `\img`.
+
+La v1 utilise donc la voie 3, à la largeur du cadre : le moteur grave en
+unités SVG (1 pt = 96/72 unité, soit 4/3), et l'image est insérée à la largeur
+en points du cadre. Chaque système est une boîte verticale séparée, précédée
+d'une colle extensible et d'une pénalité nulle, pour que les sauts de page
+tombent entre deux systèmes sans jamais couper une portée.
+
+`renderer=sile` force la voie 1 (utile pour un SVG qui n'aurait ni texte, ni
+`<use>`, ni transformation) ; `renderer=rsvg` force la voie 3.
+
+### Cache
+
+La clé est un SHA1 du source GABC, de la largeur, des échelles, de la couleur,
+de la lettrine, de la police et du rendu. Les systèmes gravés sont conservés
+dans `tmp-gabc/<clé>-<n>.pdf` avec un manifeste `<clé>.manifest` : une seconde
+compilation identique ne regrave rien et ne rappelle ni `rsvg-convert` ni
+Ghostscript. `tmp-gabc/` est ignoré par git.
+
+## Développement
+
+```sh
+make demo   # examples/demo.pdf
+make clean  # supprime tmp-gabc/ et examples/demo.pdf
+```
+
+Le cœur vendorisé se charge sous LuaJIT nu :
+
+```sh
+luajit -e 'package.path="vendor/gabc/?.lua;vendor/gabc/?/init.lua;"..package.path;
+  require("gabc_env").set(require "gabc_pure");
+  local e=require "gabc_engine";
+  local svg=assert(e.render("(c4) Ký(f)ri(g)e(gh) (::)", 500, {}));
+  print(#svg)'
+```
+
+## Provenance du moteur
+
+`vendor/gabc/` contient les modules `.lua` du cœur de rendu de
+`gabc.koplugin`, commit `8419292ef49966728371c1890fd96c8956db3326` :
+exsurge compilé, le registre `gabc_env`, l'adaptateur pur `gabc_pure` et ses
+dépendances. Les modules KOReader (`gabc_main`, `gabc_viewer`, `gabc_settings`,
+`gabc_koreader`) ne sont pas inclus. Détail et licences : `vendor/gabc/NOTICE`,
+`vendor/gabc/LICENSE` (MIT) et `vendor/gabc/LICENSE-OFL.txt` (données NABC).
+
+## Licence
+
+MIT, voir `LICENSE`.

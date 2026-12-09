@@ -27,7 +27,6 @@ local gabc_sha1 = require("gabc_sha1")
 
 local VERSION = "sile-gabc/0.1.0"
 local SVG_PER_PT = 96 / 72 -- 1 pt = 4/3 SVG user unit
-local PT_PER_SVG = 72 / 96
 
 -- ---------------------------------------------------------------------------
 -- Settings
