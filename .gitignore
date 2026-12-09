@@ -1,0 +1,6 @@
+# Cache and scratch output of the GABC renderer
+tmp-gabc/
+
+# Generated documents
+examples/*.pdf
+*.pdf
