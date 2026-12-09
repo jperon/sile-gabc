@@ -147,6 +147,7 @@ Ghostscript. `tmp-gabc/` est ignoré par git.
 
 ```sh
 make demo   # examples/demo.pdf
+make check  # charge tous les modules vendorisés sous LuaJIT nu et grave un SVG
 make clean  # supprime tmp-gabc/ et examples/demo.pdf
 ```
 
