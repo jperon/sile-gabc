@@ -214,5 +214,6 @@ Provenance et licences du moteur : `vendor/gabc/README.md`,
 
 ## Licence
 
-MIT, voir `LICENSE`. Les licences du moteur sont celles du sous-module
-(`vendor/gabc/LICENSE`, `vendor/gabc/LICENSE-OFL.txt`).
+Le paquet sile-gabc est sous MIT, voir `LICENSE`. Le moteur gabc-engine
+(`vendor/gabc`) est sous MIT, sauf les glyphes NABC, sous OFL 1.1 : voir
+`vendor/gabc/LICENSE` et `vendor/gabc/LICENSE-OFL.txt`.
