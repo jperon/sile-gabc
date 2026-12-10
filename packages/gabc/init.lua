@@ -27,6 +27,11 @@ local gabc_sha1 = require("gabc_sha1")
 
 local VERSION = "sile-gabc/0.1.0"
 local SVG_PER_PT = 96 / 72 -- 1 pt = 4/3 SVG user unit
+-- Exsurge lays each line out exactly to the requested width: the final bar
+-- and the custos sit flush against the right edge of the SVG, where rsvg
+-- clips them. Keep one staff space (the staff lines are 12 units apart) of
+-- right margin in every system slice.
+local SVG_RIGHT_MARGIN = 12
 
 -- ---------------------------------------------------------------------------
 -- Settings
@@ -288,6 +293,31 @@ end
 -- Engraving and system insertion
 -- ---------------------------------------------------------------------------
 
+-- Widen a slice's viewBox (and width attribute) on the right, so elements
+-- placed at the engraved width are not flush against the clipping edge.
+local function pad_svg_right(svg, margin)
+   local head = svg:match("<svg[^>]*>")
+   if not head then
+      return svg
+   end
+   local width = tonumber(head:match('width="([%d%.]+)"'))
+   local viewbox = head:match('viewBox="([^"]+)"')
+   local minx, miny, viewwidth, viewheight
+   if viewbox then
+      minx, miny, viewwidth, viewheight =
+         viewbox:match("([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
+   end
+   if not (width and minx) then
+      return svg
+   end
+   local new_head = head:gsub('width="[^"]*"', 'width="' .. (width + margin) .. '"', 1)
+   new_head = new_head:gsub('viewBox="[^"]*"',
+      'viewBox="' .. minx .. " " .. miny .. " " ..
+      (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1)
+   local start, stop = svg:find(head, 1, true)
+   return svg:sub(1, start - 1) .. new_head .. svg:sub(stop + 1)
+end
+
 -- Measure, engrave, and cut the score into one SVG slice per system.
 local function engrave(source, width, options)
    gabc_env.set(provider())
@@ -314,7 +344,8 @@ local function engrave(source, width, options)
    local bounds = gabc_engine.system_bounds(lines, height)
    local slices = {}
    for index, bound in ipairs(bounds) do
-      slices[index] = gabc_engine.svg_for_page(svg, bound[1], bound[2])
+      slices[index] = pad_svg_right(
+         gabc_engine.svg_for_page(svg, bound[1], bound[2]), SVG_RIGHT_MARGIN)
    end
    return slices
 end
@@ -394,6 +425,7 @@ local function render_gabc(source, options, self)
       tostring(option(options, "initial")),
       font_family,
       renderer,
+      tostring(SVG_RIGHT_MARGIN),
    }, "\0"))
    local extension = renderer == "sile" and ".svg" or ".pdf"
    self:loadPackage("image")
