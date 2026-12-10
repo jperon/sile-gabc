@@ -336,7 +336,12 @@ local function engrave(source, width, options)
    local initial = option(options, "initial")
    source = force_initial(source, initial)
    local width_svg = width * SVG_PER_PT
-   local svg, lines, err = gabc_engine.render(source, width_svg, render_options)
+   -- The margin is taken from the engraving width, not added to it: the
+   -- padded slice is exactly `width_svg` wide, so the image box stays at
+   -- `width` points.
+   local engrave_svg = math.max(1, width_svg - SVG_RIGHT_MARGIN)
+   local pad = width_svg - engrave_svg
+   local svg, lines, err = gabc_engine.render(source, engrave_svg, render_options)
    if not svg then
       return nil, err
    end
@@ -345,7 +350,7 @@ local function engrave(source, width, options)
    local slices = {}
    for index, bound in ipairs(bounds) do
       slices[index] = pad_svg_right(
-         gabc_engine.svg_for_page(svg, bound[1], bound[2]), SVG_RIGHT_MARGIN)
+         gabc_engine.svg_for_page(svg, bound[1], bound[2]), pad)
    end
    return slices
 end
@@ -474,9 +479,14 @@ local function render_gabc(source, options, self)
       end
    end
 
+   -- Each system is a full-width box. Without this, the paragraph indent
+   -- shifts it right of the frame's left margin and it overflows the frame.
+   SILE.settings:pushState()
+   SILE.settings:set("document.parindent", SILE.types.node.glue())
    for _, path in ipairs(systems) do
       insert_system(path, width, renderer)
    end
+   SILE.settings:popState()
 end
 
 -- ---------------------------------------------------------------------------
