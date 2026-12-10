@@ -1,5 +1,6 @@
--- Loads every vendored module under a bare LuaJIT and engraves a tiny SVG.
--- Reproducible check that vendor/gabc is self-contained (no KOReader module).
+-- Loads every engine module of the vendor/gabc submodule under a bare LuaJIT
+-- and engraves a tiny SVG. Reproducible check that the engine is
+-- self-contained (no KOReader module).
 --
 --   luajit tools/check-vendor.lua
 --
@@ -7,8 +8,12 @@
 
 package.path = "vendor/gabc/?.lua;vendor/gabc/?/init.lua;" .. package.path
 
+-- Only the runtime modules: the top-level ones and the exsurge/ tree. The
+-- submodule also carries test/ and tools/, which are development material
+-- (the specs need their own harness and fixtures, not this package.path).
 local names = {}
-local pipe = assert(io.popen("cd vendor/gabc && find . -name '*.lua' | sort"))
+local pipe = assert(io.popen(
+   "cd vendor/gabc && (find . -maxdepth 1 -name '*.lua'; find ./exsurge -name '*.lua') | sort"))
 for path in pipe:lines() do
    local name = path:gsub("^%./", ""):gsub("%.lua$", ""):gsub("/", ".")
    names[#names + 1] = name
@@ -23,7 +28,7 @@ for _, name in ipairs(names) do
       io.stderr:write("FAIL " .. name .. ": " .. tostring(err) .. "\n")
    end
 end
-print(string.format("%d vendored modules, %d failure(s)", #names, failures))
+print(string.format("%d engine modules, %d failure(s)", #names, failures))
 
 require("gabc_env").set(require "gabc_pure")
 local engine = require "gabc_engine"

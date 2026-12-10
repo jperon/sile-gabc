@@ -1,9 +1,10 @@
 -- sile-gabc: Gregorian chant from GABC for SILE.
 --
--- The engraver is the pure Lua/MoonScript port of exsurge vendored in
--- vendor/gabc (see vendor/gabc/NOTICE). This package is only the SILE
--- integration: it measures text with SILE's own shaper (so the SVG text and
--- SILE agree on the font), engraves at the current frame width, splits the
+-- The engraver is the pure Lua/MoonScript port of exsurge in the
+-- vendor/gabc submodule (gabc-engine, see vendor/gabc/README.md). This
+-- package is only the SILE integration: it measures text with SILE's own
+-- shaper (so the SVG text and SILE agree on the font), engraves at the
+-- current frame width, splits the
 -- score by system, and inserts each system as its own vertical box.
 --
 -- SVG user units are CSS pixels (1 px = 1/96 in); SILE works in points

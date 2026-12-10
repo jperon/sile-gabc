@@ -1,10 +1,14 @@
 SILE ?= sile
 LUAJIT ?= luajit
 
-demo:
+# The engine is the vendor/gabc submodule; fetch it on first use.
+vendor/gabc/gabc_engine.lua:
+	git submodule update --init vendor/gabc
+
+demo: vendor/gabc/gabc_engine.lua
 	$(SILE) examples/demo.sil
 
-check:
+check: vendor/gabc/gabc_engine.lua
 	timeout 120 prlimit --as=4000000000 $(LUAJIT) tools/check-vendor.lua
 
 clean:

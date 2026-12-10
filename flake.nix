@@ -1,6 +1,10 @@
 {
   description = "sile-gabc: Gregorian chant from GABC for SILE";
 
+  # A flake only sees a submodule's content when it asks for it (Nix >= 2.27).
+  # vendor/gabc is the gabc-engine submodule, so the build needs it.
+  inputs.self.submodules = true;
+
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = { self, nixpkgs }:
@@ -22,7 +26,13 @@
             installPhase = ''
               mkdir -p $out/share/sile/packages/gabc $out/share/sile/vendor/gabc $out/bin
               cp -r packages/gabc/. $out/share/sile/packages/gabc/
-              cp -r vendor/gabc/. $out/share/sile/vendor/gabc/
+              # Runtime modules of the engine submodule only: .moon sources,
+              # their .lua.sha256 sidecars, test/ and tools/ are development
+              # material, never loaded by SILE. The licences and the engine
+              # README stay with the modules they document.
+              (cd vendor/gabc && find . -name '*.lua' -exec install -D -m644 {} $out/share/sile/vendor/gabc/{} \;)
+              install -m644 vendor/gabc/LICENSE vendor/gabc/LICENSE-OFL.txt \
+                vendor/gabc/README.md $out/share/sile/vendor/gabc/
               makeWrapper ${pkgs.sile}/bin/sile $out/bin/sile \
                 --set SILE_PATH $out/share/sile \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.librsvg pkgs.ghostscript ]}

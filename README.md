@@ -3,12 +3,21 @@
 Grave du chant grégorien écrit en **GABC** dans [SILE](https://sile-typesetter.org/),
 comme gregoriotex le fait pour LuaLaTeX — mais **sans aucune dépendance à
 TeX/LaTeX/TeX Live**. Le graveur est le portage Lua du moteur
-[exsurge](https://github.com/bbloomf/exsurge) livré par `gabc.koplugin`
-(vendorisé ici, voir `vendor/gabc/NOTICE`).
+[exsurge](https://github.com/bbloomf/exsurge) extrait de `gabc.koplugin`,
+développé dans son propre dépôt [gabc-engine](https://github.com/jperon/gabc-engine)
+et intégré ici comme sous-module Git à `vendor/gabc`.
 
 Testé avec SILE 0.15.13 (LuaJIT).
 
 ## Installation
+
+Le moteur est un sous-module : après un clone, l'initialiser une fois.
+
+```sh
+git clone --recursive <url-du-dépôt>
+# ou, dans un clone existant :
+git submodule update --init
+```
 
 Avec Nix (flake fourni : nixpkgs `nixos-unstable`, Linux et macOS) :
 
@@ -166,7 +175,7 @@ Ghostscript. `tmp-gabc/` est ignoré par git.
 
 ```sh
 make demo   # examples/demo.pdf
-make check  # charge tous les modules vendorisés sous LuaJIT nu et grave un SVG
+make check  # charge les modules du sous-module vendor/gabc sous LuaJIT nu et grave un SVG
 make clean  # supprime tmp-gabc/ et examples/demo.pdf
 ```
 
@@ -182,13 +191,17 @@ luajit -e 'package.path="vendor/gabc/?.lua;vendor/gabc/?/init.lua;"..package.pat
 
 ## Provenance du moteur
 
-`vendor/gabc/` contient les modules `.lua` du cœur de rendu de
-`gabc.koplugin`, commit `8419292ef49966728371c1890fd96c8956db3326` :
-exsurge compilé, le registre `gabc_env`, l'adaptateur pur `gabc_pure` et ses
-dépendances. Les modules KOReader (`gabc_main`, `gabc_viewer`, `gabc_settings`,
-`gabc_koreader`) ne sont pas inclus. Détail et licences : `vendor/gabc/NOTICE`,
+`vendor/gabc/` est le sous-module [gabc-engine](https://github.com/jperon/gabc-engine)
+(voir `.gitmodules`), le cœur de rendu extrait de `gabc.koplugin` : exsurge,
+le registre `gabc_env`, l'adaptateur pur `gabc_pure` et ses dépendances
+(`gabc_ortho`, `gabc_norm`, `gabc_latin`, `gabc_tones`, …). Les modules
+KOReader (`gabc_main`, `gabc_viewer`, `gabc_settings`, `gabc_koreader`) ne
+sont pas inclus. Le sous-module contient ses sources `.moon`, ses `.lua`
+compilés, ses tests et son outillage ; SILE ne charge que les `.lua`.
+Provenance et licences du moteur : `vendor/gabc/README.md`,
 `vendor/gabc/LICENSE` (MIT) et `vendor/gabc/LICENSE-OFL.txt` (données NABC).
 
 ## Licence
 
-MIT, voir `LICENSE`.
+MIT, voir `LICENSE`. Les licences du moteur sont celles du sous-module
+(`vendor/gabc/LICENSE`, `vendor/gabc/LICENSE-OFL.txt`).
