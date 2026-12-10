@@ -4,7 +4,7 @@ Provenance
 The Lua modules in this directory come from gabc.koplugin, the
 MoonScript/LuaJIT port of exsurge used by the KOReader GABC viewer:
 
-    /home/jacques/programmes/liseuse/koreader/custom_plugins/gabc.koplugin
+    https://github.com/jperon/gabc.koplugin
     commit 8419292ef49966728371c1890fd96c8956db3326
 
 Files copied unmodified (compiled .lua only):
