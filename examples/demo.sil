@@ -17,4 +17,7 @@ Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni grego
 
 \gabcfile[width=90%fw]{examples/kyrie.gabc}
 
+% orthographe : livres de 1962 par défaut, ou celle de la partition
+\gabc[orthography=original]{(c4) cœ(f)li.(g) (::)}
+
 \end{document}

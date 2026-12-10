@@ -108,12 +108,23 @@ name: Kyrie;
 | `cache` | `tmp-gabc` | répertoire de cache ; `none` pour graver à chaque fois |
 | `textfont` | police du document | famille de police des paroles |
 | `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
+| `orthography` | `1962` | orthographe latine du texte lyrique : `1962` (`cœli` → `cæli`, `numquam` → `nunquam`…) ou `original` (celle du GABC) |
 
 Réglages globaux, avant ou entre les blocs :
 
 ```sil
 \gabcsetup[width=90%fw, notescale=0.95, textscale=1.05,
-           stafflinecolor=#000000, cache=tmp-gabc]
+           stafflinecolor=#000000, cache=tmp-gabc, orthography=1962]
+```
+
+Exemple d'orthographe :
+
+```sil
+% orthographe des livres de 1962 (défaut) : « cœli » est gravé « cæli »
+\gabc{(c4) cœ(f)li.(g) (::)}
+
+% orthographe d'origine de la partition
+\gabc[orthography=original]{(c4) cœ(f)li.(g) (::)}
 ```
 
 ### Erreurs
@@ -166,10 +177,10 @@ tombent entre deux systèmes sans jamais couper une portée.
 ### Cache
 
 La clé est un SHA1 du source GABC, de la largeur, des échelles, de la couleur,
-de la lettrine, de la police et du rendu. Les systèmes gravés sont conservés
-dans `tmp-gabc/<clé>-<n>.pdf` avec un manifeste `<clé>.manifest` : une seconde
-compilation identique ne regrave rien et ne rappelle ni `rsvg-convert` ni
-Ghostscript. `tmp-gabc/` est ignoré par git.
+de la lettrine, de l'orthographe, de la police et du rendu. Les systèmes
+gravés sont conservés dans `tmp-gabc/<clé>-<n>.pdf` avec un manifeste
+`<clé>.manifest` : une seconde compilation identique ne regrave rien et ne
+rappelle ni `rsvg-convert` ni Ghostscript. `tmp-gabc/` est ignoré par git.
 
 ## Développement
 
