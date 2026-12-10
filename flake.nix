@@ -26,11 +26,13 @@
             installPhase = ''
               mkdir -p $out/share/sile/packages/gabc $out/share/sile/vendor/gabc $out/bin
               cp -r packages/gabc/. $out/share/sile/packages/gabc/
-              # Runtime modules of the engine submodule only: .moon sources,
-              # their .lua.sha256 sidecars, test/ and tools/ are development
-              # material, never loaded by SILE. The licences and the engine
-              # README stay with the modules they document.
-              (cd vendor/gabc && find . -name '*.lua' -exec install -D -m644 {} $out/share/sile/vendor/gabc/{} \;)
+              # Runtime modules of the engine submodule only (root and
+              # exsurge/): .moon sources, their .lua.sha256 sidecars, test/
+              # and tools/ are development material, never loaded by SILE.
+              # The licences and the engine README stay with the modules
+              # they document.
+              (cd vendor/gabc && find . -maxdepth 1 -name '*.lua' -exec install -D -m644 {} $out/share/sile/vendor/gabc/{} \;)
+              (cd vendor/gabc && find ./exsurge -name '*.lua' -exec install -D -m644 {} $out/share/sile/vendor/gabc/{} \;)
               install -m644 vendor/gabc/LICENSE vendor/gabc/LICENSE-OFL.txt \
                 vendor/gabc/README.md $out/share/sile/vendor/gabc/
               makeWrapper ${pkgs.sile}/bin/sile $out/bin/sile \
