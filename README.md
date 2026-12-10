@@ -10,8 +10,27 @@ Testé avec SILE 0.15.13 (LuaJIT).
 
 ## Installation
 
-Le paquet se trouve par la variable d'environnement `SILE_PATH`, qui doit
-désigner la racine de ce dépôt (le dossier contenant `packages/`) :
+Avec Nix (flake fourni : nixpkgs `nixos-unstable`, Linux et macOS) :
+
+```sh
+# exécution ponctuelle du binaire enveloppé
+nix run . -- examples/demo.sil
+
+# installation dans le profil
+nix profile install .
+
+# environnement de développement (sile, librsvg, ghostscript, poppler-utils)
+nix develop
+```
+
+Le paquet s'installe sous `$out/share/sile/packages/gabc` et
+`$out/share/sile/vendor/gabc` ; le wrapper `bin/sile` positionne `SILE_PATH`
+vers `$out/share/sile` et met `rsvg-convert` (librsvg) et `gs` (Ghostscript)
+dans le `PATH`. `nix build` puis `./result/bin/sile examples/demo.sil` suffit
+donc, hors devShell.
+
+Sans Nix, le paquet se trouve par la variable d'environnement `SILE_PATH`,
+qui doit désigner la racine de ce dépôt (le dossier contenant `packages/`) :
 
 ```sh
 export SILE_PATH=/chemin/vers/sile-gabc
@@ -26,12 +45,12 @@ Dépendances à l'exécution :
 
 - SILE 0.15.13 ou compatible (LuaJIT) ;
 - `rsvg-convert` (librsvg) et Ghostscript (`gs`) pour la gravure : voir
-  « Rendu » plus bas. `nix-shell -p librsvg --run 'sile examples/demo.sil'`
-  fournit librsvg ;
+  « Rendu » plus bas ;
 - une police installée que SILE et fontconfig voient tous les deux (par
   défaut celle du document, par exemple `\font[family=FreeSerif]`).
 
-`make demo` construit `examples/demo.pdf` (sous `nix-shell -p librsvg`).
+`make demo` construit `examples/demo.pdf` avec le `sile` du `PATH` (dans le
+devShell : `nix develop --command make demo`).
 
 ## Utilisation
 

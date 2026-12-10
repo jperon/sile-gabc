@@ -4,3 +4,6 @@ tmp-gabc/
 # Generated documents
 examples/*.pdf
 *.pdf
+
+# Nix build output
+result
