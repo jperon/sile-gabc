@@ -1,0 +1,3 @@
+[submodule "vendor/gabc"]
+	path = vendor/gabc
+	url = https://github.com/jperon/gabc-engine.git
