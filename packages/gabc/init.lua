@@ -48,6 +48,7 @@ function package:declareSettings()
       { "gabc.initial", "string or nil", nil, "Force the drop cap: auto, none, 1 or 2 lines" },
       { "gabc.textfont", "string", "", "Font family for the lyrics; empty = document font" },
       { "gabc.renderer", "string", "auto", "auto, rsvg or sile (SVG renderer)" },
+      { "gabc.orthography", "string", "1962", "Latin orthography: 1962 (default) or original" },
    }
    for _, declaration in ipairs(declarations) do
       SILE.settings:declare({
@@ -239,6 +240,20 @@ local function number_option(options, name, default)
    return tonumber(value) or default
 end
 
+-- The engine applies the 1962 orthography (cœli -> cæli, numquam ->
+-- nunquam, ...) to the lyric text by default; `original` keeps the spelling
+-- of the GABC source. Passed through render_opts, which takes precedence
+-- over the engine's own global flag.
+local function orthography_1962(options)
+   local value = tostring(option(options, "orthography") or "1962")
+   if value == "1962" then
+      return true
+   elseif value == "original" then
+      return false
+   end
+   SU.error("gabc: invalid orthography value '" .. value .. "' (1962 or original)")
+end
+
 local function cache_directory(options)
    local directory = option(options, "cache")
    if not directory or directory == "" or directory == "none" or directory == "false" then
@@ -328,6 +343,7 @@ local function engrave(source, width, options)
    local color = option(options, "stafflinecolor")
    local render_options = {
       text_font = option(options, "textfont"),
+      orthography_1962 = orthography_1962(options),
    }
    -- The engine's default is already black lines with rubric accents; only
    -- forward an explicit non-black colour so the red accents survive.
@@ -431,6 +447,7 @@ local function render_gabc(source, options, self)
       tostring(option(options, "initial")),
       font_family,
       renderer,
+      tostring(orthography_1962(options)),
       tostring(SVG_RIGHT_MARGIN),
    }, "\0"))
    local extension = renderer == "sile" and ".svg" or ".pdf"
@@ -540,6 +557,7 @@ function package:registerCommands()
          initial = "initial",
          textfont = "textfont",
          renderer = "renderer",
+         orthography = "orthography",
       }
       for name, value in pairs(options) do
          local setting = names[name]
@@ -560,7 +578,8 @@ The \autodoc:package{gabc} package engraves Gregorian chant written in GABC:
 Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{textscale}, \autodoc:parameter{stafflinecolor},
 \autodoc:parameter{initial}, \autodoc:parameter{cache},
-\autodoc:parameter{textfont} and \autodoc:parameter{renderer}.
+\autodoc:parameter{textfont}, \autodoc:parameter{renderer} and
+\autodoc:parameter{orthography}.
 \end{document}
 ]]
 
