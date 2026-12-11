@@ -216,11 +216,20 @@ lignes couvertes (`initialheight` les fixe toujours) :
 décalages ne les remplacent pas : ils transforment l'image dessinée.
 
 L'habillage suit la géométrie réellement dessinée : position et échelle de
-l'image. Si la lettrine descend sous les lignes qu'elle couvre, augmenter
-`initialheight`. Le rendu `renderer=sile` insère le SVG à sa largeur
-naturelle : le débord à gauche n'y est pas dessiné (utiliser le rendu par
-défaut). Pour que le masque couvre toute l'encre visible, baisser
-`initialthreshold` (la démo utilise `1`) et laisser `initialopening` à `0`.
+l'image. L'annotation de mode est centrée sur cette même géométrie (et non
+sur la boîte de mise en page d'origine du moteur) ; une lettrine texte garde
+le placement du moteur. Si la lettrine descend sous les lignes qu'elle
+couvre, augmenter `initialheight`. Pour que le masque couvre toute l'encre
+visible, baisser `initialthreshold` (la démo utilise `1`) et laisser
+`initialopening` à `0`.
+
+Le rendu `renderer=sile` s'appuie sur le paquet `svg` de SILE, qui insère le
+SVG à sa largeur naturelle avec un moteur minimal (traits, courbes,
+remplissages) : les éléments `<image>` de la lettrine image sont ignorés, et
+le débord à gauche n'a pas de placement propre. Le corriger demanderait de
+dessiner l'image hors du SVG (en réimplémentant la géométrie du moteur) ou
+d'étendre le rendu SVG de SILE ; utiliser le rendu par défaut
+(rsvg/Ghostscript) pour une lettrine image.
 
 Avec une lettrine de trois lignes, le P enluminé est décalé dans la marge
 gauche et chaque système commence après l'encre de sa bande ; l'ouverture du

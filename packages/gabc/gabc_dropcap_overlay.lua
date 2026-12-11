@@ -18,6 +18,7 @@
 
 local Drawing = require("exsurge.drawing")
 local DropCapImage = Drawing.DropCapImage
+local Annotation = Drawing.Annotation
 local QuickSvg = Drawing.QuickSvg
 
 local state = {
@@ -25,6 +26,8 @@ local state = {
    x = { value = 0, unit = "staff" },
    y = { value = 0, unit = "staff" },
    left = 0, -- left overflow of the drawn image, in SVG units
+   center = nil, -- horizontal centre of the drawn image, in SVG units
+   annotationShift = nil, -- x shift applied to the mode annotation
 }
 
 local function is_ink(value)
@@ -150,6 +153,7 @@ DropCapImage.createSvgFragment = function(self, _ctxt)
    end
    local geometry = draw_geometry(self)
    state.left = math.max(state.left, -geometry.left)
+   state.center = geometry.left + geometry.width / 2
    local attributes = {
       { "x", geometry.left },
       { "y", self.bounds.y - geometry.origin + geometry.yoffset },
@@ -161,12 +165,36 @@ DropCapImage.createSvgFragment = function(self, _ctxt)
    return QuickSvg.createFragment("image", attributes, "")
 end
 
+-- The engine centres the mode annotation over the layout box of the initial
+-- (staffLeft / 2), which ignores the image scale and the x offset. Centre it
+-- over the image as drawn instead. The annotation is drawn after the drop cap
+-- in the first system, so the geometry above is known here. A text drop cap
+-- never draws a DropCapImage: nothing changes for it.
+local original_annotation_fragment = Annotation.createSvgFragment
+Annotation.createSvgFragment = function(self, ctxt)
+   if state.center == nil then
+      return original_annotation_fragment(self, ctxt)
+   end
+   if state.annotationShift == nil then
+      state.annotationShift = state.center - self.bounds.x
+   end
+   local x = self.bounds.x
+   self.bounds.x = x + state.annotationShift
+   -- The annotation may reach further left than the image.
+   state.left = math.max(state.left, self.bounds.width / 2 - self.bounds.x)
+   local fragment = original_annotation_fragment(self, ctxt)
+   self.bounds.x = x
+   return fragment
+end
+
 return {
    configure = function(options)
       state.scale = options and options.scale or 1
       state.x = (options and options.x) or { value = 0, unit = "staff" }
       state.y = (options and options.y) or { value = 0, unit = "staff" }
       state.left = 0
+      state.center = nil
+      state.annotationShift = nil
    end,
    left_overflow = function()
       return state.left
@@ -176,5 +204,7 @@ return {
       state.x = { value = 0, unit = "staff" }
       state.y = { value = 0, unit = "staff" }
       state.left = 0
+      state.center = nil
+      state.annotationShift = nil
    end,
 }
