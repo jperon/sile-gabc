@@ -40,11 +40,4 @@ Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni grego
 \smallskip
 \gabcfile[width=90%fw]{examples/laetare-jerusalem.gabc}
 
-\bigskip
-Lettrine sur trois lignes :
-
-\begin[width=50%fw, initial=3]{gabc}
-(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)
-\end{gabc}
-
 \end{document}
