@@ -108,6 +108,11 @@ name: Kyrie III;
 | `initialimage` | | lettrine en image : chemin d'un PNG (ou données PNG brutes), à la place de la lettre |
 | `initialmargin` | padding de la lettrine | écart après l'encre de l'image, en interlignes de portée |
 | `initialheight` | `initial` | hauteur de l'image en lignes de chant ; les lignes suivantes reprennent la pleine largeur |
+| `initialthreshold` | `128` | seuil d'encre (0–255) du masque de la lettrine image : niveau alpha, ou `255 - luminance` pour une image sans alpha |
+| `initialopening` | `0` | rayon d'ouverture morphologique du masque, en fraction de la hauteur de l'image : retire les traits plus fins que ce rayon |
+| `initialscale` | `1` | échelle de la lettrine image, indépendante du nombre de lignes couvertes (facteur, ou pourcentage : `0.8`, `80%`) |
+| `initialxoffset` | `0` | décalage horizontal de la lettrine image : nombre nu en interlignes de portée, longueur SILE (`-1cm`) ou pourcentage de sa largeur ; négatif = vers la gauche, en débord dans la marge |
+| `initialyoffset` | `0` | décalage vertical de la lettrine image, mêmes unités ; positif = vers le bas |
 | `cache` | `tmp-gabc` | répertoire de cache ; `none` pour graver à chaque fois |
 | `textfont` | police du document | famille de police des paroles |
 | `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
@@ -183,16 +188,70 @@ la largeur d'encre de sa bande, plus `initialmargin` (en interlignes), au lieu
 de la largeur de la boîte entière. `initialheight` fixe la hauteur de l'image
 en lignes (par défaut celle de `initial`).
 
+Le masque se règle par deux options, sans toucher à l'image affichée :
+
+- `initialthreshold` (0–255, défaut `128`) : niveau d'encre retenu, sur
+  l'alpha si l'image en a un, sinon sur `255 - luminance` ;
+- `initialopening` (défaut `0`) : rayon d'une ouverture morphologique du
+  masque, en fraction de la hauteur de l'image. L'ouverture (érosion puis
+  dilatation) retire les traits plus fins que ce rayon et garde les parties
+  épaisses de la lettre : un rinceau qui déborde à droite ne repousse plus le
+  texte d'un système entier.
+
+La taille et la position de l'image se règlent sans changer le nombre de
+lignes couvertes (`initialheight` les fixe toujours) :
+
+- `initialscale` : facteur appliqué à la lettrine dessinée (`0.8`, `80%`) ;
+- `initialxoffset` et `initialyoffset` : décalages horizontal et vertical.
+  Un nombre nu est en interlignes de portée (comme les dimensions du
+  moteur), une longueur SILE (`-1cm`, `12pt`) est convertie, et un
+  pourcentage est une fraction de la largeur (x) ou de la hauteur (y)
+  dessinée de l'image. En x, une valeur négative pousse la lettrine vers la
+  gauche, en débord dans la marge : la tranche SVG est élargie à gauche puis
+  posée décalée, donc les systèmes ne bougent pas. En y, une valeur positive
+  descend la lettrine.
+
+`initialheight` règle le nombre de lignes couvertes et `afterinitialshift`
+(dimension du moteur) l'espace autour de la lettrine ; `initialscale` et les
+décalages ne les remplacent pas : ils transforment l'image dessinée.
+
+L'habillage suit la géométrie réellement dessinée : position et échelle de
+l'image. Si la lettrine descend sous les lignes qu'elle couvre, augmenter
+`initialheight`. Le rendu `renderer=sile` insère le SVG à sa largeur
+naturelle : le débord à gauche n'y est pas dessiné (utiliser le rendu par
+défaut). Pour que le masque couvre toute l'encre visible, baisser
+`initialthreshold` (la démo utilise `1`) et laisser `initialopening` à `0`.
+
+Avec une lettrine de trois lignes, le P enluminé est décalé dans la marge
+gauche et chaque système commence après l'encre de sa bande ; l'ouverture du
+masque reste nulle pour ne retirer aucun rinceau visible.
+
 ```sil
-% lettrine de trois lignes, puis lettrine en image avec marge
+% lettrine de trois lignes, puis lettrine en image
 \gabc[initial=3]{(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)}
-\gabc[initial=3, initialimage=examples/lettrine.png, initialmargin=2]{
+\gabc[initial=3, initialopening=0, initialthreshold=1, initialxoffset=-5,
+      initialimage=examples/lettrine-puer-natus.png]{
   (c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)
 }
 ```
 
+L'image est lue en **PNG** uniquement : le décodeur du paquet est en Lua pur
+(le zlib fourni avec SILE décompresse les données). Pour une autre source
+(WebP, JPEG…), la convertir une fois à l'avance, par exemple avec ImageMagick
+de nixpkgs, puis lui donner le chemin du PNG :
+
+```sh
+magick source.webp -trim -colors 64 -strip \
+  -define png:compression-level=9 lettrine.png
+```
+
+La lettrine de la démo, `examples/lettrine-puer-natus.png` (864 × 1151,
+191 Ko), vient de `P.webp` par cette commande.
+
 Les noms d'options du moteur sont acceptés comme alias : `initial-style`
-(pour `initial`), `initial-image`, `initial-margin` et `initial-height`.
+(pour `initial`), `initial-image`, `initial-margin`, `initial-height`,
+`initial-threshold`, `initial-opening`, `initial-scale`, `initial-x-offset`
+et `initial-y-offset`.
 
 ### Erreurs
 
@@ -206,13 +265,15 @@ moteur (`readable_error`), par exemple :
 ## Exemples réels (GregoBase)
 
 La démo grave trois transcriptions issues de GregoBase, avec l'orthographe
-d'origine de la partition (`orthography=original`) :
+de 1962 appliquée par défaut (`orthography=original` garde celle de la
+partition ; un exemple figure plus haut dans la démo) :
 
 - [Puer natus est — Solesmes 1961, signes rythmiques (GregoBase 72)](https://gregobase.selapa.net/chant.php?id=72),
   édition Solesmes 1961 (Graduale Romanum p. 33 / Liber Usualis p. 408),
   transcription d'Andrew Hinkley, relecture de Benjamin George, CC0
-  (`examples/puer-natus.gabc`) ; la [version Vatican 1908 sans signes
-  rythmiques (GregoBase 1403)](https://gregobase.selapa.net/chant.php?id=1403)
+  (`examples/puer-natus.gabc`) ; la démo l'orne d'une lettrine image de
+  trois lignes (`examples/lettrine-puer-natus.png`) ; la [version Vatican
+  1908 sans signes rythmiques (GregoBase 1403)](https://gregobase.selapa.net/chant.php?id=1403)
   n'est plus celle utilisée dans la démo ;
 - [Kyrie III (GregoBase 8198)](https://gregobase.selapa.net/chant.php?id=8198),
   transcription de Mateusz Ciesiółka (`examples/kyrie-iii.gabc`) ;
@@ -223,6 +284,12 @@ d'origine de la partition (`orthography=original`) :
   et non une édition Solesmes officielle.
 
 Transcriptions sous [CC0 1.0](https://gregobase.selapa.net/?page_id=2).
+
+La lettrine du Puer natus, `examples/lettrine-puer-natus.png`, est convertie
+du fichier `P.webp` fourni hors dépôt (non suivi par git). Ses métadonnées
+EXIF n'indiquent que : 864 × 1152 px, alpha, orientation 1, logiciel
+« Picasa », identifiant d'image `b66abec8daa03ca40000000000000000` ; aucun
+auteur ni aucune licence. Provenance à préciser.
 
 ## Rendu : le choix, et sa raison mesurée
 
