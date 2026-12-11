@@ -173,7 +173,7 @@ moteur (`readable_error`), par exemple :
 
 ## Exemples réels (GregoBase)
 
-La démo grave deux transcriptions issues de GregoBase, avec l'orthographe
+La démo grave trois transcriptions issues de GregoBase, avec l'orthographe
 d'origine de la partition (`orthography=original`) :
 
 - [Puer natus est — Solesmes 1961, signes rythmiques (GregoBase 72)](https://gregobase.selapa.net/chant.php?id=72),
@@ -183,7 +183,12 @@ d'origine de la partition (`orthography=original`) :
   rythmiques (GregoBase 1403)](https://gregobase.selapa.net/chant.php?id=1403)
   n'est plus celle utilisée dans la démo ;
 - [Kyrie III (GregoBase 8198)](https://gregobase.selapa.net/chant.php?id=8198),
-  transcription de Mateusz Ciesiółka (`examples/kyrie-iii.gabc`).
+  transcription de Mateusz Ciesiółka (`examples/kyrie-iii.gabc`) ;
+- [Laetare Jerusalem (GregoBase 18406)](https://gregobase.selapa.net/chant.php?id=18406),
+  Graduale Romanum, Solesmes, 1974, p. 108, transcription de Christopher Jasper,
+  CC0 (`examples/laetare-jerusalem.gabc`) ; le NABC est celui de la version
+  « Triplex/Improved » de GregoBase (écriture d'Einsiedeln / restaurations),
+  et non une édition Solesmes officielle.
 
 Transcriptions sous [CC0 1.0](https://gregobase.selapa.net/?page_id=2).
 
