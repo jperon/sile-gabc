@@ -20,4 +20,18 @@ Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni grego
 % orthographe : livres de 1962 par défaut, ou celle de la partition
 \gabc[orthography=original]{(c4) cœ(f)li.(g) (::)}
 
+\smallskip
+Lettrine sur trois lignes :
+
+\begin[width=50%fw, initial=3]{gabc}
+(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)
+\end{gabc}
+
+\smallskip
+Lettrine en image (cercle), habillage adaptatif :
+
+\begin[width=50%fw, initial=3, initialimage=examples/lettrine.png]{gabc}
+(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)
+\end{gabc}
+
 \end{document}
