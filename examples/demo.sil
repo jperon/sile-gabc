@@ -20,7 +20,7 @@ Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni grego
 
 % dimensions du moteur : portée réduite et espacement entre mots élargi
 % (les longueurs SILE comme 1mm sont converties pour le moteur)
-\gabc[staffsize=0.8, interwordspacenotes=1mm]{(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)}
+\gabc[width=90%fw, staffsize=0.8, interwordspacenotes=1mm]{(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)}
 
 \smallskip
 \center{\font[size=12pt]{Puer natus est — Solesmes 1961, signes rythmiques (GregoBase 72)}}
@@ -28,7 +28,7 @@ Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni grego
 % lettrine image : le P enluminé, haut de trois lignes (habillage adaptatif).
 % L'ouverture du masque reste à 0 : chaque encre visible du P compte.
 % Le P déborde à gauche dans la marge (initialxoffset négatif).
-\gabcfile[width=90%fw, initial=3, initialopening=0, initialthreshold=1, initialxoffset=-5, initialimage=examples/lettrine-puer-natus.png]{examples/puer-natus.gabc}
+\gabcfile[initial=3, initialopening=0, initialthreshold=128, initialxoffset=-2, initialimage=examples/lettrine-puer-natus.png]{examples/puer-natus.gabc}
 
 \bigskip
 \center{\font[size=12pt]{Kyrie III (GregoBase 8198)}}
