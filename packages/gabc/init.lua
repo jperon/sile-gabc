@@ -32,7 +32,7 @@ local dimension_defs = require("exsurge.dimensions").defs
 _G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
 local dropcap_overlay = require("gabc_dropcap_overlay")
 
-local VERSION = "sile-gabc/0.1.2"
+local VERSION = "sile-gabc/0.1.3"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
 -- transparency and flattens a page containing an image with alpha (the drop
 -- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
@@ -61,7 +61,7 @@ function package:declareSettings()
       { "gabc.initialheight", "number or nil", nil, "Drop cap image height in lines; default: initial" },
       { "gabc.initialthreshold", "number or nil", nil, "Ink threshold (0-255) for the drop cap image mask" },
       { "gabc.initialopening", "number or nil", nil, "Drop cap mask opening radius, as a fraction of the image height" },
-      { "gabc.initialscale", "number or nil", nil, "Scale of the drop cap image, independent of its height in lines" },
+      { "gabc.initialscale", "string or number or nil", nil, "Scale of the drop cap image, independent of its height in lines" },
       { "gabc.initialxoffset", "string or number or nil", nil, "Horizontal offset of the drop cap image; negative = left" },
       { "gabc.initialyoffset", "string or number or nil", nil, "Vertical offset of the drop cap image; positive = down" },
       { "gabc.textfont", "string", "", "Font family for the lyrics; empty = document font" },
@@ -1318,6 +1318,11 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
 \autodoc:parameter{interwordspacenotes}, ...; see the README).
+\autodoc:parameter{initialscale} scales the image drop cap independently of
+the lines it covers; \autodoc:parameter{initialxoffset} and
+\autodoc:parameter{initialyoffset} shift it (negative x = left, positive y =
+down). A bare number is in staff intervals; a SILE length or a percentage of
+the drawn image size is accepted too. The wrap follows the drawn image.
 \end{document}
 ]]
 

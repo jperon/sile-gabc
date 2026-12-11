@@ -111,10 +111,14 @@ DropCapImage.updateIndents = function(self)
    -- A positive y offset moves the image down: the line bands then sit
    -- higher in the image.
    local shift = geometry.yoffset / image_scale
+   -- The systems are not guaranteed to be evenly spaced inside the image:
+   -- widen each band a little so a line whose extent crosses a boundary
+   -- still clears the ink of the neighbouring band.
+   local overlap = band * 0.1
    state.left = math.max(state.left, -geometry.left)
    for band_index = 1, lines do
-      local lower = (band_index - 1) * band - shift
-      local upper = band_index * band - shift
+      local lower = (band_index - 1) * band - shift - overlap
+      local upper = band_index * band - shift + overlap
       local y0 = math.max(1, math.floor(lower) + 1)
       local y1 = math.min(image_height, math.ceil(upper))
       -- Below the last covered line no band exists: keep every remaining

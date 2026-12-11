@@ -28,7 +28,7 @@ Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni grego
 % lettrine image : le P enluminé, haut de trois lignes (habillage adaptatif).
 % L'ouverture du masque reste à 0 : chaque encre visible du P compte.
 % Le P déborde à gauche dans la marge (initialxoffset négatif).
-\gabcfile[width=90%fw, initial=3, initialopening=0, initialxoffset=-2, initialimage=examples/lettrine-puer-natus.png]{examples/puer-natus.gabc}
+\gabcfile[width=90%fw, initial=3, initialopening=0, initialthreshold=1, initialxoffset=-5, initialimage=examples/lettrine-puer-natus.png]{examples/puer-natus.gabc}
 
 \bigskip
 \center{\font[size=12pt]{Kyrie III (GregoBase 8198)}}
