@@ -27,6 +27,10 @@ local gabc_engine = require("gabc_engine")
 local gabc_sha1 = require("gabc_sha1")
 -- Named layout dimensions of the engine (exsurge/dimensions.moon).
 local dimension_defs = require("exsurge.dimensions").defs
+-- Position/size options of the image drop cap, applied to the vendored
+-- engine at runtime (the submodule is never edited).
+_G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
+local dropcap_overlay = require("gabc_dropcap_overlay")
 
 local VERSION = "sile-gabc/0.1.2"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
@@ -57,6 +61,9 @@ function package:declareSettings()
       { "gabc.initialheight", "number or nil", nil, "Drop cap image height in lines; default: initial" },
       { "gabc.initialthreshold", "number or nil", nil, "Ink threshold (0-255) for the drop cap image mask" },
       { "gabc.initialopening", "number or nil", nil, "Drop cap mask opening radius, as a fraction of the image height" },
+      { "gabc.initialscale", "number or nil", nil, "Scale of the drop cap image, independent of its height in lines" },
+      { "gabc.initialxoffset", "string or number or nil", nil, "Horizontal offset of the drop cap image; negative = left" },
+      { "gabc.initialyoffset", "string or number or nil", nil, "Vertical offset of the drop cap image; positive = down" },
       { "gabc.textfont", "string", "", "Font family for the lyrics; empty = document font" },
       { "gabc.renderer", "string", "auto", "auto, rsvg or sile (SVG renderer)" },
       { "gabc.orthography", "string", "1962", "Latin orthography: 1962 (default) or original" },
@@ -221,6 +228,9 @@ local OPTION_ALIASES = {
    ["initial-height"] = "initialheight",
    ["initial-threshold"] = "initialthreshold",
    ["initial-opening"] = "initialopening",
+   ["initial-scale"] = "initialscale",
+   ["initial-x-offset"] = "initialxoffset",
+   ["initial-y-offset"] = "initialyoffset",
 }
 
 local function normalize_options(options)
@@ -297,6 +307,63 @@ local function number_option(options, name, default)
       return default
    end
    return tonumber(value) or default
+end
+
+-- initialscale: a plain multiplier, also accepted as a percentage.
+local function scale_option(options)
+   local value = option(options, "initialscale")
+   if value == nil or value == "" then
+      return 1
+   end
+   local scale
+   if type(value) == "number" then
+      scale = value
+   else
+      local text = tostring(value):match("^%s*(.-)%s*$")
+      local number, unit = text:match("^([+-]?[%d.,]+)%s*(%%?)$")
+      if not number then
+         SU.error("gabc: invalid initialscale value '" .. text .. "' (number or percentage)")
+      end
+      scale = tonumber((number:gsub(",", ".")))
+      if unit == "%" then
+         scale = scale / 100
+      end
+   end
+   if not scale or scale <= 0 then
+      SU.error("gabc: initialscale must be positive")
+   end
+   return scale
+end
+
+-- initialxoffset / initialyoffset: a bare number is in staff intervals (like
+-- the engine dimensions), a percentage is a fraction of the drawn image
+-- width/height, and a SILE length (pt, mm, ...) is resolved by SILE and
+-- converted to SVG user units (1 pt = 96/72 unit).
+local function offset_option(options, name)
+   local value = option(options, name)
+   if value == nil or value == "" then
+      return { value = 0, unit = "staff" }
+   end
+   if type(value) == "number" then
+      return { value = value, unit = "staff" }
+   end
+   local text = tostring(value):match("^%s*(.-)%s*$")
+   local number, unit = text:match("^([+-]?[%d.,]+)%s*([%a%%]*)$")
+   if number then
+      number = tonumber((number:gsub(",", ".")))
+      if unit == "%" then
+         return { value = number / 100, unit = "fraction" }
+      elseif unit == "" or unit == "staff" or unit == "si" then
+         return { value = number, unit = "staff" }
+      elseif SILE.types.unit[unit] then
+         local ok, measurement = pcall(SU.cast, "measurement", text)
+         if ok and measurement then
+            return { value = measurement:tonumber() * SVG_PER_PT, unit = "svg" }
+         end
+      end
+   end
+   SU.error("gabc: invalid " .. name .. " value '" .. text ..
+      "' (staff intervals, SILE length or percentage)")
 end
 
 -- Engine dimensions take their own units: staff intervals (bare number,
@@ -851,6 +918,36 @@ local function pad_svg_right(svg, margin)
    return svg:sub(1, start - 1) .. new_head .. svg:sub(stop + 1)
 end
 
+-- Widen a slice's viewBox (and width attribute) on the left, so an image
+-- drawn at a negative x (over the margin) is not clipped. The content keeps
+-- its coordinates: svg x = 0 stays at its place when the slice is drawn with
+-- the matching left offset (see insert_system).
+local function pad_svg_left(svg, margin)
+   if not margin or margin <= 0 then
+      return svg
+   end
+   local head = svg:match("<svg[^>]*>")
+   if not head then
+      return svg
+   end
+   local width = tonumber(head:match('width="([%d%.]+)"'))
+   local viewbox = head:match('viewBox="([^"]+)"')
+   local minx, miny, viewwidth, viewheight
+   if viewbox then
+      minx, miny, viewwidth, viewheight =
+         viewbox:match("([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
+   end
+   if not (width and minx) then
+      return svg
+   end
+   local new_head = head:gsub('width="[^"]*"', 'width="' .. (width + margin) .. '"', 1)
+   new_head = new_head:gsub('viewBox="[^"]*"',
+      'viewBox="' .. (tonumber(minx) - margin) .. " " .. miny .. " " ..
+      (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1)
+   local start, stop = svg:find(head, 1, true)
+   return svg:sub(1, start - 1) .. new_head .. svg:sub(stop + 1)
+end
+
 -- Number of systems the drop cap image is laid beside: its explicit height,
 -- else the initial style (option or GABC header), as the engine resolves it.
 local function drop_cap_lines(options, source)
@@ -872,7 +969,7 @@ local function drop_cap_lines(options, source)
 end
 
 -- Measure, engrave, and cut the score into one SVG slice per system.
-local function engrave(source, width, options, base_dir, dimensions)
+local function engrave(source, width, options, base_dir, dimensions, renderer)
    gabc_env.set(provider(base_dir, options))
    local note_scale = number_option(options, "notescale", 1)
    local text_scale = number_option(options, "textscale", 1)
@@ -902,9 +999,22 @@ local function engrave(source, width, options, base_dir, dimensions)
    -- `width` points.
    local engrave_svg = math.max(1, width_svg - SVG_RIGHT_MARGIN)
    local pad = width_svg - engrave_svg
+   dropcap_overlay.configure({
+      scale = scale_option(options),
+      x = offset_option(options, "initialxoffset"),
+      y = offset_option(options, "initialyoffset"),
+   })
    local svg, lines, err = gabc_engine.render(source, engrave_svg, render_options)
+   local left_overflow = dropcap_overlay.left_overflow()
+   dropcap_overlay.reset()
    if not svg then
       return nil, err
+   end
+   -- renderer=sile inserts the SVG at its natural width: a left-padded slice
+   -- would shift the system right, so the overflow is only drawn by the
+   -- default (rsvg/Ghostscript) renderer.
+   if renderer == "sile" then
+      left_overflow = 0
    end
    local _, height = gabc_engine.parse_size(svg)
    local bounds = gabc_engine.system_bounds(lines, height)
@@ -919,11 +1029,18 @@ local function engrave(source, width, options, base_dir, dimensions)
    local index = 1
    while index <= #bounds do
       local last = index == 1 and merge or index
-      slices[#slices + 1] = pad_svg_right(
+      local slice = pad_svg_right(
          gabc_engine.svg_for_page(svg, bounds[index][1], bounds[last][2]), pad)
+      -- The drop cap of the first slice may reach left of the frame: keep
+      -- it in the viewBox. insert_system draws that slice offset so the
+      -- system itself does not move.
+      if index == 1 then
+         slice = pad_svg_left(slice, left_overflow)
+      end
+      slices[#slices + 1] = slice
       index = last + 1
    end
-   return slices
+   return slices, left_overflow
 end
 
 -- Write one system as a PDF 1.4 file: rsvg-convert renders the SVG
@@ -961,12 +1078,35 @@ local function system_pdf(svg, svg_path, pdf_path, renderer)
    return pdf_path
 end
 
-local function insert_system(path, width, renderer)
+local function insert_system(path, width, renderer, left)
    SILE.typesetter:leaveHmode()
-   if renderer == "sile" then
-      SILE.call("svg", { src = path })
+   left = left or 0
+   if renderer == "sile" or left <= 0 then
+      if renderer == "sile" then
+         SILE.call("svg", { src = path })
+      else
+         SILE.call("img", { src = path, width = string.format("%.4fpt", width) })
+      end
    else
-      SILE.call("img", { src = path, width = string.format("%.4fpt", width) })
+      -- The slice was widened on the left for the drop cap: draw it at its
+      -- natural size shifted left, while claiming only `width` so the system
+      -- keeps its place in the frame.
+      local full_width = width + left
+      local box_width, box_height = SILE.outputter:getImageSize(path, 1)
+      local height = box_height * full_width / box_width
+      SILE.typesetter:pushHbox({
+         width = width,
+         height = height,
+         depth = 0,
+         value = path,
+         outputYourself = function (node, typesetter, _)
+            SILE.outputter:drawImage(node.value,
+               typesetter.frame.state.cursorX - left,
+               typesetter.frame.state.cursorY - node.height,
+               full_width, node.height, 1)
+            typesetter.frame:advanceWritingDirection(node.width)
+         end,
+      })
    end
    SILE.typesetter:leaveHmode()
    -- A little stretch makes an underfull page break worthwhile for the page
@@ -1009,6 +1149,9 @@ local function render_gabc(source, options, self, base_dir)
       tostring(option(options, "initialheight")),
       tostring(option(options, "initialthreshold")),
       tostring(option(options, "initialopening")),
+      tostring(option(options, "initialscale")),
+      tostring(option(options, "initialxoffset")),
+      tostring(option(options, "initialyoffset")),
       image_cache_key(options, base_dir),
       font_family,
       renderer,
@@ -1023,13 +1166,18 @@ local function render_gabc(source, options, self, base_dir)
       self:loadPackage("svg")
    end
 
-   -- Cache hit: the manifest stores the number of systems.
+   -- Cache hit: the manifest stores the number of systems and the left
+   -- overflow (points) of the first one.
    local manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
    local systems = {}
+   local left_offsets = {}
    if manifest and file_exists(manifest) then
       local handle = io.open(manifest, "r")
-      local count = tonumber(handle:read("*a"))
+      local content = handle:read("*a")
       handle:close()
+      local count, left = content:match("^(%d+)%s*([%d%.%-]*)")
+      count = tonumber(count)
+      left = tonumber(left) or 0
       local complete = count and count > 0
       for index = 1, count or 0 do
          local path = directory .. "/" .. key .. "-" .. index .. extension
@@ -1039,16 +1187,19 @@ local function render_gabc(source, options, self, base_dir)
          end
          systems[index] = path
       end
-      if not complete then
+      if complete then
+         left_offsets[1] = left
+      else
          systems = {}
       end
    end
 
    if #systems == 0 then
-      local slices, err = engrave(source, width, options, base_dir, dimensions)
+      local slices, left_overflow = engrave(source, width, options, base_dir, dimensions, renderer)
       if not slices then
-         SU.error(tostring(err))
+         SU.error(tostring(left_overflow))
       end
+      local left = (left_overflow or 0) / SVG_PER_PT
       for index, slice in ipairs(slices) do
          -- Strip exsurge's "{}" style template from the CSS family names.
          slice = slice:gsub('font%-family="([^"]*)"', function(value)
@@ -1056,10 +1207,11 @@ local function render_gabc(source, options, self, base_dir)
          end)
          local base = directory .. "/" .. key .. "-" .. index
          systems[index] = system_pdf(slice, base .. ".svg", base .. extension, renderer)
+         left_offsets[index] = index == 1 and left or 0
       end
       if manifest then
          local handle = assert(io.open(manifest, "w"))
-         handle:write(tostring(#systems))
+         handle:write(tostring(#systems) .. " " .. string.format("%.6f", left))
          handle:close()
       end
    end
@@ -1068,8 +1220,8 @@ local function render_gabc(source, options, self, base_dir)
    -- shifts it right of the frame's left margin and it overflows the frame.
    SILE.settings:pushState()
    SILE.settings:set("document.parindent", SILE.types.node.glue())
-   for _, path in ipairs(systems) do
-      insert_system(path, width, renderer)
+   for index, path in ipairs(systems) do
+      insert_system(path, width, renderer, left_offsets[index] or 0)
    end
    SILE.settings:popState()
 end
@@ -1129,6 +1281,9 @@ function package:registerCommands()
          initialheight = "initialheight",
          initialthreshold = "initialthreshold",
          initialopening = "initialopening",
+         initialscale = "initialscale",
+         initialxoffset = "initialxoffset",
+         initialyoffset = "initialyoffset",
          textfont = "textfont",
          renderer = "renderer",
          orthography = "orthography",
@@ -1157,7 +1312,8 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
 \autodoc:parameter{initialmargin}, \autodoc:parameter{initialheight},
 \autodoc:parameter{initialthreshold}, \autodoc:parameter{initialopening},
-\autodoc:parameter{cache}, \autodoc:parameter{textfont},
+\autodoc:parameter{initialscale}, \autodoc:parameter{initialxoffset},
+\autodoc:parameter{initialyoffset}, \autodoc:parameter{cache}, \autodoc:parameter{textfont},
 \autodoc:parameter{renderer} and \autodoc:parameter{orthography}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},

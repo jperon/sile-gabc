@@ -26,9 +26,9 @@ Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni grego
 \center{\font[size=12pt]{Puer natus est — Solesmes 1961, signes rythmiques (GregoBase 72)}}
 \smallskip
 % lettrine image : le P enluminé, haut de trois lignes (habillage adaptatif).
-% L'ouverture du masque ignore les rinceaux fins qui débordent à droite :
-% le 3e système se range sous la panse, le long de la haste.
-\gabcfile[width=90%fw, initial=3, initialopening=0.02, initialimage=examples/lettrine-puer-natus.png]{examples/puer-natus.gabc}
+% L'ouverture du masque reste à 0 : chaque encre visible du P compte.
+% Le P déborde à gauche dans la marge (initialxoffset négatif).
+\gabcfile[width=90%fw, initial=3, initialopening=0, initialxoffset=-2, initialimage=examples/lettrine-puer-natus.png]{examples/puer-natus.gabc}
 
 \bigskip
 \center{\font[size=12pt]{Kyrie III (GregoBase 8198)}}
