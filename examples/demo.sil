@@ -33,12 +33,12 @@ Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni grego
 \bigskip
 \center{\font[size=12pt]{Kyrie III (GregoBase 8198)}}
 \smallskip
-\gabcfile[width=90%fw, orthography=original]{examples/kyrie-iii.gabc}
+\gabcfile[width=90%fw]{examples/kyrie-iii.gabc}
 
 \bigskip
 \center{\font[size=12pt]{Laetare Jerusalem — Solesmes 1974, NABC Triplex/Improved (GregoBase 18406)}}
 \smallskip
-\gabcfile[width=90%fw, orthography=original]{examples/laetare-jerusalem.gabc}
+\gabcfile[width=90%fw]{examples/laetare-jerusalem.gabc}
 
 \bigskip
 Lettrine sur trois lignes :

@@ -235,7 +235,8 @@ moteur (`readable_error`), par exemple :
 ## Exemples réels (GregoBase)
 
 La démo grave trois transcriptions issues de GregoBase, avec l'orthographe
-d'origine de la partition (`orthography=original`) :
+de 1962 appliquée par défaut (`orthography=original` garde celle de la
+partition ; un exemple figure plus haut dans la démo) :
 
 - [Puer natus est — Solesmes 1961, signes rythmiques (GregoBase 72)](https://gregobase.selapa.net/chant.php?id=72),
   édition Solesmes 1961 (Graduale Romanum p. 33 / Liber Usualis p. 408),
