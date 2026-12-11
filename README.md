@@ -238,6 +238,12 @@ d'origine de la partition (`orthography=original`) :
 
 Transcriptions sous [CC0 1.0](https://gregobase.selapa.net/?page_id=2).
 
+La lettrine du Puer natus, `examples/lettrine-puer-natus.png`, est convertie
+du fichier `P.webp` fourni hors dépôt (non suivi par git). Ses métadonnées
+EXIF n'indiquent que : 864 × 1152 px, alpha, orientation 1, logiciel
+« Picasa », identifiant d'image `b66abec8daa03ca40000000000000000` ; aucun
+auteur ni aucune licence. Provenance à préciser.
+
 ## Rendu : le choix, et sa raison mesurée
 
 Le moteur produit un SVG contenant des chemins (`<path>`), des lignes de
