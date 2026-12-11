@@ -28,7 +28,7 @@ local gabc_sha1 = require("gabc_sha1")
 -- Named layout dimensions of the engine (exsurge/dimensions.moon).
 local dimension_defs = require("exsurge.dimensions").defs
 
-local VERSION = "sile-gabc/0.1.1"
+local VERSION = "sile-gabc/0.1.2"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
 -- transparency and flattens a page containing an image with alpha (the drop
 -- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
@@ -55,6 +55,8 @@ function package:declareSettings()
       { "gabc.initialimage", "string or nil", nil, "Drop cap image: PNG path or data" },
       { "gabc.initialmargin", "number or nil", nil, "Gap after the image ink, in staff intervals" },
       { "gabc.initialheight", "number or nil", nil, "Drop cap image height in lines; default: initial" },
+      { "gabc.initialthreshold", "number or nil", nil, "Ink threshold (0-255) for the drop cap image mask" },
+      { "gabc.initialopening", "number or nil", nil, "Drop cap mask opening radius, as a fraction of the image height" },
       { "gabc.textfont", "string", "", "Font family for the lyrics; empty = document font" },
       { "gabc.renderer", "string", "auto", "auto, rsvg or sile (SVG renderer)" },
       { "gabc.orthography", "string", "1962", "Latin orthography: 1962 (default) or original" },
@@ -160,7 +162,7 @@ local image_loader
 -- The engine gets its dependencies through gabc_env. Everything comes from
 -- the vendored pure adapter except the font, which SILE measures, and the
 -- log, which goes to SILE's debug output.
-local function provider(base_dir)
+local function provider(base_dir, options)
    local deps = {}
    for key, value in pairs(gabc_pure) do
       deps[key] = value
@@ -168,7 +170,7 @@ local function provider(base_dir)
    deps.load_font = function(requested)
       return sile_font(requested)
    end
-   deps.load_image = image_loader(base_dir)
+   deps.load_image = image_loader(base_dir, options)
    deps.tr = function(text)
       return text
    end
@@ -217,6 +219,8 @@ local OPTION_ALIASES = {
    ["initial-image"] = "initialimage",
    ["initial-margin"] = "initialmargin",
    ["initial-height"] = "initialheight",
+   ["initial-threshold"] = "initialthreshold",
+   ["initial-opening"] = "initialopening",
 }
 
 local function normalize_options(options)
@@ -554,9 +558,87 @@ local function luminance(r, g, b)
    return math.floor((r * 299 + g * 587 + b * 114) / 1000 + 0.5)
 end
 
+-- Separable sliding-window minimum (erosion) or maximum (dilation) on a
+-- binary mask of booleans, with a square element of the given radius.
+-- Pixels outside the image count as empty, like a zero border.
+local function sliding_filter(rows, width, height, radius, is_max)
+   local horizontal = {}
+   for y = 1, height do
+      local row = rows[y]
+      local line = {}
+      local positions, values = {}, {}
+      local head, tail = 1, 0
+      for x = 1, width + radius do
+         local value = 0
+         if x <= width and row and row[x] then
+            value = 1
+         end
+         while tail >= head and
+            ((is_max and values[tail] <= value) or (not is_max and values[tail] >= value)) do
+            tail = tail - 1
+         end
+         tail = tail + 1
+         positions[tail] = x
+         values[tail] = value
+         if positions[head] < x - 2 * radius then
+            head = head + 1
+         end
+         local column = x - radius
+         if column >= 1 and column <= width then
+            line[column] = values[head] == 1
+         end
+      end
+      horizontal[y] = line
+   end
+   local vertical = {}
+   for y = 1, height do
+      vertical[y] = {}
+   end
+   for x = 1, width do
+      local positions, values = {}, {}
+      local head, tail = 1, 0
+      for y = 1, height + radius do
+         local value = 0
+         if y <= height and horizontal[y][x] then
+            value = 1
+         end
+         while tail >= head and
+            ((is_max and values[tail] <= value) or (not is_max and values[tail] >= value)) do
+            tail = tail - 1
+         end
+         tail = tail + 1
+         positions[tail] = y
+         values[tail] = value
+         if positions[head] < y - 2 * radius then
+            head = head + 1
+         end
+         local row = y - radius
+         if row >= 1 and row <= height then
+            vertical[row][x] = values[head] == 1
+         end
+      end
+   end
+   return vertical
+end
+
+-- Binary morphological opening: erosion then dilation with a square
+-- element. It removes ink details thinner than 2 * radius + 1 pixels while
+-- keeping the thick parts of the letter, so the wrap indents follow the
+-- letter body and not its thin flourishes.
+local function open_mask(rows, width, height, radius)
+   radius = math.floor(radius + 0.5)
+   if radius <= 0 then
+      return rows
+   end
+   local eroded = sliding_filter(rows, width, height, radius, false)
+   return sliding_filter(eroded, width, height, radius, true)
+end
+
 -- Decode a PNG into a binary ink mask: alpha when the image has one, else
--- 255 - luminance (white = no ink).
-local function decode_png_mask(data)
+-- 255 - luminance (white = no ink). mask_options tune the mask: `threshold`
+-- (0-255, default 128) is the coverage level of ink, and `opening` (a
+-- fraction of the image height) removes details thinner than that.
+local function decode_png_mask(data, mask_options)
    local chunks, err = png_chunks(data)
    if not chunks then
       return nil, err
@@ -645,8 +727,14 @@ local function decode_png_mask(data)
       end
       coverage[y] = line
    end
-   local mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height)
-   return { width = width, height = height, rows = mask.rows }
+   local mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height,
+      mask_options and mask_options.threshold or 128)
+   local opening = mask_options and mask_options.opening or 0
+   local rows_mask = mask.rows
+   if opening and opening > 0 then
+      rows_mask = open_mask(rows_mask, width, height, opening * height)
+   end
+   return { width = width, height = height, rows = rows_mask }
 end
 
 local BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -695,7 +783,7 @@ local function read_image_source(source, base_dir)
    return nil
 end
 
-image_loader = function(base_dir)
+image_loader = function(base_dir, options)
    return function(source)
       if type(source) ~= "string" then
          return nil
@@ -708,7 +796,11 @@ image_loader = function(base_dir)
       if not data then
          return nil
       end
-      local decoded, err = decode_png_mask(data)
+      options = options or {}
+      local decoded, err = decode_png_mask(data, {
+         threshold = number_option(options, "initialthreshold", 128),
+         opening = number_option(options, "initialopening", 0),
+      })
       if not decoded then
          SU.warn("gabc: lettrine image ignorée : " .. tostring(err))
          return nil
@@ -781,7 +873,7 @@ end
 
 -- Measure, engrave, and cut the score into one SVG slice per system.
 local function engrave(source, width, options, base_dir, dimensions)
-   gabc_env.set(provider(base_dir))
+   gabc_env.set(provider(base_dir, options))
    local note_scale = number_option(options, "notescale", 1)
    local text_scale = number_option(options, "textscale", 1)
    gabc_engine.set_sizes(note_scale, text_scale)
@@ -915,6 +1007,8 @@ local function render_gabc(source, options, self, base_dir)
       tostring(option(options, "initial")),
       tostring(option(options, "initialmargin")),
       tostring(option(options, "initialheight")),
+      tostring(option(options, "initialthreshold")),
+      tostring(option(options, "initialopening")),
       image_cache_key(options, base_dir),
       font_family,
       renderer,
@@ -1033,6 +1127,8 @@ function package:registerCommands()
          initialimage = "initialimage",
          initialmargin = "initialmargin",
          initialheight = "initialheight",
+         initialthreshold = "initialthreshold",
+         initialopening = "initialopening",
          textfont = "textfont",
          renderer = "renderer",
          orthography = "orthography",
@@ -1060,6 +1156,7 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{textscale}, \autodoc:parameter{stafflinecolor},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
 \autodoc:parameter{initialmargin}, \autodoc:parameter{initialheight},
+\autodoc:parameter{initialthreshold}, \autodoc:parameter{initialopening},
 \autodoc:parameter{cache}, \autodoc:parameter{textfont},
 \autodoc:parameter{renderer} and \autodoc:parameter{orthography}.
 The engine's layout dimensions are accepted under their own names

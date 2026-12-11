@@ -108,6 +108,8 @@ name: Kyrie III;
 | `initialimage` | | lettrine en image : chemin d'un PNG (ou données PNG brutes), à la place de la lettre |
 | `initialmargin` | padding de la lettrine | écart après l'encre de l'image, en interlignes de portée |
 | `initialheight` | `initial` | hauteur de l'image en lignes de chant ; les lignes suivantes reprennent la pleine largeur |
+| `initialthreshold` | `128` | seuil d'encre (0–255) du masque de la lettrine image : niveau alpha, ou `255 - luminance` pour une image sans alpha |
+| `initialopening` | `0` | rayon d'ouverture morphologique du masque, en fraction de la hauteur de l'image : retire les traits plus fins que ce rayon |
 | `cache` | `tmp-gabc` | répertoire de cache ; `none` pour graver à chaque fois |
 | `textfont` | police du document | famille de police des paroles |
 | `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
@@ -183,10 +185,24 @@ la largeur d'encre de sa bande, plus `initialmargin` (en interlignes), au lieu
 de la largeur de la boîte entière. `initialheight` fixe la hauteur de l'image
 en lignes (par défaut celle de `initial`).
 
+Le masque se règle par deux options, sans toucher à l'image affichée :
+
+- `initialthreshold` (0–255, défaut `128`) : niveau d'encre retenu, sur
+  l'alpha si l'image en a un, sinon sur `255 - luminance` ;
+- `initialopening` (défaut `0`) : rayon d'une ouverture morphologique du
+  masque, en fraction de la hauteur de l'image. L'ouverture (érosion puis
+  dilatation) retire les traits plus fins que ce rayon et garde les parties
+  épaisses de la lettre : un rinceau qui déborde à droite ne repousse plus le
+  texte d'un système entier.
+
+Avec une lettrine de trois lignes, les deux premiers systèmes restent à côté
+de toute la largeur du P ; le troisième se range sous la panse, le long de la
+haste, quand l'ouverture a retiré les rinceaux fins.
+
 ```sil
 % lettrine de trois lignes, puis lettrine en image
 \gabc[initial=3]{(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)}
-\gabc[initial=4, initialimage=examples/lettrine-puer-natus.png]{
+\gabc[initial=3, initialopening=0.02, initialimage=examples/lettrine-puer-natus.png]{
   (c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)
 }
 ```
@@ -225,7 +241,7 @@ d'origine de la partition (`orthography=original`) :
   édition Solesmes 1961 (Graduale Romanum p. 33 / Liber Usualis p. 408),
   transcription d'Andrew Hinkley, relecture de Benjamin George, CC0
   (`examples/puer-natus.gabc`) ; la démo l'orne d'une lettrine image de
-  quatre lignes (`examples/lettrine-puer-natus.png`) ; la [version Vatican
+  trois lignes (`examples/lettrine-puer-natus.png`) ; la [version Vatican
   1908 sans signes rythmiques (GregoBase 1403)](https://gregobase.selapa.net/chant.php?id=1403)
   n'est plus celle utilisée dans la démo ;
 - [Kyrie III (GregoBase 8198)](https://gregobase.selapa.net/chant.php?id=8198),
