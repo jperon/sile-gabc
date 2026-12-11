@@ -224,8 +224,9 @@ d'origine de la partition (`orthography=original`) :
 - [Puer natus est — Solesmes 1961, signes rythmiques (GregoBase 72)](https://gregobase.selapa.net/chant.php?id=72),
   édition Solesmes 1961 (Graduale Romanum p. 33 / Liber Usualis p. 408),
   transcription d'Andrew Hinkley, relecture de Benjamin George, CC0
-  (`examples/puer-natus.gabc`) ; la [version Vatican 1908 sans signes
-  rythmiques (GregoBase 1403)](https://gregobase.selapa.net/chant.php?id=1403)
+  (`examples/puer-natus.gabc`) ; la démo l'orne d'une lettrine image de
+  quatre lignes (`examples/lettrine-puer-natus.png`) ; la [version Vatican
+  1908 sans signes rythmiques (GregoBase 1403)](https://gregobase.selapa.net/chant.php?id=1403)
   n'est plus celle utilisée dans la démo ;
 - [Kyrie III (GregoBase 8198)](https://gregobase.selapa.net/chant.php?id=8198),
   transcription de Mateusz Ciesiółka (`examples/kyrie-iii.gabc`) ;
