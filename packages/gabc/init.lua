@@ -32,7 +32,7 @@ local dimension_defs = require("exsurge.dimensions").defs
 _G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
 local dropcap_overlay = require("gabc_dropcap_overlay")
 
-local VERSION = "sile-gabc/0.1.3"
+local VERSION = "sile-gabc/0.1.4"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
 -- transparency and flattens a page containing an image with alpha (the drop
 -- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
