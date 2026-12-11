@@ -81,7 +81,7 @@ mode: 3;
 \end{gabc}
 
 % Fichier GABC (lu tel quel, en-têtes et %% compris)
-\gabcfile[width=100%fw]{examples/kyrie.gabc}
+\gabcfile[width=100%fw]{examples/kyrie-iii.gabc}
 \end{document}
 ```
 
@@ -90,9 +90,9 @@ un gestionnaire `raw` :
 
 ```sil
 \begin[type=gabc]{raw}
-name: Kyrie;
+name: Kyrie III;
 %%
-(c4) Ký(f)ri(g)e(gh) (::)
+(c4) Ký(h)ri(h)e,(hggf) e(g)lé(g)i(h)son.(h) <i>ij.</i>(::)
 \end{raw}
 ```
 
@@ -135,6 +135,22 @@ moteur (`readable_error`), par exemple :
 ```
 ! GABC invalide : aucune note dans le GABC
 ```
+
+## Exemples réels (GregoBase)
+
+La démo grave deux transcriptions issues de GregoBase, avec l'orthographe
+d'origine de la partition (`orthography=original`) :
+
+- [Puer natus est — Solesmes 1961, signes rythmiques (GregoBase 72)](https://gregobase.selapa.net/chant.php?id=72),
+  édition Solesmes 1961 (Graduale Romanum p. 33 / Liber Usualis p. 408),
+  transcription d'Andrew Hinkley, relecture de Benjamin George, CC0
+  (`examples/puer-natus.gabc`) ; la [version Vatican 1908 sans signes
+  rythmiques (GregoBase 1403)](https://gregobase.selapa.net/chant.php?id=1403)
+  n'est plus celle utilisée dans la démo ;
+- [Kyrie III (GregoBase 8198)](https://gregobase.selapa.net/chant.php?id=8198),
+  transcription de Mateusz Ciesiółka (`examples/kyrie-iii.gabc`).
+
+Transcriptions sous [CC0 1.0](https://gregobase.selapa.net/?page_id=2).
 
 ## Rendu : le choix, et sa raison mesurée
 

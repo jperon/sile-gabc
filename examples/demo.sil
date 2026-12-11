@@ -2,22 +2,30 @@
 \use[module=packages.gabc]
 \font[family=FreeSerif]
 
+% réglage global : lignes de portée rouge gregoriotex
+\gabcsetup[stafflinecolor=#e5352c]
+
 \center{\font[size=16pt]{sile-gabc : chant grégorien en GABC}}
 \smallskip
 Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni gregoriotex.
 
 \smallskip
-\gabc[stafflinecolor=#ff0000]{
+\gabc[stafflinecolor=#e5352c]{
 (c4) Al(f)le(g)lú(h)ia.(g) (::)
 }
 
-\begin[width=60%fw]{gabc}
-(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)
-\end{gabc}
-
-\gabcfile[width=90%fw]{examples/kyrie.gabc}
-
 % orthographe : livres de 1962 par défaut, ou celle de la partition
+\gabc{(c4) cœ(f)li.(g) (::)}
 \gabc[orthography=original]{(c4) cœ(f)li.(g) (::)}
+
+\smallskip
+\center{\font[size=12pt]{Puer natus est — Solesmes 1961, signes rythmiques (GregoBase 72)}}
+\smallskip
+\gabcfile[width=90%fw]{examples/puer-natus.gabc}
+
+\bigskip
+\center{\font[size=12pt]{Kyrie III (GregoBase 8198)}}
+\smallskip
+\gabcfile[width=90%fw, orthography=original]{examples/kyrie-iii.gabc}
 
 \end{document}
