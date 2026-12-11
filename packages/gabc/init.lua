@@ -27,6 +27,10 @@ local gabc_engine = require("gabc_engine")
 local gabc_sha1 = require("gabc_sha1")
 
 local VERSION = "sile-gabc/0.1.0"
+-- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
+-- transparency and flattens a page containing an image with alpha (the drop
+-- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
+local PDF_COMPATIBILITY = "1.4"
 local SVG_PER_PT = 96 / 72 -- 1 pt = 4/3 SVG user unit
 -- Exsurge lays each line out exactly to the requested width: the final bar
 -- and the custos sit flush against the right edge of the SVG, where rsvg
@@ -711,10 +715,12 @@ local function engrave(source, width, options, base_dir)
    return slices
 end
 
--- Write one system as a PDF 1.2/1.3 file: rsvg-convert renders the SVG
+-- Write one system as a PDF 1.4 file: rsvg-convert renders the SVG
 -- (text, <use>, transforms, colours) and Ghostscript rewrites its PDF in a
 -- flavour libtexpdf can embed (measured: cairo's PDF 1.7 is rejected by
--- libtexpdf's imagebbox, PDF 1.3 is accepted).
+-- libtexpdf's imagebbox, PDF 1.4 is accepted). 1.4 keeps transparency, so an
+-- image with alpha stays a small image + SMask instead of flattening the
+-- whole page.
 local function system_pdf(svg, svg_path, pdf_path, renderer)
    local handle = assert(io.open(svg_path, "wb"))
    handle:write(svg)
@@ -733,8 +739,9 @@ local function system_pdf(svg, svg_path, pdf_path, renderer)
    if not ok then
       SU.error("gabc: rsvg-convert failed (" .. tostring(status) .. ") for " .. svg_path)
    end
-   command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=1.3 " ..
-      "-sOutputFile=" .. shell_quote(pdf_path) .. " " .. shell_quote(raw_pdf)
+   command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=" ..
+      PDF_COMPATIBILITY .. " -sOutputFile=" .. shell_quote(pdf_path) .. " " ..
+      shell_quote(raw_pdf)
    ok, status = run(command)
    if not ok then
       SU.error("gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. raw_pdf)
@@ -793,6 +800,7 @@ local function render_gabc(source, options, self, base_dir)
       renderer,
       tostring(orthography_1962(options)),
       tostring(SVG_RIGHT_MARGIN),
+      PDF_COMPATIBILITY,
    }, "\0"))
    local extension = renderer == "sile" and ".svg" or ".pdf"
    self:loadPackage("image")
