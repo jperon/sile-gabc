@@ -625,9 +625,10 @@ local function decode_png_mask(data)
             value = png_sample(row, (x - 1) * 2 + 1, depth)
          elseif color == 3 then -- palette
             local index = png_sample(row, x - 1, depth) + 1
-            local alpha = transparency:byte(index)
-            if alpha then
-               value = alpha
+            if #transparency > 0 then
+               -- tRNS lists alpha per palette entry; entries past its end
+               -- are fully opaque (PNG spec), not luminance-inked.
+               value = transparency:byte(index) or 255
             else
                local rgb = palette[index] or { 255, 255, 255 }
                value = 255 - luminance(rgb[1], rgb[2], rgb[3])

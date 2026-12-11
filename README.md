@@ -184,12 +184,25 @@ de la largeur de la boîte entière. `initialheight` fixe la hauteur de l'image
 en lignes (par défaut celle de `initial`).
 
 ```sil
-% lettrine de trois lignes, puis lettrine en image avec marge
+% lettrine de trois lignes, puis lettrine en image
 \gabc[initial=3]{(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)}
-\gabc[initial=3, initialimage=examples/lettrine.png, initialmargin=2]{
+\gabc[initial=4, initialimage=examples/lettrine-puer-natus.png]{
   (c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)
 }
 ```
+
+L'image est lue en **PNG** uniquement : le décodeur du paquet est en Lua pur
+(le zlib fourni avec SILE décompresse les données). Pour une autre source
+(WebP, JPEG…), la convertir une fois à l'avance, par exemple avec ImageMagick
+de nixpkgs, puis lui donner le chemin du PNG :
+
+```sh
+magick source.webp -trim -colors 64 -strip \
+  -define png:compression-level=9 lettrine.png
+```
+
+La lettrine de la démo, `examples/lettrine-puer-natus.png` (854 × 1108,
+238 Ko), vient de `P.webp` par cette commande.
 
 Les noms d'options du moteur sont acceptés comme alias : `initial-style`
 (pour `initial`), `initial-image`, `initial-margin` et `initial-height`.
