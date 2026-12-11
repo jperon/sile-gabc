@@ -33,7 +33,7 @@ _G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
 local dropcap_overlay = require("gabc_dropcap_overlay")
 local engine_digest = require("gabc_engine_digest")
 
-local VERSION = "sile-gabc/0.1.5"
+local VERSION = "sile-gabc/0.1.6"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
 -- transparency and flattens a page containing an image with alpha (the drop
 -- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
@@ -949,6 +949,31 @@ local function pad_svg_left(svg, margin)
    return svg:sub(1, start - 1) .. new_head .. svg:sub(stop + 1)
 end
 
+-- The svg package's minimal renderer ignores <image>. Remove the drop cap
+-- image from a slice and return where it goes in slice coordinates: the
+-- geometry recorded by gabc_dropcap_overlay, shifted by the translate of the
+-- chant line group that contains it. Returns the cleaned slice and the
+-- geometry, or the slice unchanged when it has no drop cap image.
+local function extract_dropcap_image(svg, geometry)
+   if not geometry then
+      return svg, nil
+   end
+   local start, stop = svg:find('<image[^>]*class="dropCapImage"[^>]*>')
+   if not start then
+      return svg, nil
+   end
+   local close_start, close_stop = svg:find("</image>", stop + 1, true)
+   local image_stop = close_stop or stop
+   local line_x, line_y = svg:match(
+      '<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
+   return svg:sub(1, start - 1) .. svg:sub(image_stop + 1), {
+      x = (tonumber(line_x) or 0) + geometry.x,
+      y = (tonumber(line_y) or 0) + geometry.y,
+      width = geometry.width,
+      height = geometry.height,
+   }
+end
+
 -- Number of systems the drop cap image is laid beside: its explicit height,
 -- else the initial style (option or GABC header), as the engine resolves it.
 local function drop_cap_lines(options, source)
@@ -1007,13 +1032,14 @@ local function engrave(source, width, options, base_dir, dimensions, renderer)
    })
    local svg, lines, err = gabc_engine.render(source, engrave_svg, render_options)
    local left_overflow = dropcap_overlay.left_overflow()
+   local dropcap_svg = dropcap_overlay.image_geometry()
    dropcap_overlay.reset()
    if not svg then
       return nil, err
    end
-   -- renderer=sile inserts the SVG at its natural width: a left-padded slice
-   -- would shift the system right, so the overflow is only drawn by the
-   -- default (rsvg/Ghostscript) renderer.
+   -- The svg package inserts the slice at the requested width: the slice is
+   -- not padded left for it (the drop cap image is drawn separately, see
+   -- below), so the system keeps the frame's left edge.
    if renderer == "sile" then
       left_overflow = 0
    end
@@ -1027,21 +1053,43 @@ local function engrave(source, width, options, base_dir, dimensions, renderer)
       merge = math.min(drop_cap_lines(options, source), #bounds)
    end
    local slices = {}
+   local image_page = nil
    local index = 1
    while index <= #bounds do
       local last = index == 1 and merge or index
       local slice = pad_svg_right(
          gabc_engine.svg_for_page(svg, bounds[index][1], bounds[last][2]), pad)
-      -- The drop cap of the first slice may reach left of the frame: keep
-      -- it in the viewBox. insert_system draws that slice offset so the
-      -- system itself does not move.
       if index == 1 then
-         slice = pad_svg_left(slice, left_overflow)
+         if renderer == "sile" then
+            -- The svg package ignores <image>: remove it here and record
+            -- where it goes, in points from the slice's top-left corner
+            -- (the slice is inserted `width` points wide).
+            local image_svg
+            slice, image_svg = extract_dropcap_image(slice, dropcap_svg)
+            local head = slice:match("<svg[^>]*>")
+            local view_width = head and tonumber(head:match('width="([%d%.]+)"'))
+            local view_height = head and tonumber(head:match('height="([%d%.]+)"'))
+            if image_svg and view_width and view_width > 0 and view_height then
+               local scale = width / view_width
+               image_page = {
+                  x = image_svg.x * scale,
+                  y = image_svg.y * scale,
+                  width = image_svg.width * scale,
+                  height = image_svg.height * scale,
+                  system_height = view_height * scale,
+               }
+            end
+         else
+            -- The drop cap of the first slice may reach left of the frame:
+            -- keep it in the viewBox. insert_system draws that slice offset
+            -- so the system itself does not move.
+            slice = pad_svg_left(slice, left_overflow)
+         end
       end
       slices[#slices + 1] = slice
       index = last + 1
    end
-   return slices, left_overflow
+   return slices, left_overflow, image_page
 end
 
 -- Write one system as a PDF 1.4 file: rsvg-convert renders the SVG
@@ -1079,15 +1127,33 @@ local function system_pdf(svg, svg_path, pdf_path, renderer)
    return pdf_path
 end
 
-local function insert_system(path, width, renderer, left)
+local function insert_system(path, width, renderer, left, dropcap)
    SILE.typesetter:leaveHmode()
    left = left or 0
-   if renderer == "sile" or left <= 0 then
-      if renderer == "sile" then
-         SILE.call("svg", { src = path })
-      else
-         SILE.call("img", { src = path, width = string.format("%.4fpt", width) })
+   if renderer == "sile" then
+      -- Scale the slice to the frame width, like the default renderer does
+      -- through \img (its natural width is in SVG user units, 4/3 of a pt).
+      SILE.call("svg", { src = path, width = string.format("%.4fpt", width) })
+      if dropcap then
+         -- The svg package ignored <image>, so the drop cap was removed from
+         -- the slice: draw it with SILE's image outputter from a zero-width
+         -- box placed after the system. Negative x is the margin overflow.
+         SILE.typesetter:pushHbox({
+            width = 0,
+            height = 0,
+            depth = 0,
+            outputYourself = function (_, typesetter, _)
+               local cursor_x = SU.cast("number", typesetter.frame.state.cursorX)
+               local cursor_y = SU.cast("number", typesetter.frame.state.cursorY)
+               SILE.outputter:drawImage(dropcap.path,
+                  cursor_x - width + dropcap.x,
+                  cursor_y - dropcap.system_height + dropcap.y,
+                  dropcap.width, dropcap.height, 1)
+            end,
+         })
       end
+   elseif left <= 0 then
+      SILE.call("img", { src = path, width = string.format("%.4fpt", width) })
    else
       -- The slice was widened on the left for the drop cap: draw it at its
       -- natural size shifted left, while claiming only `width` so the system
@@ -1168,18 +1234,38 @@ local function render_gabc(source, options, self, base_dir)
       self:loadPackage("svg")
    end
 
-   -- Cache hit: the manifest stores the number of systems and the left
-   -- overflow (points) of the first one.
+   -- renderer=sile draws the drop cap image with SILE's image outputter, from
+   -- the PNG file: keep it next to the cached slices.
+   local dropcap_png = nil
+   local initial_image = option(options, "initialimage")
+   if renderer == "sile" and initial_image and initial_image ~= "" then
+      local data = read_image_source(initial_image, base_dir)
+      if data then
+         dropcap_png = directory .. "/" .. key .. "-dropcap.png"
+         local handle = assert(io.open(dropcap_png, "wb"))
+         handle:write(data)
+         handle:close()
+      end
+   end
+
+   -- Cache hit: the manifest stores the number of systems, the left
+   -- overflow (points) of the first one, and for renderer=sile the geometry
+   -- of the drop cap image drawn outside the SVG (system height, then x, y,
+   -- width, height, all in points from the slice's top-left corner).
    local manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
    local systems = {}
    local left_offsets = {}
+   local image_pages = {}
    if manifest and file_exists(manifest) then
       local handle = io.open(manifest, "r")
       local content = handle:read("*a")
       handle:close()
-      local count, left = content:match("^(%d+)%s*([%d%.%-]*)")
-      count = tonumber(count)
-      left = tonumber(left) or 0
+      local fields = {}
+      for field in content:gmatch("%S+") do
+         fields[#fields + 1] = field
+      end
+      local count = tonumber(fields[1])
+      local left = tonumber(fields[2]) or 0
       local complete = count and count > 0
       for index = 1, count or 0 do
          local path = directory .. "/" .. key .. "-" .. index .. extension
@@ -1191,13 +1277,22 @@ local function render_gabc(source, options, self, base_dir)
       end
       if complete then
          left_offsets[1] = left
+         if tonumber(fields[3]) then
+            image_pages[1] = {
+               system_height = tonumber(fields[3]),
+               x = tonumber(fields[4]) or 0,
+               y = tonumber(fields[5]) or 0,
+               width = tonumber(fields[6]) or 0,
+               height = tonumber(fields[7]) or 0,
+            }
+         end
       else
          systems = {}
       end
    end
 
    if #systems == 0 then
-      local slices, left_overflow = engrave(source, width, options, base_dir, dimensions, renderer)
+      local slices, left_overflow, image_page = engrave(source, width, options, base_dir, dimensions, renderer)
       if not slices then
          SU.error(tostring(left_overflow))
       end
@@ -1211,11 +1306,21 @@ local function render_gabc(source, options, self, base_dir)
          systems[index] = system_pdf(slice, base .. ".svg", base .. extension, renderer)
          left_offsets[index] = index == 1 and left or 0
       end
+      image_pages[1] = image_page
       if manifest then
          local handle = assert(io.open(manifest, "w"))
-         handle:write(tostring(#systems) .. " " .. string.format("%.6f", left))
+         local values = { tostring(#systems), string.format("%.6f", left) }
+         if image_page then
+            for _, name in ipairs({ "system_height", "x", "y", "width", "height" }) do
+               values[#values + 1] = string.format("%.6f", image_page[name])
+            end
+         end
+         handle:write(table.concat(values, " "))
          handle:close()
       end
+   end
+   if dropcap_png and image_pages[1] then
+      image_pages[1].path = dropcap_png
    end
 
    -- Each system is a full-width box. Without this, the paragraph indent
@@ -1223,7 +1328,8 @@ local function render_gabc(source, options, self, base_dir)
    SILE.settings:pushState()
    SILE.settings:set("document.parindent", SILE.types.node.glue())
    for index, path in ipairs(systems) do
-      insert_system(path, width, renderer, left_offsets[index] or 0)
+      insert_system(path, width, renderer, left_offsets[index] or 0,
+         index == 1 and image_pages[1] or nil)
    end
    SILE.settings:popState()
 end

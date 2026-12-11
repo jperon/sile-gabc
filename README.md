@@ -210,9 +210,10 @@ lignes couvertes (`initialheight` les fixe toujours) :
   moteur), une longueur SILE (`-1cm`, `12pt`) est convertie, et un
   pourcentage est une fraction de la largeur (x) ou de la hauteur (y)
   dessinée de l'image. En x, une valeur négative pousse la lettrine vers la
-  gauche, en débord dans la marge : la tranche SVG est élargie à gauche puis
-  posée décalée, donc les systèmes ne bougent pas. En y, une valeur positive
-  descend la lettrine.
+  gauche, en débord dans la marge, sans déplacer les systèmes : le rendu par
+  défaut élargit la tranche SVG à gauche puis la pose décalée, et
+  `renderer=sile` dessine l'image à part (voir plus bas). En y, une valeur
+  positive descend la lettrine.
 
 `initialheight` règle le nombre de lignes couvertes et `afterinitialshift`
 (dimension du moteur) l'espace autour de la lettrine ; `initialscale` et les
@@ -227,14 +228,16 @@ visible, baisser `initialthreshold` (la démo utilise `1`) et laisser
 `initialopening` à `0`.
 
 Le rendu `renderer=sile` s'appuie sur le paquet `svg` de SILE : chaque
-système est inséré à sa largeur naturelle, au bord gauche du cadre, avec un
-moteur minimal qui ne dessine que traits, courbes et remplissages. Les
-éléments `<image>` de la lettrine image sont ignorés : ce n'est pas seulement
-son débord gauche qui manque, c'est la lettrine entière. Le corriger
-proprement demanderait d'étendre le rendu SVG de SILE (support des images),
-ou de dessiner la lettrine hors du SVG en réimplémentant sa géométrie et en
-décalant la tranche insérée ; utiliser le rendu par défaut
-(rsvg/Ghostscript) pour une lettrine image.
+système est inséré à la largeur du cadre, avec un moteur minimal qui ne
+dessine que traits, courbes et remplissages (les `<text>` et les `<use>` du
+SVG du moteur restent hors de sa portée). La lettrine image, elle, est
+dessinée : le paquet retire l'élément `<image>` du SVG (que le paquet `svg`
+ignore) et la dessine avec le moteur d'image de SILE
+(`SILE.outputter:drawImage`), dans une boîte de largeur nulle placée après le
+système, aux coordonnées calculées par le moteur. Elle tombe donc à la même
+place que dans le rendu par défaut, y compris son débord dans la marge gauche
+(`initialxoffset` négatif). Pour le reste du système, utiliser le rendu par
+défaut (rsvg/Ghostscript).
 
 Avec une lettrine de trois lignes, le P enluminé est décalé dans la marge
 gauche et chaque système commence après l'encre de sa bande ; l'ouverture du
@@ -344,7 +347,8 @@ d'une colle extensible et d'une pénalité nulle, pour que les sauts de page
 tombent entre deux systèmes sans jamais couper une portée.
 
 `renderer=sile` force la voie 1 (utile pour un SVG qui n'aurait ni texte, ni
-`<use>`, ni transformation) ; `renderer=rsvg` force la voie 3.
+`<use>`, ni transformation) ; `renderer=rsvg` force la voie 3. Dans la voie 1,
+la lettrine image est dessinée séparément par SILE (voir « Lettrines »).
 
 ### Cache
 
