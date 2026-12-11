@@ -18,6 +18,10 @@ Ce paquet grave du GABC avec un portage Lua du moteur exsurge, sans TeX ni grego
 \gabc{(c4) cœ(f)li.(g) (::)}
 \gabc[orthography=original]{(c4) cœ(f)li.(g) (::)}
 
+% dimensions du moteur : portée réduite et espacement entre mots élargi
+% (les longueurs SILE comme 1mm sont converties pour le moteur)
+\gabc[staffsize=0.8, interwordspacenotes=1mm]{(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)}
+
 \smallskip
 \center{\font[size=12pt]{Puer natus est — Solesmes 1961, signes rythmiques (GregoBase 72)}}
 \smallskip
