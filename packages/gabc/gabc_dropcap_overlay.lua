@@ -1,4 +1,5 @@
--- sile-gabc: position and size options for the image drop cap.
+-- sile-gabc: position and size options for the image drop cap, and the
+-- placement of the annotation above it.
 --
 -- The engraver (vendor/gabc, submodule gabc-engine) lays the image out as a
 -- box whose height is fitted to the lines it spans. It has no option for an
@@ -8,6 +9,11 @@
 -- stays untouched, while the drawn image and the wrap indents use the scaled
 -- and shifted geometry. The mask therefore follows the image that is really
 -- drawn.
+--
+-- The annotation (mode, or the GABC "annotation" header lines) is adjusted
+-- the same way: a group of annotation lines gets the offset the engine
+-- computed but never applied when drawing them one by one, and an image drop
+-- cap centres it over the drawn image.
 --
 -- Options are resolved by the package and handed over with configure():
 --   scale: number (1 = engine size)
@@ -19,6 +25,7 @@
 local Drawing = require("exsurge.drawing")
 local DropCapImage = Drawing.DropCapImage
 local Annotation = Drawing.Annotation
+local Annotations = Drawing.Annotations
 local QuickSvg = Drawing.QuickSvg
 
 local state = {
@@ -27,7 +34,6 @@ local state = {
    y = { value = 0, unit = "staff" },
    left = 0, -- left overflow of the drawn image, in SVG units
    center = nil, -- horizontal centre of the drawn image, in SVG units
-   annotationShift = nil, -- x shift applied to the mode annotation
 }
 
 local function is_ink(value)
@@ -165,25 +171,44 @@ DropCapImage.createSvgFragment = function(self, _ctxt)
    return QuickSvg.createFragment("image", attributes, "")
 end
 
--- The engine centres the mode annotation over the layout box of the initial
--- (staffLeft / 2), which ignores the image scale and the x offset. Centre it
--- over the image as drawn instead. The annotation is drawn after the drop cap
--- in the first system, so the geometry above is known here. A text drop cap
--- never draws a DropCapImage: nothing changes for it.
+-- The engine groups several annotation lines (e.g. "Intr" and "5") in an
+-- Annotations element whose bounds are the placement of the whole group.
+-- The first system draws each annotation on its own instead of calling
+-- Annotations.createSvgFragment, so that placement is never applied and the
+-- lines end up at the SVG origin, stacked from there. Link each annotation
+-- to its group so the offset can be applied at drawing time, as
+-- Annotations.updateBounds does.
+local original_annotations_init = Annotations.init
+Annotations.init = function(self, ctxt, ...)
+   original_annotations_init(self, ctxt, ...)
+   for i = 1, #self.annotations do
+      self.annotations[i].sileAnnotations = self
+   end
+end
+
+-- Centre the mode annotation over the initial as drawn, above it:
+-- - for a group, first apply the group offset the engine computed (centred
+--   over the initial box), keeping the stacked line offsets;
+-- - for an image drop cap, centre over the image as drawn instead of its
+--   layout box, which ignores initialscale and initialxoffset.
+-- The annotation is drawn after the drop cap in the first system, so the
+-- geometry above is known here.
 local original_annotation_fragment = Annotation.createSvgFragment
 Annotation.createSvgFragment = function(self, ctxt)
-   if state.center == nil then
-      return original_annotation_fragment(self, ctxt)
+   local x, y = self.bounds.x, self.bounds.y
+   local group = self.sileAnnotations
+   if group then
+      self.bounds.x = x + group.bounds.x
+      self.bounds.y = y + group.bounds.y
    end
-   if state.annotationShift == nil then
-      state.annotationShift = state.center - self.bounds.x
+   if state.center ~= nil then
+      self.bounds.x = state.center
    end
-   local x = self.bounds.x
-   self.bounds.x = x + state.annotationShift
-   -- The annotation may reach further left than the image.
+   -- The annotation may reach further left than the initial.
    state.left = math.max(state.left, self.bounds.width / 2 - self.bounds.x)
    local fragment = original_annotation_fragment(self, ctxt)
    self.bounds.x = x
+   self.bounds.y = y
    return fragment
 end
 
@@ -194,7 +219,6 @@ return {
       state.y = (options and options.y) or { value = 0, unit = "staff" }
       state.left = 0
       state.center = nil
-      state.annotationShift = nil
    end,
    left_overflow = function()
       return state.left
@@ -205,6 +229,5 @@ return {
       state.y = { value = 0, unit = "staff" }
       state.left = 0
       state.center = nil
-      state.annotationShift = nil
    end,
 }
