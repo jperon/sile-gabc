@@ -27,6 +27,10 @@ local gabc_engine = require("gabc_engine")
 local gabc_sha1 = require("gabc_sha1")
 
 local VERSION = "sile-gabc/0.1.0"
+-- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
+-- transparency and flattens a page containing an image with alpha (the drop
+-- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
+local PDF_COMPATIBILITY = "1.4"
 local SVG_PER_PT = 96 / 72 -- 1 pt = 4/3 SVG user unit
 -- Exsurge lays each line out exactly to the requested width: the final bar
 -- and the custos sit flush against the right edge of the SVG, where rsvg
@@ -45,7 +49,10 @@ function package:declareSettings()
       { "gabc.textscale", "number", 1, "Scale factor for the lyric text" },
       { "gabc.stafflinecolor", "string", "#000000", "Colour of the staff lines" },
       { "gabc.cache", "string", "tmp-gabc", "Cache directory for engraved systems" },
-      { "gabc.initial", "string or nil", nil, "Force the drop cap: auto, none, 1 or 2 lines" },
+      { "gabc.initial", "string or nil", nil, "Drop cap height in lines: auto, none or N" },
+      { "gabc.initialimage", "string or nil", nil, "Drop cap image: PNG path or data" },
+      { "gabc.initialmargin", "number or nil", nil, "Gap after the image ink, in staff intervals" },
+      { "gabc.initialheight", "number or nil", nil, "Drop cap image height in lines; default: initial" },
       { "gabc.textfont", "string", "", "Font family for the lyrics; empty = document font" },
       { "gabc.renderer", "string", "auto", "auto, rsvg or sile (SVG renderer)" },
       { "gabc.orthography", "string", "1962", "Latin orthography: 1962 (default) or original" },
@@ -136,10 +143,13 @@ local function sile_font(requested)
    return font
 end
 
+-- Defined with the drop cap image helpers below; provider closes over it.
+local image_loader
+
 -- The engine gets its dependencies through gabc_env. Everything comes from
 -- the vendored pure adapter except the font, which SILE measures, and the
 -- log, which goes to SILE's debug output.
-local function provider()
+local function provider(base_dir)
    local deps = {}
    for key, value in pairs(gabc_pure) do
       deps[key] = value
@@ -147,6 +157,7 @@ local function provider()
    deps.load_font = function(requested)
       return sile_font(requested)
    end
+   deps.load_image = image_loader(base_dir)
    deps.tr = function(text)
       return text
    end
@@ -185,7 +196,39 @@ local function split_header(source)
    return header, body
 end
 
--- Force the drop cap style: 0 = none, 1 or 2 = lines. The engine reads the
+-- The engine names its drop cap options initial-style / initial-image in the
+-- GABC header and dropCapLines / dropCapImage / dropCapImageHeight /
+-- dropCapMargin in render options. The package keeps its flat names
+-- (initial, initialimage, ...) and accepts the dashed engine names as
+-- aliases.
+local OPTION_ALIASES = {
+   ["initial-style"] = "initial",
+   ["initial-image"] = "initialimage",
+   ["initial-margin"] = "initialmargin",
+   ["initial-height"] = "initialheight",
+}
+
+local function normalize_options(options)
+   local normalized = options
+   for alias, name in pairs(OPTION_ALIASES) do
+      if options[alias] ~= nil then
+         if normalized == options then
+            normalized = {}
+            for key, value in pairs(options) do
+               if OPTION_ALIASES[key] == nil then
+                  normalized[key] = value
+               end
+            end
+         end
+         if normalized[name] == nil then
+            normalized[name] = options[alias]
+         end
+      end
+   end
+   return normalized
+end
+
+-- Force the drop cap style: 0 = none, N = N lines. The engine reads the
 -- first `initial-style` header field (gabc_engine.moon, initial_style), so
 -- prepending one wins over the file's own value.
 local function force_initial(source, initial)
@@ -198,9 +241,10 @@ local function force_initial(source, initial)
    else
       number = tonumber(initial)
    end
-   if not number or number < 0 or number > 2 then
-      SU.error("gabc: invalid initial value '" .. tostring(initial) .. "' (auto, none, 0, 1 or 2)")
+   if not number or number < 0 then
+      SU.error("gabc: invalid initial value '" .. tostring(initial) .. "' (auto, none or N lines)")
    end
+   number = math.floor(number)
    local header, body = split_header(source)
    if header ~= source then
       return "initial-style: " .. number .. ";\n" .. header .. "%%\n" .. body
@@ -306,6 +350,299 @@ local function have_rsvg()
 end
 
 -- ---------------------------------------------------------------------------
+-- Drop cap images
+-- ---------------------------------------------------------------------------
+-- gabc_env.load_image(source) -> { width, height, rows, href }: rows is the
+-- binary ink mask (gabc_dropcap.mask_from_coverage) and href the SVG data
+-- URI. PNG is decoded here without a heavy dependency: zlib ships with SILE,
+-- the chunk and scanline handling is plain Lua.
+
+local PNG_SIGNATURE = "\137PNG\r\n\26\n"
+
+local function u32(data, position)
+   local a, b, c, d = data:byte(position, position + 3)
+   if not d then
+      return nil
+   end
+   return a * 16777216 + b * 65536 + c * 256 + d
+end
+
+local function png_chunks(data)
+   if data:sub(1, #PNG_SIGNATURE) ~= PNG_SIGNATURE then
+      return nil, "not a PNG"
+   end
+   local position = #PNG_SIGNATURE + 1
+   local chunks = {}
+   while position + 11 <= #data do
+      local length = u32(data, position)
+      if not length then
+         break
+      end
+      local kind = data:sub(position + 4, position + 7)
+      local payload = data:sub(position + 8, position + 7 + length)
+      chunks[kind] = chunks[kind] or {}
+      chunks[kind][#chunks[kind] + 1] = payload
+      position = position + 12 + length
+      if kind == "IEND" then
+         break
+      end
+   end
+   return chunks
+end
+
+local function paeth(a, b, c)
+   local p = a + b - c
+   local pa, pb, pc = math.abs(p - a), math.abs(p - b), math.abs(p - c)
+   if pa <= pb and pa <= pc then
+      return a
+   elseif pb <= pc then
+      return b
+   end
+   return c
+end
+
+-- Undo the per-scanline filters; rows[y] is an array of bytes.
+local function unfilter_png(raw, height, stride, bpp)
+   local rows = {}
+   local position = 1
+   local previous = {}
+   for y = 1, height do
+      local filter = raw:byte(position)
+      position = position + 1
+      if not filter then
+         return nil, "truncated PNG data"
+      end
+      local row = {}
+      for i = 1, stride do
+         local byte = raw:byte(position)
+         position = position + 1
+         if not byte then
+            return nil, "truncated PNG data"
+         end
+         local left = i > bpp and row[i - bpp] or 0
+         local up = previous[i] or 0
+         local upleft = i > bpp and previous[i - bpp] or 0
+         if filter == 1 then
+            byte = (byte + left) % 256
+         elseif filter == 2 then
+            byte = (byte + up) % 256
+         elseif filter == 3 then
+            byte = (byte + math.floor((left + up) / 2)) % 256
+         elseif filter == 4 then
+            byte = (byte + paeth(left, up, upleft)) % 256
+         elseif filter ~= 0 then
+            return nil, "unknown PNG filter " .. filter
+         end
+         row[i] = byte
+      end
+      rows[y] = row
+      previous = row
+   end
+   return rows
+end
+
+-- Sample `index` (0-based) of a scanline: 8-bit values as-is, 16-bit high
+-- byte, sub-byte values unpacked from their bit position.
+local function png_sample(row, index, depth)
+   if depth == 8 then
+      return row[index + 1] or 0
+   elseif depth == 16 then
+      return row[index * 2 + 1] or 0
+   end
+   local bit = index * depth
+   local byte = row[math.floor(bit / 8) + 1] or 0
+   local shift = 8 - depth - (bit % 8)
+   return math.floor(byte / 2 ^ shift) % 2 ^ depth
+end
+
+local function scaled_sample(row, index, depth)
+   local value = png_sample(row, index, depth)
+   if depth == 8 or depth == 16 then
+      return value
+   end
+   return math.floor(value * 255 / (2 ^ depth - 1) + 0.5)
+end
+
+local function luminance(r, g, b)
+   return math.floor((r * 299 + g * 587 + b * 114) / 1000 + 0.5)
+end
+
+-- Decode a PNG into a binary ink mask: alpha when the image has one, else
+-- 255 - luminance (white = no ink).
+local function decode_png_mask(data)
+   local chunks, err = png_chunks(data)
+   if not chunks then
+      return nil, err
+   end
+   local header = chunks.IHDR and chunks.IHDR[1]
+   if not header or #header < 13 then
+      return nil, "missing PNG header"
+   end
+   local width, height = u32(header, 1), u32(header, 5)
+   local depth, color = header:byte(9), header:byte(10)
+   local compression, filter, interlace = header:byte(11), header:byte(12), header:byte(13)
+   if not width or width == 0 or not height or height == 0 then
+      return nil, "empty PNG"
+   end
+   if compression ~= 0 or filter ~= 0 then
+      return nil, "unsupported PNG compression"
+   end
+   if interlace ~= 0 then
+      return nil, "interlaced PNG unsupported"
+   end
+   local channels = ({ [0] = 1, [2] = 3, [3] = 1, [4] = 2, [6] = 4 })[color]
+   if not channels then
+      return nil, "unsupported PNG colour type " .. tostring(color)
+   end
+   if depth ~= 8 and depth ~= 16 and not (color == 0 or color == 3) then
+      return nil, "unsupported PNG bit depth " .. tostring(depth)
+   end
+   local compressed = table.concat(chunks.IDAT or {})
+   if #compressed == 0 then
+      return nil, "missing PNG image data"
+   end
+   local ok, zlib = pcall(require, "zlib")
+   if not ok then
+      return nil, "zlib unavailable: " .. tostring(zlib)
+   end
+   local inflate = zlib.inflate()
+   local raw, inflated = inflate(compressed, "finish")
+   if not inflated or not raw then
+      return nil, "corrupt PNG image data"
+   end
+   local bits = channels * depth
+   local stride = math.floor((width * bits + 7) / 8)
+   local bpp = math.max(1, math.floor((bits + 7) / 8))
+   local rows, unfilter_err = unfilter_png(raw, height, stride, bpp)
+   if not rows then
+      return nil, unfilter_err
+   end
+   -- Palette colours and their optional transparency.
+   local palette = {}
+   local plte = chunks.PLTE and chunks.PLTE[1]
+   if plte then
+      for i = 1, #plte, 3 do
+         palette[#palette + 1] = { plte:byte(i, i + 2) }
+      end
+   end
+   local transparency = chunks.tRNS and chunks.tRNS[1] or ""
+   local coverage = {}
+   for y = 1, height do
+      local row = rows[y]
+      local line = {}
+      for x = 1, width do
+         local value
+         if color == 6 then -- RGBA
+            value = png_sample(row, (x - 1) * 4 + 3, depth)
+         elseif color == 4 then -- grey + alpha
+            value = png_sample(row, (x - 1) * 2 + 1, depth)
+         elseif color == 3 then -- palette
+            local index = png_sample(row, x - 1, depth) + 1
+            local alpha = transparency:byte(index)
+            if alpha then
+               value = alpha
+            else
+               local rgb = palette[index] or { 255, 255, 255 }
+               value = 255 - luminance(rgb[1], rgb[2], rgb[3])
+            end
+         elseif color == 2 then -- RGB
+            local r = scaled_sample(row, (x - 1) * 3, depth)
+            local g = scaled_sample(row, (x - 1) * 3 + 1, depth)
+            local b = scaled_sample(row, (x - 1) * 3 + 2, depth)
+            value = 255 - luminance(r, g, b)
+         else -- grey
+            value = 255 - scaled_sample(row, x - 1, depth)
+         end
+         line[x] = value
+      end
+      coverage[y] = line
+   end
+   local mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height)
+   return { width = width, height = height, rows = mask.rows }
+end
+
+local BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+local function base64(data)
+   local out = {}
+   for i = 1, #data, 3 do
+      local a, b, c = data:byte(i, i + 2)
+      local n = a * 65536 + (b or 0) * 256 + (c or 0)
+      local c1 = math.floor(n / 262144) % 64
+      local c2 = math.floor(n / 4096) % 64
+      local c3 = math.floor(n / 64) % 64
+      local c4 = n % 64
+      out[#out + 1] = BASE64:sub(c1 + 1, c1 + 1) .. BASE64:sub(c2 + 1, c2 + 1)
+      out[#out + 1] = (b and BASE64:sub(c3 + 1, c3 + 1) or "=") ..
+         (c and BASE64:sub(c4 + 1, c4 + 1) or "=")
+   end
+   return table.concat(out)
+end
+
+-- A source is either raw PNG data or a path, looked up next to the GABC file
+-- first, then through SILE's input paths, then the current directory.
+local function read_image_source(source, base_dir)
+   if source:sub(1, #PNG_SIGNATURE) == PNG_SIGNATURE then
+      return source
+   end
+   local candidates = {}
+   if base_dir and base_dir ~= "" then
+      candidates[#candidates + 1] = base_dir .. "/" .. source
+   end
+   if SILE.resolveFile then
+      local resolved = SILE.resolveFile(source)
+      if resolved then
+         candidates[#candidates + 1] = resolved
+      end
+   end
+   candidates[#candidates + 1] = source
+   for _, path in ipairs(candidates) do
+      local handle = io.open(path, "rb")
+      if handle then
+         local data = handle:read("*a")
+         handle:close()
+         return data, path
+      end
+   end
+   return nil
+end
+
+image_loader = function(base_dir)
+   return function(source)
+      if type(source) ~= "string" then
+         return nil
+      end
+      source = source:match("^%s*(.-)%s*$")
+      if source == "" then
+         return nil
+      end
+      local data = read_image_source(source, base_dir)
+      if not data then
+         return nil
+      end
+      local decoded, err = decode_png_mask(data)
+      if not decoded then
+         SU.warn("gabc: lettrine image ignorée : " .. tostring(err))
+         return nil
+      end
+      decoded.href = "data:image/png;base64," .. base64(data)
+      return decoded
+   end
+end
+
+local function image_cache_key(options, base_dir)
+   local source = option(options, "initialimage")
+   if not source or source == "" then
+      return ""
+   end
+   local data = read_image_source(source, base_dir)
+   if data then
+      return tostring(source) .. ":" .. gabc_sha1(data)
+   end
+   return tostring(source)
+end
+
+-- ---------------------------------------------------------------------------
 -- Engraving and system insertion
 -- ---------------------------------------------------------------------------
 
@@ -335,8 +672,8 @@ local function pad_svg_right(svg, margin)
 end
 
 -- Measure, engrave, and cut the score into one SVG slice per system.
-local function engrave(source, width, options)
-   gabc_env.set(provider())
+local function engrave(source, width, options, base_dir)
+   gabc_env.set(provider(base_dir))
    local note_scale = number_option(options, "notescale", 1)
    local text_scale = number_option(options, "textscale", 1)
    gabc_engine.set_sizes(note_scale, text_scale)
@@ -352,6 +689,12 @@ local function engrave(source, width, options)
    end
    local initial = option(options, "initial")
    source = force_initial(source, initial)
+   local image = option(options, "initialimage")
+   if image and image ~= "" then
+      render_options.dropCapImage = image
+      render_options.dropCapImageHeight = number_option(options, "initialheight", nil)
+      render_options.dropCapMargin = number_option(options, "initialmargin", nil)
+   end
    local width_svg = width * SVG_PER_PT
    -- The margin is taken from the engraving width, not added to it: the
    -- padded slice is exactly `width_svg` wide, so the image box stays at
@@ -372,10 +715,12 @@ local function engrave(source, width, options)
    return slices
 end
 
--- Write one system as a PDF 1.2/1.3 file: rsvg-convert renders the SVG
+-- Write one system as a PDF 1.4 file: rsvg-convert renders the SVG
 -- (text, <use>, transforms, colours) and Ghostscript rewrites its PDF in a
 -- flavour libtexpdf can embed (measured: cairo's PDF 1.7 is rejected by
--- libtexpdf's imagebbox, PDF 1.3 is accepted).
+-- libtexpdf's imagebbox, PDF 1.4 is accepted). 1.4 keeps transparency, so an
+-- image with alpha stays a small image + SMask instead of flattening the
+-- whole page.
 local function system_pdf(svg, svg_path, pdf_path, renderer)
    local handle = assert(io.open(svg_path, "wb"))
    handle:write(svg)
@@ -394,8 +739,9 @@ local function system_pdf(svg, svg_path, pdf_path, renderer)
    if not ok then
       SU.error("gabc: rsvg-convert failed (" .. tostring(status) .. ") for " .. svg_path)
    end
-   command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=1.3 " ..
-      "-sOutputFile=" .. shell_quote(pdf_path) .. " " .. shell_quote(raw_pdf)
+   command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=" ..
+      PDF_COMPATIBILITY .. " -sOutputFile=" .. shell_quote(pdf_path) .. " " ..
+      shell_quote(raw_pdf)
    ok, status = run(command)
    if not ok then
       SU.error("gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. raw_pdf)
@@ -419,8 +765,10 @@ local function insert_system(path, width, renderer)
    SILE.call("penalty", { penalty = 0 })
 end
 
--- Render one GABC block and insert every system.
-local function render_gabc(source, options, self)
+-- Render one GABC block and insert every system. `base_dir` is the
+-- directory of the GABC file, for relative image paths; nil for inline GABC.
+local function render_gabc(source, options, self, base_dir)
+   options = normalize_options(options)
    if not source or source:match("^%s*$") then
       SU.error("gabc: empty GABC source")
    end
@@ -445,10 +793,14 @@ local function render_gabc(source, options, self)
       tostring(number_option(options, "textscale", 1)),
       tostring(option(options, "stafflinecolor")),
       tostring(option(options, "initial")),
+      tostring(option(options, "initialmargin")),
+      tostring(option(options, "initialheight")),
+      image_cache_key(options, base_dir),
       font_family,
       renderer,
       tostring(orthography_1962(options)),
       tostring(SVG_RIGHT_MARGIN),
+      PDF_COMPATIBILITY,
    }, "\0"))
    local extension = renderer == "sile" and ".svg" or ".pdf"
    self:loadPackage("image")
@@ -478,7 +830,7 @@ local function render_gabc(source, options, self)
    end
 
    if #systems == 0 then
-      local slices, err = engrave(source, width, options)
+      local slices, err = engrave(source, width, options, base_dir)
       if not slices then
          SU.error(tostring(err))
       end
@@ -544,10 +896,12 @@ function package:registerCommands()
       end
       local source = handle:read("*a")
       handle:close()
-      render_gabc(source, options, self)
+      local directory = resolved:match("^(.*)/[^/]*$")
+      render_gabc(source, options, self, directory)
    end, "Engraves a GABC file")
 
    self:registerCommand("gabcsetup", function (options, _)
+      options = normalize_options(options)
       local names = {
          width = "width",
          notescale = "notescale",
@@ -555,6 +909,9 @@ function package:registerCommands()
          stafflinecolor = "stafflinecolor",
          cache = "cache",
          initial = "initial",
+         initialimage = "initialimage",
+         initialmargin = "initialmargin",
+         initialheight = "initialheight",
          textfont = "textfont",
          renderer = "renderer",
          orthography = "orthography",
@@ -577,9 +934,10 @@ The \autodoc:package{gabc} package engraves Gregorian chant written in GABC:
 \autodoc:command{\gabcfile[options]{path.gabc}}.
 Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{textscale}, \autodoc:parameter{stafflinecolor},
-\autodoc:parameter{initial}, \autodoc:parameter{cache},
-\autodoc:parameter{textfont}, \autodoc:parameter{renderer} and
-\autodoc:parameter{orthography}.
+\autodoc:parameter{initial}, \autodoc:parameter{initialimage},
+\autodoc:parameter{initialmargin}, \autodoc:parameter{initialheight},
+\autodoc:parameter{cache}, \autodoc:parameter{textfont},
+\autodoc:parameter{renderer} and \autodoc:parameter{orthography}.
 \end{document}
 ]]
 
