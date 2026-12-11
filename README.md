@@ -104,7 +104,10 @@ name: Kyrie;
 | `notescale` | `1` | échelle des neumes (facteur du moteur) |
 | `textscale` | `1` | échelle du texte lyrique (facteur du moteur) |
 | `stafflinecolor` | `#000000` | couleur des lignes de portée (et des accents qui les suivent) ; le noir par défaut n'est pas transmis au moteur, qui garde ses accents de rubrique |
-| `initial` | `auto` | lettrine : `auto` (en-tête `initial-style`), `none`/`0`, `1`, `2` |
+| `initial` | `auto` | lettrine : `auto` (en-tête `initial-style`), `none`/`0`, ou `N` lignes (tout `N >= 1` ; Gregorio ne définit que 0–2) |
+| `initialimage` | | lettrine en image : chemin d'un PNG (ou données PNG brutes), à la place de la lettre |
+| `initialmargin` | padding de la lettrine | écart après l'encre de l'image, en interlignes de portée |
+| `initialheight` | `initial` | hauteur de l'image en lignes de chant ; les lignes suivantes reprennent la pleine largeur |
 | `cache` | `tmp-gabc` | répertoire de cache ; `none` pour graver à chaque fois |
 | `textfont` | police du document | famille de police des paroles |
 | `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
@@ -126,6 +129,38 @@ Exemple d'orthographe :
 % orthographe d'origine de la partition
 \gabc[orthography=original]{(c4) cœ(f)li.(g) (::)}
 ```
+
+### Lettrines
+
+La lettrine (l'initiale ornée) est réglée par `initial` : `auto` lit l'en-tête
+`initial-style` du GABC, `none`/`0` la supprime, `N` la fait haute de `N`
+lignes de portée. La valeur peut aussi venir de l'en-tête GABC
+(`initial-style: 3;`) ; les options l'emportent sur l'en-tête.
+
+`initialimage` remplace la lettre par une image : le chemin d'un PNG, ou des
+données PNG brutes. L'image est décodée par le paquet (aucune dépendance
+externe : le zlib fourni avec SILE décompresse les données, le reste est en
+Lua pur) :
+
+- si l'image a un canal alpha (RGBA, gris+alpha, palette avec `tRNS`), le
+  masque d'encre suit l'alpha ;
+- sinon, l'encre est `255 - luminance` : le blanc est vide, le noir plein.
+
+L'habillage suit le contour : chaque ligne de portée est mise en retrait de
+la largeur d'encre de sa bande, plus `initialmargin` (en interlignes), au lieu
+de la largeur de la boîte entière. `initialheight` fixe la hauteur de l'image
+en lignes (par défaut celle de `initial`).
+
+```sil
+% lettrine de trois lignes, puis lettrine en image avec marge
+\gabc[initial=3]{(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)}
+\gabc[initial=3, initialimage=examples/lettrine.png, initialmargin=2]{
+  (c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)
+}
+```
+
+Les noms d'options du moteur sont acceptés comme alias : `initial-style`
+(pour `initial`), `initial-image`, `initial-margin` et `initial-height`.
 
 ### Erreurs
 
