@@ -223,12 +223,14 @@ couvre, augmenter `initialheight`. Pour que le masque couvre toute l'encre
 visible, baisser `initialthreshold` (la démo utilise `1`) et laisser
 `initialopening` à `0`.
 
-Le rendu `renderer=sile` s'appuie sur le paquet `svg` de SILE, qui insère le
-SVG à sa largeur naturelle avec un moteur minimal (traits, courbes,
-remplissages) : les éléments `<image>` de la lettrine image sont ignorés, et
-le débord à gauche n'a pas de placement propre. Le corriger demanderait de
-dessiner l'image hors du SVG (en réimplémentant la géométrie du moteur) ou
-d'étendre le rendu SVG de SILE ; utiliser le rendu par défaut
+Le rendu `renderer=sile` s'appuie sur le paquet `svg` de SILE : chaque
+système est inséré à sa largeur naturelle, au bord gauche du cadre, avec un
+moteur minimal qui ne dessine que traits, courbes et remplissages. Les
+éléments `<image>` de la lettrine image sont ignorés : ce n'est pas seulement
+son débord gauche qui manque, c'est la lettrine entière. Le corriger
+proprement demanderait d'étendre le rendu SVG de SILE (support des images),
+ou de dessiner la lettrine hors du SVG en réimplémentant sa géométrie et en
+décalant la tranche insérée ; utiliser le rendu par défaut
 (rsvg/Ghostscript) pour une lettrine image.
 
 Avec une lettrine de trois lignes, le P enluminé est décalé dans la marge
