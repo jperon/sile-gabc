@@ -28,7 +28,7 @@ local gabc_sha1 = require("gabc_sha1")
 -- Named layout dimensions of the engine (exsurge/dimensions.moon).
 local dimension_defs = require("exsurge.dimensions").defs
 
-local VERSION = "sile-gabc/0.1.0"
+local VERSION = "sile-gabc/0.1.1"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
 -- transparency and flattens a page containing an image with alpha (the drop
 -- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
@@ -759,6 +759,26 @@ local function pad_svg_right(svg, margin)
    return svg:sub(1, start - 1) .. new_head .. svg:sub(stop + 1)
 end
 
+-- Number of systems the drop cap image is laid beside: its explicit height,
+-- else the initial style (option or GABC header), as the engine resolves it.
+local function drop_cap_lines(options, source)
+   local height = number_option(options, "initialheight", nil)
+   if height then
+      return math.max(1, math.ceil(height))
+   end
+   local initial = option(options, "initial")
+   local lines
+   if initial == nil or initial == "" or initial == "auto" then
+      local header = split_header(source)
+      lines = tonumber(header:match("initial%-style%s*:%s*(%d+)")) or 1
+   elseif initial == "none" or initial == "false" or initial == 0 then
+      lines = 0
+   else
+      lines = tonumber(initial) or 0
+   end
+   return math.max(1, math.ceil(lines))
+end
+
 -- Measure, engrave, and cut the score into one SVG slice per system.
 local function engrave(source, width, options, base_dir, dimensions)
    gabc_env.set(provider(base_dir))
@@ -796,10 +816,20 @@ local function engrave(source, width, options, base_dir, dimensions)
    end
    local _, height = gabc_engine.parse_size(svg)
    local bounds = gabc_engine.system_bounds(lines, height)
+   -- The drop cap image spans the first systems: keep them in one slice.
+   -- Sliced one system at a time, the image is cut at every seam (and its
+   -- base64 data repeated in each slice).
+   local merge = 1
+   if image and image ~= "" then
+      merge = math.min(drop_cap_lines(options, source), #bounds)
+   end
    local slices = {}
-   for index, bound in ipairs(bounds) do
-      slices[index] = pad_svg_right(
-         gabc_engine.svg_for_page(svg, bound[1], bound[2]), pad)
+   local index = 1
+   while index <= #bounds do
+      local last = index == 1 and merge or index
+      slices[#slices + 1] = pad_svg_right(
+         gabc_engine.svg_for_page(svg, bounds[index][1], bounds[last][2]), pad)
+      index = last + 1
    end
    return slices
 end
