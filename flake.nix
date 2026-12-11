@@ -13,6 +13,19 @@
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = f: lib.genAttrs systems (system: f system nixpkgs.legacyPackages.${system});
 
+      # The package version lives in packages/gabc/init.lua (VERSION). Read it
+      # from there so the flake and the Lua package cannot diverge.
+      sileGabcVersion =
+        let
+          lines = lib.splitString "\n" (builtins.readFile ./packages/gabc/init.lua);
+          found = lib.findFirst (m: m != null) null
+            (map (line: builtins.match ".*sile-gabc/([0-9]+\\.[0-9]+\\.[0-9]+).*" line) lines);
+        in
+        if found == null then
+          throw "sile-gabc: VERSION not found in packages/gabc/init.lua"
+        else
+          lib.head found;
+
       # Shared between the package wrapper (which exports it) and the checks:
       # demo.sil needs FreeSerif, and the SVG renderer must see the same
       # fontconfig faces as SILE. Never the host fontconfig.
@@ -65,7 +78,7 @@
         let
           sile-gabc = pkgs.stdenv.mkDerivation {
             pname = "sile-gabc";
-            version = "0.1.0";
+            version = sileGabcVersion;
             src = filteredSrc ./.;
             nativeBuildInputs = [ pkgs.makeWrapper ];
             buildInputs = [ pkgs.sile ];
@@ -135,7 +148,7 @@
         # SOURCE_DATE_EPOCH. The engraving is otherwise identical.
         default = pkgs.stdenv.mkDerivation {
           pname = "sile-gabc-check";
-          version = "0.1.0";
+          version = sileGabcVersion;
           src = filteredSrc ./.;
           buildInputs = [ self.packages.${system}.default ];
           FONTCONFIG_FILE = fontconfig pkgs;
@@ -164,7 +177,7 @@
         # tiny SVG is engraved. No SILE involved.
         vendor = pkgs.stdenv.mkDerivation {
           pname = "sile-gabc-vendor-check";
-          version = "0.1.0";
+          version = sileGabcVersion;
           src = filteredSrc ./.;
           nativeBuildInputs = [ pkgs.luajit pkgs.util-linux ];
           dontConfigure = true;
