@@ -34,6 +34,7 @@ local state = {
    y = { value = 0, unit = "staff" },
    left = 0, -- left overflow of the drawn image, in SVG units
    center = nil, -- horizontal centre of the drawn image, in SVG units
+   image = nil, -- drawn image geometry in its SVG group, in SVG units
 }
 
 local function is_ink(value)
@@ -160,6 +161,12 @@ DropCapImage.createSvgFragment = function(self, _ctxt)
    local geometry = draw_geometry(self)
    state.left = math.max(state.left, -geometry.left)
    state.center = geometry.left + geometry.width / 2
+   state.image = {
+      x = geometry.left,
+      y = self.bounds.y - geometry.origin + geometry.yoffset,
+      width = geometry.width,
+      height = geometry.height,
+   }
    local attributes = {
       { "x", geometry.left },
       { "y", self.bounds.y - geometry.origin + geometry.yoffset },
@@ -219,6 +226,10 @@ return {
       state.y = (options and options.y) or { value = 0, unit = "staff" }
       state.left = 0
       state.center = nil
+      state.image = nil
+   end,
+   image_geometry = function()
+      return state.image
    end,
    left_overflow = function()
       return state.left
@@ -229,5 +240,6 @@ return {
       state.y = { value = 0, unit = "staff" }
       state.left = 0
       state.center = nil
+      state.image = nil
    end,
 }
