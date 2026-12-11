@@ -7,3 +7,6 @@ examples/*.pdf
 
 # Nix build output
 result
+
+# direnv
+.direnv/

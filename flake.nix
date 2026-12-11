@@ -9,8 +9,56 @@
 
   outputs = { self, nixpkgs }:
     let
+      lib = nixpkgs.lib;
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
-      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f system nixpkgs.legacyPackages.${system});
+      forAllSystems = f: lib.genAttrs systems (system: f system nixpkgs.legacyPackages.${system});
+
+      # Shared between the package wrapper (which exports it) and the checks:
+      # demo.sil needs FreeSerif, and the SVG renderer must see the same
+      # fontconfig faces as SILE. Never the host fontconfig.
+      fontconfig = pkgs:
+        pkgs.makeFontsConf { fontDirectories = [ pkgs.freefont_ttf ]; };
+
+      # Hermetic, reproducible build/check environment.
+      reproEnv = {
+        SOURCE_DATE_EPOCH = "315532800"; # 1980-01-01, the classic floor
+        TZ = "UTC";
+        LC_ALL = "C.UTF-8";
+      };
+
+      # Only what the package, the demo and the checks actually read. The
+      # flake source already has the submodule (inputs.self.submodules);
+      # .git, tmp-gabc/ (render cache) and generated PDFs stay out.
+      filteredSrc = src:
+        let
+          root = toString src;
+          allowedTop =
+            [ "flake.nix" "flake.lock" "README.md" "LICENSE" "Makefile" ];
+          vendorAllowed = rel: base:
+            let dir = builtins.dirOf rel; in
+            (dir == "vendor/gabc" || lib.hasPrefix "vendor/gabc/exsurge" dir)
+            && (lib.hasSuffix ".lua" base
+                || builtins.elem base [ "LICENSE" "LICENSE-OFL.txt" "README.md" ]);
+        in
+        lib.cleanSourceWith {
+          inherit src;
+          filter = path: type:
+            let
+              rel = lib.removePrefix (root + "/") (toString path);
+              base = builtins.baseNameOf path;
+              top = lib.head (lib.splitString "/" rel);
+            in
+            if type == "directory" then
+              !(builtins.elem base [ ".git" "tmp-gabc" ])
+            else if rel == toString src then
+              true
+            else
+              builtins.elem rel allowedTop
+              || top == "packages"
+              || top == "tools"
+              || (top == "examples" && !(lib.hasSuffix ".pdf" base))
+              || (lib.hasPrefix "vendor/gabc/" rel && vendorAllowed rel base);
+        };
     in
     {
       packages = forAllSystems (system: pkgs:
@@ -18,7 +66,7 @@
           sile-gabc = pkgs.stdenv.mkDerivation {
             pname = "sile-gabc";
             version = "0.1.0";
-            src = ./.;
+            src = filteredSrc ./.;
             nativeBuildInputs = [ pkgs.makeWrapper ];
             buildInputs = [ pkgs.sile ];
             dontConfigure = true;
@@ -37,8 +85,17 @@
                 vendor/gabc/README.md $out/share/sile/vendor/gabc/
               makeWrapper ${pkgs.sile}/bin/sile $out/bin/sile \
                 --set SILE_PATH $out/share/sile \
-                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.librsvg pkgs.ghostscript ]}
+                --set FONTCONFIG_FILE ${fontconfig pkgs} \
+                --prefix PATH : ${lib.makeBinPath [ pkgs.librsvg pkgs.ghostscript ]}
             '';
+            meta = {
+              description = "Gregorian chant from GABC for SILE, without TeX";
+              homepage = "https://github.com/jperon/sile-gabc";
+              license = lib.licenses.mit;
+              mainProgram = "sile";
+              platforms = lib.platforms.unix;
+              sourceProvenance = [ lib.sourceTypes.fromSource ];
+            };
           };
         in
         {
@@ -60,33 +117,72 @@
             pkgs.librsvg
             pkgs.ghostscript
             pkgs.poppler-utils
+            pkgs.luajit
+            # `make check` uses timeout and prlimit.
+            pkgs.coreutils
+            pkgs.util-linux
           ];
+          # Make the demo render the same way inside and outside the shell.
+          FONTCONFIG_FILE = fontconfig pkgs;
         };
       });
 
       checks = forAllSystems (system: pkgs: {
+        # The engraving of examples/demo.sil, exactly as `nix run .` does it.
+        # The build itself is hermetic; the resulting PDF is not bit-identical
+        # between runs because libtexpdf stamps the wall clock (CreationDate)
+        # and a random font subset tag, neither of which follows
+        # SOURCE_DATE_EPOCH. The engraving is otherwise identical.
         default = pkgs.stdenv.mkDerivation {
           pname = "sile-gabc-check";
           version = "0.1.0";
-          src = ./.;
-          nativeBuildInputs = [ self.packages.${system}.default ];
-          FONTCONFIG_FILE = pkgs.makeFontsConf {
-            fontDirectories = [ pkgs.freefont_ttf ];
-          };
+          src = filteredSrc ./.;
+          buildInputs = [ self.packages.${system}.default ];
+          FONTCONFIG_FILE = fontconfig pkgs;
           dontConfigure = true;
           buildPhase = ''
+            runHook preBuild
+            export HOME=$TMPDIR
+            export XDG_CACHE_HOME=$TMPDIR/cache
+            mkdir -p $XDG_CACHE_HOME $TMPDIR/run
+            cp -r examples $TMPDIR/run/examples
+            cd $TMPDIR/run
+            sile examples/demo.sil
+            test -s examples/demo.pdf
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out
+            cp examples/demo.pdf $out/demo.pdf
+            runHook postInstall
+          '';
+          inherit (reproEnv) SOURCE_DATE_EPOCH TZ LC_ALL;
+        };
+
+        # `make check`: every engine module loads under a bare LuaJIT and a
+        # tiny SVG is engraved. No SILE involved.
+        vendor = pkgs.stdenv.mkDerivation {
+          pname = "sile-gabc-vendor-check";
+          version = "0.1.0";
+          src = filteredSrc ./.;
+          nativeBuildInputs = [ pkgs.luajit pkgs.util-linux ];
+          dontConfigure = true;
+          buildPhase = ''
+            runHook preBuild
             export HOME=$TMPDIR
             export XDG_CACHE_HOME=$TMPDIR/cache
             mkdir -p $XDG_CACHE_HOME
-            cp -r examples $TMPDIR/examples
-            cd $TMPDIR
-            sile examples/demo.sil
-            test -s examples/demo.pdf
+            timeout 120 prlimit --as=4000000000 luajit tools/check-vendor.lua
+            runHook postBuild
           '';
           installPhase = ''
+            runHook preInstall
             mkdir -p $out
-            cp examples/demo.pdf $out/demo.pdf
+            touch $out/vendor-check-ok
+            runHook postInstall
           '';
+          inherit (reproEnv) SOURCE_DATE_EPOCH TZ LC_ALL;
         };
       });
     };

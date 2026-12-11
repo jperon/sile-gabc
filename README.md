@@ -28,15 +28,18 @@ nix run . -- examples/demo.sil
 # installation dans le profil
 nix profile install .
 
-# environnement de développement (sile, librsvg, ghostscript, poppler-utils)
+# environnement de développement (sile, librsvg, ghostscript, poppler-utils, luajit)
 nix develop
 ```
 
+Avec direnv : `direnv allow` puis `make demo` (le `.envrc` fait `use flake`).
+
 Le paquet s'installe sous `$out/share/sile/packages/gabc` et
 `$out/share/sile/vendor/gabc` ; le wrapper `bin/sile` positionne `SILE_PATH`
-vers `$out/share/sile` et met `rsvg-convert` (librsvg) et `gs` (Ghostscript)
-dans le `PATH`. `nix build` puis `./result/bin/sile examples/demo.sil` suffit
-donc, hors devShell.
+vers `$out/share/sile`, met `rsvg-convert` (librsvg) et `gs` (Ghostscript)
+dans le `PATH`, et fixe `FONTCONFIG_FILE` vers une configuration épinglée
+contenant FreeSerif (jamais la fontconfig de l'hôte). `nix build` puis
+`./result/bin/sile examples/demo.sil` suffit donc, hors devShell.
 
 Sans Nix, le paquet se trouve par la variable d'environnement `SILE_PATH`,
 qui doit désigner la racine de ce dépôt (le dossier contenant `packages/`) :
