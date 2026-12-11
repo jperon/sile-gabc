@@ -112,11 +112,43 @@ name: Kyrie III;
 | `textfont` | police du document | famille de police des paroles |
 | `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
 | `orthography` | `1962` | orthographe latine du texte lyrique : `1962` (`cœli` → `cæli`, `numquam` → `nunquam`…) ou `original` (celle du GABC) |
+| `staffsize` | `1` | facteur de la portée (interligne) ; distinct de `width`, la largeur du système |
+| `stafflinethickness` | `1` | facteur de l'épaisseur des lignes de portée et de neume |
+| `interglyphspace` | `0.5` | espace entre glyphes d'un neume |
+| `intersyllablespacenotes` | `1.25` | espace entre syllabes d'un même mot |
+| `interwordspacenotes` | `0.5` | espace entre mots |
+| `alterationspace` | `1` | espace après une altération (bémol, bécarre) |
+| `spaceabovelines` | `2` | espace minimal au-dessus de la portée |
+| `spacelinestext` | `1` | espace entre la portée et les paroles |
+| `spacebetweensystems` | `1.5` | espace ajouté entre deux systèmes |
+| `maxextraspace` | `0.5` | extension maximale d'une ligne justifiée |
+| `afterinitialshift` | `1` | espace autour de la lettrine |
+| `annotationpadding` | `1` | marge de l'annotation |
+| `annotationseparation` | `0.25` | espace entre deux lignes d'annotation |
+| `ledgerlineoverhang` | `1.0157` | débord des lignes supplémentaires |
+| `custosledgerlineoverhang` | `0.6347` | débord des lignes supplémentaires du custos |
+| `condensingtolerance` | `0.3` | part compressible d'un espace de justification |
+
+Les dimensions gardent les noms du moteur (tableau complet et correspondance
+GregorioTeX : `vendor/gabc/docs/agents/dimensions.md`) et acceptent :
+
+- un nombre nu, dans l'unité canonique de la dimension : interligne de portée
+  pour une longueur, multiplicateur pour un facteur ;
+- un pourcentage (`120%`) : du défaut, ou du multiplicateur pour un facteur ;
+- une longueur avec unité : `staff`, `si` et `em` désignent un interligne de
+  portée ; toute unité connue de SILE (`pt`, `mm`, `in`, `%fw`, …) est résolue
+  par SILE puis transmise au moteur en points PostScript (`bp`), car le `pt` de
+  SILE est le point PostScript (1/72 po), pas le point TeX du moteur
+  (1/72,27 po) ; les autres unités TeX (`bp`, `dd`, `cc`, `sp`) et les formes
+  étendues (`10 true pt`) sont passées telles quelles au moteur.
+
+Les dimensions de facteur (`staffsize`, `stafflinethickness`,
+`condensingtolerance`) n'acceptent qu'un nombre ou un pourcentage.
 
 Réglages globaux, avant ou entre les blocs :
 
 ```sil
-\gabcsetup[width=90%fw, notescale=0.95, textscale=1.05,
+\gabcsetup[width=90%fw, notescale=0.95, textscale=1.05, staffsize=0.95,
            stafflinecolor=#000000, cache=tmp-gabc, orthography=1962]
 ```
 
@@ -235,8 +267,9 @@ tombent entre deux systèmes sans jamais couper une portée.
 
 ### Cache
 
-La clé est un SHA1 du source GABC, de la largeur, des échelles, de la couleur,
-de la lettrine, de l'orthographe, de la police et du rendu. Les systèmes
+La clé est un SHA1 du source GABC, de la largeur, des échelles, des
+dimensions, de la couleur, de la lettrine, de l'orthographe, de la police et
+du rendu. Les systèmes
 gravés sont conservés dans `tmp-gabc/<clé>-<n>.pdf` avec un manifeste
 `<clé>.manifest` : une seconde compilation identique ne regrave rien et ne
 rappelle ni `rsvg-convert` ni Ghostscript. `tmp-gabc/` est ignoré par git.

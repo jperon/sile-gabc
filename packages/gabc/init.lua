@@ -25,6 +25,8 @@ local gabc_env = require("gabc_env")
 local gabc_pure = require("gabc_pure")
 local gabc_engine = require("gabc_engine")
 local gabc_sha1 = require("gabc_sha1")
+-- Named layout dimensions of the engine (exsurge/dimensions.moon).
+local dimension_defs = require("exsurge.dimensions").defs
 
 local VERSION = "sile-gabc/0.1.0"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
@@ -63,6 +65,15 @@ function package:declareSettings()
          type = declaration[2],
          default = declaration[3],
          help = declaration[4],
+      })
+   end
+   -- One setting per engine dimension; nil keeps the engine default.
+   for name, def in pairs(dimension_defs) do
+      SILE.settings:declare({
+         parameter = "gabc." .. name,
+         type = "string or number or nil",
+         default = nil,
+         help = "Engine dimension " .. name .. ": " .. tostring(def.description or ""),
       })
    end
 end
@@ -282,6 +293,82 @@ local function number_option(options, name, default)
       return default
    end
    return tonumber(value) or default
+end
+
+-- Engine dimensions take their own units: staff intervals (bare number,
+-- staff/si/em), TeX units (pt, mm, ...) or a percentage of the default.
+-- SILE lengths are accepted too: for a length dimension, a value carrying a
+-- SILE unit (pt, mm, in, %fw, ...) is resolved by SILE and handed to the
+-- engine as PostScript points ("bp"), because SILE's pt is 1/72 in (a TeX
+-- bp) while the engine's pt is a TeX point (1/72.27 in). Ratio dimensions
+-- (staffsize, stafflinethickness, condensingtolerance) are multipliers: only
+-- numbers and percentages make sense there.
+local function dimension_value(name, value, def)
+   if type(value) == "number" then
+      return value
+   end
+   local text = tostring(value):match("^%s*(.-)%s*$")
+   if text == "" then
+      return nil
+   end
+   local number, unit = text:match("^([+-]?[%d.,]+)%s*([%a%%]*)$")
+   local is_percentage = number ~= nil and unit == "%"
+   local is_bare = number ~= nil and (unit == "" or is_percentage)
+   if def.kind == "ratio" then
+      if is_bare then
+         return text
+      end
+      SU.error("gabc: dimension " .. name .. " is a factor (number or percentage), not a length: '" .. text .. "'")
+   end
+   if is_bare or (number and (unit == "staff" or unit == "si" or unit == "em")) then
+      return text
+   end
+   -- Only hand simple SILE measurements to SILE: an unparsable string would
+   -- print its own error before the engine gets to give the readable one, and
+   -- TeX extended forms ("10 true pt") are the engine's business.
+   if number and SILE.types.unit[unit] then
+      local ok, measurement = pcall(SU.cast, "measurement", text)
+      if ok and measurement then
+         return string.format("%.10gbp", measurement:tonumber())
+      end
+   end
+   -- Not a SILE measurement: leave it to the engine for its readable error.
+   return text
+end
+
+-- The dimensions explicitly set for this block (nil when none is).
+local function dimension_options(options)
+   local values = {}
+   for name, def in pairs(dimension_defs) do
+      local value = option(options, name)
+      if value ~= nil then
+         local converted = dimension_value(name, value, def)
+         if converted ~= nil then
+            values[name] = converted
+         end
+      end
+   end
+   if next(values) == nil then
+      return nil
+   end
+   return values
+end
+
+-- Stable cache-key fragment for a dimensions table.
+local function dimensions_key(values)
+   if not values then
+      return ""
+   end
+   local names = {}
+   for name in pairs(values) do
+      names[#names + 1] = name
+   end
+   table.sort(names)
+   local parts = {}
+   for _, name in ipairs(names) do
+      parts[#parts + 1] = name .. "=" .. tostring(values[name])
+   end
+   return table.concat(parts, ",")
 end
 
 -- The engine applies the 1962 orthography (cœli -> cæli, numquam ->
@@ -672,7 +759,7 @@ local function pad_svg_right(svg, margin)
 end
 
 -- Measure, engrave, and cut the score into one SVG slice per system.
-local function engrave(source, width, options, base_dir)
+local function engrave(source, width, options, base_dir, dimensions)
    gabc_env.set(provider(base_dir))
    local note_scale = number_option(options, "notescale", 1)
    local text_scale = number_option(options, "textscale", 1)
@@ -681,6 +768,7 @@ local function engrave(source, width, options, base_dir)
    local render_options = {
       text_font = option(options, "textfont"),
       orthography_1962 = orthography_1962(options),
+      dimensions = dimensions,
    }
    -- The engine's default is already black lines with rubric accents; only
    -- forward an explicit non-black colour so the red accents survive.
@@ -777,6 +865,7 @@ local function render_gabc(source, options, self, base_dir)
       source = source .. "\n"
    end
    local width = width_pt(options)
+   local dimensions = dimension_options(options)
    local renderer = option(options, "renderer") or "auto"
    local directory = cache_directory(options)
    local use_manifest = directory ~= nil
@@ -799,6 +888,7 @@ local function render_gabc(source, options, self, base_dir)
       font_family,
       renderer,
       tostring(orthography_1962(options)),
+      dimensions_key(dimensions),
       tostring(SVG_RIGHT_MARGIN),
       PDF_COMPATIBILITY,
    }, "\0"))
@@ -830,7 +920,7 @@ local function render_gabc(source, options, self, base_dir)
    end
 
    if #systems == 0 then
-      local slices, err = engrave(source, width, options, base_dir)
+      local slices, err = engrave(source, width, options, base_dir, dimensions)
       if not slices then
          SU.error(tostring(err))
       end
@@ -916,6 +1006,9 @@ function package:registerCommands()
          renderer = "renderer",
          orthography = "orthography",
       }
+      for name in pairs(dimension_defs) do
+         names[name] = name
+      end
       for name, value in pairs(options) do
          local setting = names[name]
          if not setting then
@@ -938,6 +1031,9 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{initialmargin}, \autodoc:parameter{initialheight},
 \autodoc:parameter{cache}, \autodoc:parameter{textfont},
 \autodoc:parameter{renderer} and \autodoc:parameter{orthography}.
+The engine's layout dimensions are accepted under their own names
+(\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
+\autodoc:parameter{interwordspacenotes}, ...; see the README).
 \end{document}
 ]]
 
