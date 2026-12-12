@@ -204,6 +204,103 @@
           '';
           inherit (reproEnv) SOURCE_DATE_EPOCH TZ LC_ALL;
         };
+
+        # `make test-unit`: the busted specs under bare LuaJIT, without SILE.
+        tests = pkgs.stdenv.mkDerivation {
+          pname = "sile-gabc-tests";
+          version = sileGabcVersion;
+          src = filteredSrc ./.;
+          nativeBuildInputs = [
+            pkgs.gnumake
+            pkgs.luajit
+            pkgs.luajitPackages.busted
+          ];
+          dontConfigure = true;
+          buildPhase = ''
+            runHook preBuild
+            export HOME=$TMPDIR
+            export XDG_CACHE_HOME=$TMPDIR/cache
+            mkdir -p $XDG_CACHE_HOME
+            make test-unit
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out
+            touch $out/tests-ok
+            runHook postInstall
+          '';
+          inherit (reproEnv) SOURCE_DATE_EPOCH TZ LC_ALL;
+        };
+
+        # `make test-smoke` (spec/smoke.sh): one short \gabc engraved by SILE
+        # with the built package on SILE_PATH, then the PDF is checked.
+        tests-sile = pkgs.stdenv.mkDerivation {
+          pname = "sile-gabc-tests-sile";
+          version = sileGabcVersion;
+          src = filteredSrc ./.;
+          nativeBuildInputs = [ pkgs.gnumake pkgs.coreutils pkgs.util-linux ];
+          buildInputs = [ self.packages.${system}.default ];
+          FONTCONFIG_FILE = fontconfig pkgs;
+          dontConfigure = true;
+          buildPhase = ''
+            runHook preBuild
+            export HOME=$TMPDIR
+            export XDG_CACHE_HOME=$TMPDIR/cache
+            mkdir -p $XDG_CACHE_HOME
+            make test-smoke
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out
+            touch $out/tests-sile-ok
+            runHook postInstall
+          '';
+          inherit (reproEnv) SOURCE_DATE_EPOCH TZ LC_ALL;
+        };
+
+        # Every versioned .lua of packages/, tools/ and spec/ must be exactly
+        # `moonc -p` of its .moon, and each package sidecar the sha256 of its
+        # .moon: fails on a hand-edited .lua or a forgotten `make lua`.
+        lua-sync = pkgs.stdenv.mkDerivation {
+          pname = "sile-gabc-lua-sync-check";
+          version = sileGabcVersion;
+          src = filteredSrc ./.;
+          nativeBuildInputs = [ pkgs.luajitPackages.moonscript pkgs.diffutils ];
+          dontConfigure = true;
+          buildPhase = ''
+            runHook preBuild
+            export HOME=$TMPDIR
+            status=0
+            for moon in $(find packages tools spec -type f -name '*.moon' | LC_ALL=C sort); do
+              lua=''${moon%.moon}.lua
+              if ! moonc -p "$moon" | cmp -s - "$lua"; then
+                echo "lua-sync: $lua is not moonc -p $moon (run make lua)" >&2
+                status=1
+              fi
+              case "$moon" in
+                packages/gabc/*)
+                  sidecar="$lua.sha256"
+                  expected=$(sha256sum "$moon" | cut -d ' ' -f 1)
+                  if [ "$(cat "$sidecar")" != "$expected" ]; then
+                    echo "lua-sync: $sidecar is stale (run make lua)" >&2
+                    status=1
+                  fi
+                  ;;
+              esac
+            done
+            test "$status" -eq 0
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out
+            touch $out/lua-sync-ok
+            runHook postInstall
+          '';
+          inherit (reproEnv) SOURCE_DATE_EPOCH TZ LC_ALL;
+        };
       });
     };
 }
