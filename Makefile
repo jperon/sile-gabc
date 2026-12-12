@@ -11,7 +11,11 @@ demo: vendor/gabc/gabc_engine.lua
 check: vendor/gabc/gabc_engine.lua
 	timeout 120 prlimit --as=4000000000 $(LUAJIT) tools/check-vendor.lua
 
+# Recompile the MoonScript sources of this repository to their .lua output.
+lua:
+	tools/refresh-lua.sh
+
 clean:
 	rm -rf tmp-gabc examples/demo.pdf
 
-.PHONY: demo check clean
+.PHONY: demo check lua clean
