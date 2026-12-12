@@ -425,6 +425,23 @@ extract_dropcap_image = (svg, geometry) ->
       height: geometry.height
    }
 
+-- exsurge draws the versicle and response signs (℣/℟) as "V"/"R" in its own
+-- ExsurgeChar.otf, which this package does not ship: without it they print as
+-- an ordinary V/R. Recompose the Unicode signs in `family` (the text font,
+-- chosen by init.moon among the fonts that have them), keeping the rubric
+-- colour and the period that follows.
+SPECIAL_CHARS = { V: "℣", v: "℣", R: "℟", r: "℟" }
+
+rewrite_special_chars = (svg, family) ->
+   if not family or family == ""
+      return svg
+   svg\gsub "(<tspan[^>]-)font%-family: 'Exsurge Characters'([^>]*>)(.-)(</tspan>)",
+      (open, rest, text, close) ->
+         mapped = text\gsub "[vVrR]", (char) -> SPECIAL_CHARS[char]
+         if mapped == text
+            return open .. "font-family: 'Exsurge Characters'" .. rest .. text .. close
+         open .. "font-family: '" .. family .. "'" .. rest .. mapped .. close
+
 M.split_header = split_header
 M.normalize_options = normalize_options
 M.force_initial = force_initial
@@ -445,5 +462,7 @@ M.base64 = base64
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
 M.extract_dropcap_image = extract_dropcap_image
+M.SPECIAL_CHARS = SPECIAL_CHARS
+M.rewrite_special_chars = rewrite_special_chars
 
 M

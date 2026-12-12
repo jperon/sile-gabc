@@ -253,6 +253,50 @@ sile_font = function(requested)
   font_cache[actual] = font
   return font
 end
+local charset_families = nil
+local special_char_family_cache = { }
+local font_charset_families
+font_charset_families = function()
+  if charset_families == nil then
+    charset_families = { }
+    local handle = io.popen("fc-list ':charset=2123' family 2>/dev/null")
+    if handle then
+      for line in handle:lines() do
+        for name in line:gmatch("[^,]+") do
+          name = name:match("^%s*(.-)%s*$")
+          if name ~= "" then
+            charset_families[#charset_families + 1] = name
+          end
+        end
+      end
+      handle:close()
+    end
+  end
+  return charset_families
+end
+local special_char_family
+special_char_family = function(family)
+  family = family or ""
+  local cached = special_char_family_cache[family]
+  if cached ~= nil then
+    return cached
+  end
+  local families = font_charset_families()
+  local chosen = family
+  local found = false
+  for _index_0 = 1, #families do
+    local name = families[_index_0]
+    if name:lower() == family:lower() then
+      found = true
+      break
+    end
+  end
+  if not (found) then
+    chosen = families[1] or family
+  end
+  special_char_family_cache[family] = chosen
+  return chosen
+end
 local image_loader = nil
 local provider
 provider = function(base_dir, options)
@@ -763,10 +807,14 @@ render_gabc = function(source, options, self, base_dir)
     end
     bars = slice_bars or { }
     local left = (left_overflow or 0) / SVG_PER_PT
+    local text_family = font_family:gsub("{}", "")
     for index, slice in ipairs(slices) do
       slice = slice:gsub('font%-family="([^"]*)"', function(value)
         return 'font-family="' .. value:gsub("{}", "") .. '"'
       end)
+      if slice:find("Exsurge Characters", 1, true) then
+        slice = gabc_util.rewrite_special_chars(slice, special_char_family(text_family))
+      end
       local slice_base = directory .. "/" .. key .. "-" .. index
       systems[index] = system_pdf(slice, slice_base .. ".svg", slice_base .. extension, renderer)
       left_offsets[index] = index == 1 and left or 0

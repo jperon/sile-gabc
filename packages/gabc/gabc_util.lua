@@ -453,6 +453,27 @@ extract_dropcap_image = function(svg, geometry)
     height = geometry.height
   }
 end
+local SPECIAL_CHARS = {
+  V = "℣",
+  v = "℣",
+  R = "℟",
+  r = "℟"
+}
+local rewrite_special_chars
+rewrite_special_chars = function(svg, family)
+  if not family or family == "" then
+    return svg
+  end
+  return svg:gsub("(<tspan[^>]-)font%-family: 'Exsurge Characters'([^>]*>)(.-)(</tspan>)", function(open, rest, text, close)
+    local mapped = text:gsub("[vVrR]", function(char)
+      return SPECIAL_CHARS[char]
+    end)
+    if mapped == text then
+      return open .. "font-family: 'Exsurge Characters'" .. rest .. text .. close
+    end
+    return open .. "font-family: '" .. family .. "'" .. rest .. mapped .. close
+  end)
+end
 M.split_header = split_header
 M.normalize_options = normalize_options
 M.force_initial = force_initial
@@ -473,4 +494,6 @@ M.base64 = base64
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
 M.extract_dropcap_image = extract_dropcap_image
+M.SPECIAL_CHARS = SPECIAL_CHARS
+M.rewrite_special_chars = rewrite_special_chars
 return M

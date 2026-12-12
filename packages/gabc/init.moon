@@ -158,6 +158,41 @@ sile_font = (requested) ->
    font_cache[actual] = font
    font
 
+-- The engine draws the versicle/response signs (℣/℟) with its own
+-- ExsurgeChar.otf, which we do not ship. They are recomposed in the text font
+-- when it has them, else in the first system font that does (fontconfig,
+-- U+2123). The query only runs for a score that actually uses such a sign.
+charset_families = nil
+special_char_family_cache = {}
+
+font_charset_families = ->
+   if charset_families == nil
+      charset_families = {}
+      handle = io.popen "fc-list ':charset=2123' family 2>/dev/null"
+      if handle
+         for line in handle\lines!
+            for name in line\gmatch "[^,]+"
+               name = name\match "^%s*(.-)%s*$"
+               if name != ""
+                  charset_families[#charset_families + 1] = name
+         handle\close!
+   charset_families
+
+special_char_family = (family) ->
+   family = family or ""
+   cached = special_char_family_cache[family]
+   return cached if cached != nil
+   families = font_charset_families!
+   chosen = family
+   found = false
+   for name in *families
+      if name\lower! == family\lower!
+         found = true
+         break
+   chosen = families[1] or family unless found
+   special_char_family_cache[family] = chosen
+   chosen
+
 -- Defined with the drop cap image helpers below; provider closes over it.
 image_loader = nil
 
@@ -683,10 +718,14 @@ render_gabc = (source, options, self, base_dir) ->
          SU.error tostring(left_overflow)
       bars = slice_bars or {}
       left = (left_overflow or 0) / SVG_PER_PT
+      text_family = font_family\gsub "{}", ""
       for index, slice in ipairs slices
          -- Strip exsurge's "{}" style template from the CSS family names.
          slice = slice\gsub 'font%-family="([^"]*)"', (value) ->
             'font-family="' .. value\gsub("{}", "") .. '"'
+         -- ℣/℟ are drawn with exsurge's own font, which we do not ship.
+         if slice\find "Exsurge Characters", 1, true
+            slice = gabc_util.rewrite_special_chars slice, special_char_family text_family
          slice_base = directory .. "/" .. key .. "-" .. index
          systems[index] = system_pdf slice, slice_base .. ".svg", slice_base .. extension, renderer
          left_offsets[index] = index == 1 and left or 0

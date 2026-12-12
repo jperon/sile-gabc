@@ -241,7 +241,7 @@ local STUB_SVG = table.concat({
   '<g class="chantLine" transform="translate(10,20)">',
   '<path class="ChantNotationElement HalfBar" d="M0 0 L1 1"/>',
   '<image x="0" y="0" width="4" height="4" xlink:href="data:image/png;base64,AAAA" class="dropCapImage"></image>',
-  '<text font-family="FreeSerif{}">A</text>',
+  '<text font-family="FreeSerif{}"><tspan class="rubric" style="font-family: \'Exsurge Characters\';fill: #d00;" >V.</tspan>A</text>',
   '</g>',
   '<g class="chantLine" transform="translate(10,60)">',
   '<path class="ChantNotationElement DoubleBar" d="M0 0 L1 1"/>',
@@ -841,6 +841,24 @@ scenario("helpers-image-loader", function()
   return assert_equal("nope.png", I.image_cache_key({
     initialimage = "nope.png"
   }, "."), "missing image key")
+end)
+scenario("special-chars", function()
+  local directory = "tmp/spec-sile/cache-special"
+  os.execute("rm -rf " .. directory)
+  render_with_stub({
+    renderer = "sile",
+    cache = directory
+  }, "(c4) <sp>V/</sp> Dó(f)mi(g)nus.(h) (::)\n")
+  local svg = nil
+  for entry in require("lfs").dir(directory) do
+    if entry:match("%-1%.svg$") then
+      svg = read_file(directory .. "/" .. entry)
+    end
+  end
+  assert_truthy(svg, "cached slice")
+  assert_truthy(svg:find("℣.", 1, true), "versicle sign recomposed")
+  assert_truthy((not svg:find("Exsurge Characters", 1, true)), "Exsurge family dropped")
+  return assert_truthy(svg:find("fill: #d00", 1, true), "rubric colour kept")
 end)
 scenario("helpers-font", function()
   local font = I.sile_font("FreeSerif")

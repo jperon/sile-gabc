@@ -363,6 +363,26 @@ describe "gabc_util.extract_dropcap_image", ->
       _, image = u.extract_dropcap_image svg, { x: 1, y: 2, width: 3, height: 4 }
       assert.are.same { x: -4.5, y: 12, width: 3, height: 4 }, image
 
+describe "gabc_util.rewrite_special_chars", ->
+   it "recomposes ℣/℟ in the given family, keeping the rubric colour and period", ->
+      svg = '<text><tspan class="rubric" style="font-family: \'Exsurge Characters\';fill: #d00;" >V.</tspan>' ..
+         '<tspan style="font-family: \'Exsurge Characters\';fill: #d00;" >r.</tspan></text>'
+      assert.are.equal '<text><tspan class="rubric" style="font-family: \'FreeSerif\';fill: #d00;" >℣.</tspan>' ..
+         '<tspan style="font-family: \'FreeSerif\';fill: #d00;" >℟.</tspan></text>',
+         u.rewrite_special_chars svg, "FreeSerif"
+
+   it "leaves other families and spans alone", ->
+      svg = '<text font-family="FreeSerif">A</text>'
+      assert.are.equal svg, u.rewrite_special_chars svg, "FreeSerif"
+
+   it "keeps the Exsurge family for a sign it does not map", ->
+      svg = '<tspan style="font-family: \'Exsurge Characters\';fill: #d00;" >a.</tspan>'
+      assert.are.equal svg, u.rewrite_special_chars svg, "FreeSerif"
+
+   it "does nothing without a family", ->
+      svg = '<tspan style="font-family: \'Exsurge Characters\';fill: #d00;" >V.</tspan>'
+      assert.are.equal svg, u.rewrite_special_chars svg, nil
+
 describe "gabc_util.decode_png_mask", ->
    it "rejects a non-PNG and a missing or short header", ->
       mask, err = u.decode_png_mask "hello"
