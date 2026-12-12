@@ -98,11 +98,13 @@ describe("gabc_util.normalize_options", function()
     local normalized = u.normalize_options({
       ["initial-style"] = 3,
       ["initial-x-offset"] = -1,
+      ["initial-y-offset"] = 2,
       width = "10pt"
     })
     return assert.are.same({
       initial = 3,
       initialxoffset = -1,
+      initialyoffset = 2,
       width = "10pt"
     }, normalized)
   end)
@@ -902,6 +904,17 @@ return describe("gabc_util.decode_png_mask (nominal)", function()
     }, mask.rows)
     data = png(chunk("IHDR", ihdr(2, 1, 16, 0)), chunk("IDAT", "\0" .. string.char(10, 0, 200, 0)), chunk("IEND", ""))
     mask, err = u.decode_png_mask(data)
+    assert.is_nil(err)
+    return assert.are.same({
+      {
+        true,
+        false
+      }
+    }, mask.rows)
+  end)
+  it("falls back to white for a palette index out of range", function()
+    local data = png(chunk("IHDR", ihdr(2, 1, 8, 3)), chunk("PLTE", string.char(255, 0, 0)), chunk("IDAT", "\0" .. string.char(0, 1)), chunk("IEND", ""))
+    local mask, err = u.decode_png_mask(data)
     assert.is_nil(err)
     return assert.are.same({
       {
