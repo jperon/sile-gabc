@@ -18,23 +18,44 @@ check: vendor/gabc/gabc_engine.lua
 test-unit:
 	busted --exclude-pattern='%.moon' $(SPEC)
 
-# The unit specs, then the single SILE smoke test (only for the whole suite:
+# The unit specs, then the one-process SILE spec (only for the whole suite:
 # a single spec via SPEC= stays fast).
 test: test-unit
-	@if [ "$(SPEC)" = "spec" ]; then spec/smoke.sh; fi
+	@if [ "$(SPEC)" = "spec" ]; then $(MAKE) --no-print-directory test-sile; fi
 
-# One SILE smoke test: engraves a single short \gabc and checks the PDF.
-test-smoke:
-	spec/smoke.sh
+# The SILE spec: one SILE process runs every command, option and branch of
+# packages/gabc/init.moon (spec/sile/suite.sil, assertions in Lua).
+test-sile:
+	rm -rf tmp/spec-sile
+	mkdir -p tmp/spec-sile
+	timeout 300 prlimit --as=4000000000 $(SILE) -o tmp/spec-sile/out.pdf spec/sile/suite.sil
 
-# Line coverage of packages/gabc with luacov (.luacov): the raw report is
-# filtered by tools/coverage.lua (a missed line without bytecode, e.g. the
-# last constant field of a table constructor, is not a gap), then cleaned up
-# even on failure.
+# The SILE spec under the minimal line hook of tools/linecov (init.lua only),
+# merging its hits into luacov.stats.out.
+coverage-sile-run:
+	rm -rf tmp/spec-sile tmp-gabc
+	mkdir -p tmp/spec-sile
+	GABC_LINECOV=1 timeout 300 prlimit --as=4000000000 $(SILE) \
+		-e 'require("spec.sile.coverage").start()' \
+		-o tmp/spec-sile/out.pdf spec/sile/suite.sil
+
+# Line coverage of init.lua alone, from the SILE spec.
+coverage-sile:
+	@trap 'rm -f luacov.stats.out luacov.report.out' EXIT; \
+	rm -f luacov.stats.out luacov.report.out; \
+	$(MAKE) --no-print-directory coverage-sile-run && \
+	luacov && \
+	$(LUAJIT) tools/coverage.lua luacov.report.out packages/gabc/init.lua
+
+# Line coverage of packages/gabc with luacov (.luacov) for the unit specs and
+# the SILE spec (init.lua): the raw report is filtered by tools/coverage.lua
+# (a missed line without bytecode, e.g. the last constant field of a table
+# constructor, is not a gap), then cleaned up even on failure.
 coverage:
 	@trap 'rm -f luacov.stats.out luacov.report.out' EXIT; \
 	rm -f luacov.stats.out luacov.report.out; \
 	busted -c --exclude-pattern='%.moon' spec && \
+	$(MAKE) --no-print-directory coverage-sile-run && \
 	luacov && \
 	$(LUAJIT) tools/coverage.lua
 
@@ -45,4 +66,4 @@ lua:
 clean:
 	rm -rf tmp-gabc tmp examples/demo.pdf
 
-.PHONY: demo check test test-unit test-smoke coverage lua clean
+.PHONY: demo check test test-unit test-sile coverage coverage-sile coverage-sile-run lua clean

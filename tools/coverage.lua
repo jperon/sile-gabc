@@ -7,13 +7,13 @@
 -- "missed" line is not a coverage gap. This tool reads luacov.report.out,
 -- loads each packages/gabc module, walks every prototype with jit.util, and
 -- reports the real gaps. The expected modules are all packages/gabc/*.lua
--- but init.lua (it needs SILE and is only exercised by the smoke test): a
--- module absent from the report, or with no covered line at all, has all its
+-- (init.lua is measured by the SILE spec, see make coverage-sile): a module
+-- absent from the report, or with no covered line at all, has all its
 -- bytecode lines counted as missed. Exit code 1 when a real gap remains, 0
 -- otherwise.
 --
--- Run as `luajit tools/coverage.lua [report]`; also require-able for the
--- specs (tmp/spec-coverage).
+-- Run as `luajit tools/coverage.lua [report] [module...]`; also require-able
+-- for the specs (tmp/spec-coverage).
 
 local M = {}
 
@@ -44,25 +44,19 @@ function M.instruction_lines(path)
    return lines
 end
 
--- The modules luacov must measure: every packages/gabc/*.lua except
--- init.lua, which depends on SILE and is only exercised by the smoke test.
--- Also returns the skipped init.lua paths so the caller can announce them.
+-- The modules coverage must measure: every packages/gabc/*.lua. Returns the
+-- list and, for compatibility, an empty skipped list.
 function M.expected_modules(dir)
    dir = dir or "packages/gabc"
    local modules, skipped = {}, {}
    local pipe = io.popen("ls -1 '" .. dir .. "'/*.lua 2>/dev/null")
    if pipe then
       for path in pipe:lines() do
-         if path:match("init%.lua$") then
-            skipped[#skipped + 1] = path
-         else
-            modules[#modules + 1] = path
-         end
+         modules[#modules + 1] = path
       end
       pipe:close()
    end
    table.sort(modules)
-   table.sort(skipped)
    return modules, skipped
 end
 
@@ -174,10 +168,10 @@ function M.mark_all_missed(analysis)
    return analysis
 end
 
--- Analyze every expected module (all packages/gabc/*.lua but init.lua by
--- default). A module absent from the report, or with no covered line, has
--- all its bytecode lines counted as missed. Returns the analyses and whether
--- a real gap exists.
+-- Analyze every module of `modules` (all packages/gabc/*.lua by default).
+-- A module absent from the report, or with no covered line, has all its
+-- bytecode lines counted as missed. Returns the analyses and whether a real
+-- gap exists.
 function M.check(report_path, modules)
    modules = modules or M.expected_modules()
    local entries = {}
@@ -208,9 +202,12 @@ function M.exit_code(results)
    return 0
 end
 
-function M.main(report_path)
+function M.main(report_path, modules)
    report_path = report_path or "luacov.report.out"
-   local modules, skipped = M.expected_modules()
+   local skipped = {}
+   if not modules then
+      modules, skipped = M.expected_modules()
+   end
    local results, has_gap = M.check(report_path, modules)
    local covered, executable = 0, 0
    for _, a in ipairs(results) do
@@ -241,7 +238,12 @@ function M.main(report_path)
 end
 
 if arg and arg[0] and arg[0]:match("coverage%.lua$") then
-   os.exit(M.main(arg[1]))
+   local modules
+   if arg[2] then
+      modules = {}
+      for i = 2, #arg do modules[#modules + 1] = arg[i] end
+   end
+   os.exit(M.main(arg[1], modules))
 end
 
 return M

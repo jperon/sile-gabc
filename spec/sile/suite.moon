@@ -1,0 +1,673 @@
+-- SILE-level spec of packages/gabc/init.moon.
+--
+-- One SILE run (spec/sile/suite.sil) exercises the commands, the options
+-- and the branches of init.moon; this module holds the scenarios and their
+-- assertions. A failed assertion raises through SU.error, so SILE exits
+-- nonzero with a readable message.
+--
+-- Most option/branch scenarios call the package's own render_gabc/engrave
+-- helpers with a stub engine: the engine is not what is measured, its SVG is
+-- a fixed two-system document, and the stub records the render options so
+-- the assertions check what init.moon handed over. A few end-to-end
+-- engravings keep the real engine in the loop.
+--
+-- `make coverage-sile` loads spec/sile/coverage.lua before the document:
+-- tools/linecov then records the lines of init.lua during the same run and
+-- merges them into a luacov stats file.
+base = require "packages.base"
+package = pl.class base
+package._name = "gabc_spec"
+
+-- ---------------------------------------------------------------------------
+-- Assertions
+-- ---------------------------------------------------------------------------
+
+fail = (message) ->
+   SU.error "init spec: " .. message
+
+assert_equal = (expected, actual, label) ->
+   if expected != actual
+      fail "#{label}: expected #{tostring expected}, got #{tostring actual}"
+
+assert_match = (pattern, text, label) ->
+   if not tostring(text)\match pattern
+      fail "#{label}: #{tostring text} does not match #{pattern}"
+
+assert_truthy = (value, label) ->
+   fail "#{label}: expected a truthy value, got #{tostring value}" unless value
+
+-- Runs `fn` expecting an error. The real SU.error path is used (so the
+-- message is the package's), but the outputter is not aborted and the
+-- message is captured: SU.error raises an empty error after printing it.
+expect_error = (pattern, label, fn) ->
+   captured = nil
+   real_error = SU.error
+   real_abort = SILE.outputter.abort
+   SU.error = (message, isbug) ->
+      captured = tostring message
+      real_error message, isbug
+   SILE.outputter.abort = -> nil
+   depth = #SILE.traceStack
+   ok, err = pcall fn
+   -- A command that errored never popped its trace frame: trim them so the
+   -- document's own push/pop stays balanced.
+   while #SILE.traceStack > depth
+      SILE.traceStack[#SILE.traceStack] = nil
+   SU.error = real_error
+   SILE.outputter.abort = real_abort
+   fail "#{label}: expected an error, none raised" if ok
+   text = captured or tostring(err)
+   if not text\match pattern
+      fail "#{label}: error #{text} does not match #{pattern}"
+
+-- ---------------------------------------------------------------------------
+-- Access to the module's locals
+-- ---------------------------------------------------------------------------
+-- init.moon is a chunk of locals; the registered commands close over them.
+-- Walking the upvalues of the command registrar reaches every helper without
+-- touching the production code (a test-only view, never used by the package).
+-- Nil-valued upvalues (the rsvg cache flag) are scanned on their function.
+
+collect_internals = (root) ->
+   found = {}
+   seen = {}
+   walk = nil
+   walk = (value, depth) ->
+      kind = type value
+      if kind == "function"
+         return if seen[value]
+         seen[value] = true
+         index = 1
+         while true
+            name, val = debug.getupvalue value, index
+            break unless name
+            if name != "" and found[name] == nil
+               found[name] = val
+            walk val, depth + 1
+            index += 1
+      elseif kind == "table" and depth < 3
+         return if seen[value]
+         seen[value] = true
+         for key, val in pairs value
+            walk val, depth + 1 if type(key) == "string"
+   walk root, 0
+   found
+
+upvalue_index = (fn, name) ->
+   index = 1
+   while true
+      found, _ = debug.getupvalue fn, index
+      break unless found
+      return index if found == name
+      index += 1
+   fail "upvalue #{name} not found"
+
+I = {}
+gabc_self = nil
+
+-- ---------------------------------------------------------------------------
+-- Scenario machinery
+-- ---------------------------------------------------------------------------
+
+scenarios = {}
+
+scenario = (name, fn) ->
+   scenarios[#scenarios + 1] = { name: name, fn: fn }
+
+run_scenarios = ->
+   only = os.getenv "GABC_SPEC_ONLY"
+   for entry in *scenarios
+      if not only or only == entry.name
+         ok, err = pcall entry.fn
+         unless ok
+            fail "#{entry.name}: #{tostring err}"
+
+-- ---------------------------------------------------------------------------
+-- Small helpers
+-- ---------------------------------------------------------------------------
+
+engrave = (options, source) ->
+   SILE.call "gabc", options or {}, { source }
+
+read_file = (path) ->
+   handle = assert io.open path, "rb"
+   data = handle\read "*a"
+   handle\close!
+   data
+
+write_file = (path, data) ->
+   handle = assert io.open path, "wb"
+   handle\write data
+   handle\close!
+
+-- The single manifest of a dedicated cache directory (cleared by the caller).
+only_manifest = (directory) ->
+   lfs = require "lfs"
+   found = nil
+   for entry in lfs.dir directory
+      if entry\match "%.manifest$"
+         fail "more than one manifest in #{directory}" if found
+         found = directory .. "/" .. entry
+   fail "no manifest in #{directory}" unless found
+   found
+
+-- A tiny valid 8x8 RGBA PNG: decoding, hashing and laying out the real
+-- examples/ image (all outside init.lua) would dominate the measurement.
+tiny_png_path = "tmp/spec-sile/tiny.png"
+tiny_png = nil
+make_tiny_png = ->
+   zlib = require "zlib"
+   u32be = (n) ->
+      n = n % 0x100000000
+      string.char(math.floor(n / 0x1000000) % 256, math.floor(n / 0x10000) % 256,
+         math.floor(n / 0x100) % 256, n % 256)
+   chunk = (kind, data) ->
+      body = kind .. data
+      u32be(#data) .. body .. u32be(zlib.crc32(0, body))
+   width, height = 8, 8
+   rows = {}
+   for y = 1, height
+      row = { 0 }
+      for x = 1, width
+         row[#row + 1] = 0
+         row[#row + 1] = 0
+         row[#row + 1] = 0
+         row[#row + 1] = if x <= 4 and y <= 4 then 255 else 0
+      rows[#rows + 1] = string.char(unpack row)
+   header = u32be(width) .. u32be(height) .. string.char 8, 6, 0, 0, 0
+   "\137PNG\r\n\26\n" .. chunk("IHDR", header) ..
+      chunk("IDAT", zlib.compress(table.concat rows)) .. chunk("IEND", "")
+
+tiny_image_data = ->
+   tiny_png = tiny_png or make_tiny_png!
+   tiny_png
+
+tiny_image_path = ->
+   data = tiny_image_data!
+   write_file tiny_png_path, data unless I.file_exists tiny_png_path
+   tiny_png_path
+
+-- ---------------------------------------------------------------------------
+-- Stub engine
+-- ---------------------------------------------------------------------------
+-- A valid two-system SVG: chantLine groups with bars (gabc_bars), an image
+-- element (drop cap extraction), a translate (drop cap position) and a font
+-- family template (the "{}" rewrite of render_gabc).
+
+STUB_SVG = table.concat {
+   '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">'
+   '<g class="chantLine" transform="translate(10,20)">'
+   '<path class="ChantNotationElement HalfBar" d="M0 0 L1 1"/>'
+   '<image x="0" y="0" width="4" height="4" xlink:href="data:image/png;base64,AAAA" class="dropCapImage"></image>'
+   '<text font-family="FreeSerif{}">A</text>'
+   '</g>'
+   '<g class="chantLine" transform="translate(10,60)">'
+   '<path class="ChantNotationElement DoubleBar" d="M0 0 L1 1"/>'
+   '</g>'
+   '</svg>'
+}
+
+STUB_LINES = { { top: 0, bottom: 40 }, { top: 50, bottom: 90 } }
+
+stub_calls = {}
+
+-- Runs `fn` with gabc_engine.render replaced by a recorder returning `svg`,
+-- `lines` and `err`; restores the engine afterwards.
+with_stub_engine = (fn, svg = STUB_SVG, lines = STUB_LINES, err = nil) ->
+   engine = require "gabc_engine"
+   real = engine.render
+   stub_calls = {}
+   engine.render = (source, width, options) ->
+      stub_calls[#stub_calls + 1] = { source: source, width: width, options: options }
+      svg, lines, err
+   ok, failure = pcall fn
+   engine.render = real
+   error failure unless ok
+   stub_calls
+
+-- render_gabc through the real engine (tiny images keep it cheap).
+render_with_engine = (options, source, base_dir) ->
+   I.render_gabc source, options, gabc_self, base_dir
+
+-- render_gabc through the stub (the package's own entry point).
+render_with_stub = (options, source, base_dir) ->
+   with_stub_engine ->
+      I.render_gabc source, options, gabc_self, base_dir
+
+-- engrave through the stub, with the same arguments render_gabc computes.
+engrave_with_stub = (options, renderer, source = "(c4) A(f) (::)\n") ->
+   dimensions = I.dimension_options options
+   with_stub_engine ->
+      I.engrave source, 200, options, ".", dimensions, renderer
+
+-- ---------------------------------------------------------------------------
+-- Scenarios: commands (real engine)
+-- ---------------------------------------------------------------------------
+
+scenario "commands", ->
+   -- Inline \gabc, then the same source: cache hit.
+   engrave {}, "(c4) A(f) (::)"
+   engrave {}, "(c4) A(f) (::)"
+
+   -- Environment content: an AST-shaped table (content_source path).
+   SILE.call "gabc", {}, { { "(c4) A(f) (::)" } }
+
+   -- Raw handler (same source, cache hit).
+   SILE.rawHandlers.gabc {}, { "(c4) A(f) (::)" }
+
+   -- \gabcfile: a file next to its base directory.
+   write_file "tmp/spec-sile/spec.gabc", "(c4) A(f) (::)\n"
+   SILE.call "gabcfile", {}, { "tmp/spec-sile/spec.gabc" }
+
+   -- \gabcsetup maps explicit names and engine dimensions.
+   SILE.settings\pushState!
+   SILE.call "gabcsetup", { notescale: 0.95 }, nil
+   assert_equal 0.95, SILE.settings\get("gabc.notescale"), "gabcsetup notescale"
+   SILE.call "gabcsetup", { staffsize: 0.9 }, nil
+   assert_equal 0.9, SILE.settings\get("gabc.staffsize"), "gabcsetup staffsize"
+   SILE.settings\popState!
+
+   -- Unknown option.
+   expect_error "unknown option", "gabcsetup unknown option", ->
+      SILE.call "gabcsetup", { bogus: 1 }, nil
+
+scenario "gabcfile-errors", ->
+   expect_error "missing file name", "gabcfile missing name", ->
+      SILE.call "gabcfile", {}, { "   " }
+   expect_error "cannot find", "gabcfile missing file", ->
+      SILE.call "gabcfile", {}, { "no-such-file.gabc" }
+   -- A resolved file that cannot be opened (here injected: the real resolver
+   -- only returns readable paths).
+   real_resolve = SILE.resolveFile
+   SILE.resolveFile = -> "tmp/spec-sile/unreadable.gabc"
+   expect_error "cannot read", "gabcfile unreadable", ->
+      SILE.call "gabcfile", {}, { "unreadable.gabc" }
+   SILE.resolveFile = real_resolve
+
+scenario "gabcfile-examples", ->
+   -- renderer=sile keeps the normal run fast; under the coverage hook the svg
+   -- package's per-path Lua work is traced too, so use the default renderer
+   -- there (its external converters cost nothing to the hook).
+   renderer = if os.getenv "GABC_LINECOV" then "auto" else "sile"
+   SILE.call "gabcfile", { width: "500pt", renderer: renderer }, { "examples/kyrie-iii.gabc" }
+
+scenario "image-real", ->
+   -- The real examples/ PNG once, end to end (the tiny one under the
+   -- coverage hook: the decode and layout would dominate the measurement).
+   source = if os.getenv "GABC_LINECOV" then tiny_image_path() else "examples/lettrine-puer-natus.png"
+   engrave {
+      renderer: "sile"
+      width: "220pt"
+      initial: "2"
+      initialimage: source
+      initialxoffset: "-2"
+   }, "(c4) O(t) (::)"
+
+-- ---------------------------------------------------------------------------
+-- Scenarios: commands and options through the stub
+-- ---------------------------------------------------------------------------
+
+scenario "renderer-sile", ->
+   calls = render_with_stub { renderer: "sile", width: "200pt" }, "(c4) U(z) (::)\n"
+   assert_equal 1, #calls, "engine called"
+
+scenario "renderer-sile-image", ->
+   directory = "tmp/spec-sile/cache-sile-image"
+   os.execute "rm -rf " .. directory
+   options = {
+      renderer: "sile"
+      cache: directory
+      width: "200pt"
+      initial: "2"
+      initialimage: tiny_image_path()
+      initialxoffset: "-1"
+   }
+   render_with_engine options, "(c4) V(a) (::)\n"
+   manifest = only_manifest directory
+   fields = {}
+   for field in read_file(manifest)\gmatch "%S+"
+      fields[#fields + 1] = field
+   assert_equal 8, #fields, "image manifest fields"
+   -- Second run: manifest with image geometry (cache hit).
+   render_with_engine options, "(c4) V(a) (::)\n"
+
+scenario "renderer-default-image", ->
+   directory = "tmp/spec-sile/cache-default-image"
+   os.execute "rm -rf " .. directory
+   -- Strong negative offset: left overflow, the slice is widened on the left.
+   options = {
+      cache: directory
+      width: "200pt"
+      initial: "2"
+      initialimage: tiny_image_path()
+      initialxoffset: "-10"
+   }
+   render_with_engine options, "(c4) W(b) (::)\n"
+   -- No overflow: the plain image branch.
+   options.initialxoffset = 0
+   render_with_engine options, "(c4) W(b) (::)\n"
+
+scenario "options-engrave", ->
+   -- Every non-image option at once; the stub records what the engine got.
+   options = {
+      notescale: 0.9
+      textscale: 1.1
+      stafflinecolor: "#e5352c"
+      annotationcolor: "#0055aa"
+      initial: "3"
+      orthography: "original"
+      barbreakpreference: 0
+      textfont: "FreeSerif"
+      staffsize: 0.9
+      interwordspacenotes: "1mm"
+   }
+   calls = engrave_with_stub options, "sile"
+   render = calls[1].options
+   assert_equal "#e5352c", render.staff_line_color, "staff line colour"
+   assert_equal "#0055aa", render.annotation_color, "annotation colour"
+   assert_equal false, render.orthography_1962, "original orthography"
+   assert_equal 0, render.bar_break_preference, "bar break preference"
+   assert_equal "FreeSerif", render.text_font, "text font"
+   assert_truthy render.dimensions, "dimensions"
+   assert_truthy render.dimensions.staffsize, "staffsize dimension"
+   -- Black and empty colours are not forwarded; defaults stay.
+   calls = engrave_with_stub { stafflinecolor: "#000000", annotationcolor: "" }, "sile"
+   render = calls[1].options
+   assert_equal nil, render.staff_line_color, "black not forwarded"
+   assert_equal nil, render.annotation_color, "empty annotation not forwarded"
+   assert_equal true, render.orthography_1962, "1962 orthography"
+   assert_equal 1, render.bar_break_preference, "default bar preference"
+   calls = engrave_with_stub { stafflinecolor: "#000" }, "sile"
+   assert_equal nil, calls[1].options.staff_line_color, "short black not forwarded"
+   -- Image options reach the engine.
+   calls = engrave_with_stub {
+      initial: "2"
+      initialimage: tiny_image_path()
+      initialheight: 3
+      initialmargin: 1
+   }, "sile"
+   render = calls[1].options
+   assert_truthy render.dropCapImage, "drop cap image"
+   assert_equal 3, render.dropCapImageHeight, "drop cap height"
+   assert_equal 1, render.dropCapMargin, "drop cap margin"
+
+scenario "options-render-gabc", ->
+   directory = "tmp/spec-sile/cache-options"
+   os.execute "rm -rf " .. directory
+   -- Width as a number, then as a percentage (the "%" -> "%fw" branch).
+   render_with_stub { renderer: "sile", cache: directory, width: "60%" }, "(c4) H(m) (::)\n"
+   -- Empty values fall back or disable.
+   render_with_stub {
+      renderer: "sile"
+      width: ""
+      stafflinecolor: ""
+      annotationcolor: ""
+      initial: ""
+      initialimage: ""
+      textfont: ""
+   }, "(c4) G(l) (::)\n"
+   -- initial forms and the header fallback.
+   render_with_stub { renderer: "sile", initial: "auto" }, "initial-style: 2;\n%%\n(c4) J(o) (::)\n"
+   render_with_stub { renderer: "sile", initial: "none" }, "(c4) K(p) (::)\n"
+   render_with_stub { renderer: "sile", initial: 0 }, "(c4) L(q) (::)\n"
+   render_with_stub { renderer: "sile", initial: 2 }, "(c4) M(r) (::)\n"
+
+scenario "multi-system", ->
+   directory = "tmp/spec-sile/cache-multi"
+   os.execute "rm -rf " .. directory
+   source = "(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)\n"
+   -- Two systems; preference 0 gives no penalty, preference 1 grades the bar.
+   render_with_stub { renderer: "sile", cache: directory, pagebreakpreference: 0 }, source
+   render_with_stub { renderer: "sile", cache: directory, pagebreakpreference: 1 }, source
+
+-- ---------------------------------------------------------------------------
+-- Scenarios: cache
+-- ---------------------------------------------------------------------------
+
+scenario "cache-hit", ->
+   directory = "tmp/spec-sile/cache-hit"
+   os.execute "rm -rf " .. directory
+   render_with_stub { renderer: "sile", cache: directory }, "(c4) X(c) (::)\n"
+   render_with_stub { renderer: "sile", cache: directory }, "(c4) X(c) (::)\n"
+
+scenario "cache-incomplete", ->
+   directory = "tmp/spec-sile/cache-incomplete"
+   os.execute "rm -rf " .. directory
+   options = { renderer: "sile", cache: directory }
+   render_with_stub options, "(c4) Y(d) (::)\n"
+   -- Remove one system file: the manifest is no longer complete.
+   os.execute "rm -f " .. directory .. "/*-1.svg"
+   render_with_stub options, "(c4) Y(d) (::)\n"
+
+scenario "cache-empty-manifest", ->
+   directory = "tmp/spec-sile/cache-empty"
+   os.execute "rm -rf " .. directory
+   options = { renderer: "sile", cache: directory }
+   render_with_stub options, "(c4) Z(e) (::)\n"
+   write_file only_manifest(directory), ""
+   render_with_stub options, "(c4) Z(e) (::)\n"
+
+scenario "cache-missing-fields", ->
+   directory = "tmp/spec-sile/cache-fields"
+   os.execute "rm -rf " .. directory
+   options = { renderer: "sile", cache: directory }
+   render_with_stub options, "(c4) Aa(f) (::)\n"
+   manifest = only_manifest directory
+   fields = {}
+   for field in read_file(manifest)\gmatch "%S+"
+      fields[#fields + 1] = field
+   -- Drop the left overflow: it falls back to 0.
+   write_file manifest, "#{fields[1]} -"
+   render_with_stub options, "(c4) Aa(f) (::)\n"
+   -- Image fields partly missing: the defaults are 0.
+   directory = "tmp/spec-sile/cache-fields-image"
+   os.execute "rm -rf " .. directory
+   options = { renderer: "sile", cache: directory, initial: "2", initialimage: tiny_image_path() }
+   render_with_engine options, "(c4) Ab(g) (::)\n"
+   manifest = only_manifest directory
+   fields = {}
+   for field in read_file(manifest)\gmatch "%S+"
+      fields[#fields + 1] = field
+   write_file manifest, "#{fields[1]} 0 #{fields[3]}"
+   render_with_engine options, "(c4) Ab(g) (::)\n"
+
+scenario "cache-none", ->
+   -- No manifest: the default tmp-gabc directory is used.
+   render_with_stub { renderer: "sile", cache: "none" }, "(c4) Ac(h) (::)\n"
+
+scenario "cache-directory", ->
+   assert_equal true, I.ensure_directory("tmp/spec-sile"), "existing directory"
+   assert_equal true, I.ensure_directory("tmp/spec-sile/newdir"), "created directory"
+   assert_equal true, I.ensure_directory("tmp/spec-sile/newdir/deep"), "created subdirectory"
+   expect_error "cannot create cache directory", "uncreatable directory", ->
+      I.ensure_directory "tmp/spec-sile/no-parent/dir"
+
+-- ---------------------------------------------------------------------------
+-- Scenarios: expected errors
+-- ---------------------------------------------------------------------------
+
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><path d="M0 0 L1 1"/></svg>'
+
+scenario "errors-source", ->
+   -- SILE.call turns a nil content into {}, so call the command directly.
+   expect_error "empty GABC source", "nil content", ->
+      SILE.Commands["gabc"] {}, nil
+   expect_error "empty GABC source", "blank content", ->
+      engrave {}, "   \n"
+   expect_error "bad gabc", "engine error", ->
+      with_stub_engine (-> I.render_gabc "(c4) Err(f) (::)\n", {}, gabc_self, nil), false, nil, "bad gabc"
+   expect_error "invalid orthography", "bad orthography", ->
+      render_with_stub { renderer: "sile", orthography: "bogus" }, "(c4) T(y) (::)\n"
+   expect_error "invalid initial value", "invalid initial", ->
+      render_with_stub { renderer: "sile", initial: "abc" }, "(c4) N(s) (::)\n"
+
+scenario "errors-rsvg", ->
+   -- No rsvg-convert: the cached check is reset and os.execute says no.
+   real_execute = os.execute
+   index = upvalue_index I.have_rsvg, "rsvg_checked"
+   debug.setupvalue I.have_rsvg, index, nil
+   os.execute = -> false
+   expect_error "rsvg%-convert not found", "missing rsvg", ->
+      I.system_pdf SVG, "tmp/spec-sile/x.svg", "tmp/spec-sile/x.pdf", "auto"
+   -- Cached negative answer.
+   assert_equal false, I.have_rsvg!, "cached missing rsvg"
+   -- rsvg-convert fails.
+   debug.setupvalue I.have_rsvg, index, true
+   os.execute = (command) ->
+      return 1 if tostring(command)\match "rsvg%-convert"
+      real_execute command
+   expect_error "rsvg%-convert failed", "failing rsvg", ->
+      I.system_pdf SVG, "tmp/spec-sile/x.svg", "tmp/spec-sile/x.pdf", "auto"
+   os.execute = real_execute
+   debug.setupvalue I.have_rsvg, index, nil
+
+scenario "errors-gs", ->
+   real_execute = os.execute
+   index = upvalue_index I.have_rsvg, "rsvg_checked"
+   debug.setupvalue I.have_rsvg, index, true
+   os.execute = (command) ->
+      return 1 if tostring(command)\match "^gs "
+      real_execute command
+   expect_error "Ghostscript failed", "failing gs", ->
+      I.system_pdf SVG, "tmp/spec-sile/x.svg", "tmp/spec-sile/x.pdf", "auto"
+   os.execute = real_execute
+   debug.setupvalue I.have_rsvg, index, nil
+
+scenario "run-branches", ->
+   real_execute = os.execute
+   os.execute = -> true
+   ok, status = I.run "true"
+   assert_equal true, ok, "run true result"
+   assert_equal true, status, "run true status"
+   os.execute = -> false
+   ok, status = I.run "false"
+   assert_equal false, ok, "run false result"
+   assert_equal false, status, "run false status"
+   os.execute = real_execute
+
+-- ---------------------------------------------------------------------------
+-- Scenarios: helpers
+-- ---------------------------------------------------------------------------
+
+scenario "helpers-width", ->
+   SILE.settings\pushState!
+   SILE.settings\set "gabc.width", nil
+   frame = I.frame_width_pt!
+   assert_equal frame, I.width_pt({}), "frame width"
+   SILE.settings\set "gabc.width", "120pt"
+   assert_equal 120, I.width_pt({}), "width from setting"
+   SILE.settings\set "gabc.width", ""
+   assert_equal frame, I.width_pt({}), "empty width"
+   SILE.settings\set "gabc.width", nil
+   assert_equal frame, I.width_pt({}), "nil width"
+   SILE.settings\popState!
+   assert_equal 100, I.width_pt({ width: "100pt" }), "explicit width"
+   expected = SU.cast("measurement", "60%fw")\tonumber!
+   assert_equal expected, I.width_pt({ width: "60%" }), "percentage width"
+
+scenario "helpers-cache", ->
+   assert_equal nil, I.cache_directory({ cache: "none" }), "cache none"
+   assert_equal nil, I.cache_directory({ cache: "" }), "cache empty"
+   assert_equal nil, I.cache_directory({ cache: "false" }), "cache false"
+   assert_equal "somewhere", I.cache_directory({ cache: "somewhere" }), "cache path"
+   assert_equal true, I.file_exists("tmp/spec-sile"), "file exists"
+   assert_equal false, I.file_exists("tmp/spec-sile/nope"), "file missing"
+
+scenario "helpers-sources", ->
+   source_path = tiny_image_path()
+   data = tiny_image_data!
+   base_dir = source_path\match "^(.*)/[^/]*$"
+   file_name = source_path\match "([^/]*)$"
+   assert_equal data, I.read_image_source(data, nil), "raw image data"
+   from_base, path = I.read_image_source file_name, base_dir
+   assert_equal data, from_base, "image next to the GABC"
+   assert_equal source_path, path, "image path"
+   from_sile = I.read_image_source source_path, nil
+   assert_equal data, from_sile, "image resolved by SILE"
+   assert_equal nil, I.read_image_source("nope.png", nil), "missing image"
+   -- Base directory empty and SILE resolving nothing: the bare path is read.
+   real_resolve = SILE.resolveFile
+   SILE.resolveFile = -> nil
+   from_cwd = I.read_image_source source_path, ""
+   SILE.resolveFile = real_resolve
+   assert_equal data, from_cwd, "image from the current directory"
+
+scenario "helpers-image-loader", ->
+   source_path = tiny_image_path()
+   base_dir = source_path\match "^(.*)/[^/]*$"
+   file_name = source_path\match "([^/]*)$"
+   loader = I.image_loader base_dir, {}
+   assert_equal nil, loader(42), "non-string image"
+   assert_equal nil, loader("   "), "blank image"
+   assert_equal nil, loader("nope.png"), "missing image"
+   assert_equal nil, loader("examples/P.webp"), "undecodable image"
+   image = loader file_name
+   assert_truthy image, "decoded image"
+   assert_match "^data:image/png;base64,", image.href, "image href"
+   -- Default options (nil), raw data and mask options.
+   plain = I.image_loader base_dir, nil
+   assert_truthy plain(tiny_image_data!), "raw image"
+   tuned = I.image_loader base_dir, { initialthreshold: 200, initialopening: 0.05 }
+   assert_truthy tuned(file_name), "tuned image"
+   assert_equal "", I.image_cache_key({}, nil), "no image key"
+   key = I.image_cache_key { initialimage: source_path }, "."
+   escaped_path = source_path\gsub "%p", "%%%0"
+   assert_match "^" .. escaped_path .. ":", key, "image key"
+   assert_equal "nope.png", I.image_cache_key({ initialimage: "nope.png" }, "."), "missing image key"
+
+scenario "helpers-font", ->
+   font = I.sile_font "FreeSerif"
+   assert_match "FreeSerif", font.family, "font family"
+   assert_equal font, I.sile_font("FreeSerif"), "font cache"
+   -- Empty request: gabc.textfont, then the document font.
+   SILE.settings\pushState!
+   SILE.settings\set "gabc.textfont", ""
+   assert_truthy I.sile_font(""), "document font"
+   SILE.settings\set "gabc.textfont", "FreeSerif"
+   assert_truthy I.sile_font(nil), "textfont setting"
+   SILE.settings\popState!
+
+scenario "helpers-orthography-initial", ->
+   assert_equal true, I.orthography_1962({}), "default orthography"
+   assert_equal true, I.orthography_1962({ orthography: "1962" }), "1962"
+   assert_equal false, I.orthography_1962({ orthography: "original" }), "original"
+   expect_error "invalid orthography", "bad orthography helper", ->
+      I.orthography_1962 { orthography: "x" }
+   assert_equal 3, I.drop_cap_lines({ initialheight: 2.5 }, ""), "explicit height"
+   assert_equal 1, I.drop_cap_lines({ initial: "auto" }, ""), "auto, no header"
+   assert_equal 2, I.drop_cap_lines({ initial: "auto" }, "initial-style: 2;\n%%\n"), "auto, header"
+   assert_equal 1, I.drop_cap_lines({ initial: "none" }, ""), "none"
+   assert_equal 1, I.drop_cap_lines({ initial: "false" }, ""), "false"
+   assert_equal 1, I.drop_cap_lines({ initial: 0 }, ""), "zero"
+   assert_equal 3, I.drop_cap_lines({ initial: "3" }, ""), "number"
+   assert_equal 1, I.drop_cap_lines({ initial: "abc" }, ""), "invalid number"
+
+scenario "provider", ->
+   deps = I.provider ".", {}
+   assert_truthy deps.load_font, "provider font"
+   assert_truthy deps.load_image, "provider image"
+   assert_equal "text", deps.tr("text"), "provider tr"
+   deps.log.warn "warned"
+   deps.log.info "informed"
+
+-- ---------------------------------------------------------------------------
+-- Entry point
+-- ---------------------------------------------------------------------------
+
+run_tests = ->
+   I = collect_internals SILE.packages.gabc.registerCommands
+   gabc_self = SILE.documentState.documentClass.packages.gabc
+   run_scenarios!
+   -- Ship the pending lines so the outputYourself closures of insert_system
+   -- run now, while the coverage hook may still be active.
+   SILE.typesetter\chuck!
+   handle = _G.GABC_LINECOV_HANDLE
+   if handle
+      _G.GABC_LINECOV_HANDLE = nil
+      handle.stop!
+      handle.write os.getenv("GABC_LINECOV_STATS") or "luacov.stats.out"
+
+package.registerCommands = (self) ->
+   self\registerCommand "runinitspec", ((_, _) -> run_tests!), "Runs the init.moon SILE spec"
+
+package
