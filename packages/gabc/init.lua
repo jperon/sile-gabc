@@ -13,6 +13,7 @@ _G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
 local dropcap_overlay = require("gabc_dropcap_overlay")
 local engine_digest = require("gabc_engine_digest")
 local gabc_bars = require("gabc_bars")
+local gabc_util = require("gabc_util")
 local VERSION = "sile-gabc/0.1.7"
 local PDF_COMPATIBILITY = "1.4"
 local SVG_PER_PT = 96 / 72
@@ -269,77 +270,11 @@ provider = function(base_dir, options)
   }
   return deps
 end
-local split_header
-split_header = function(source)
-  local header, body = source, source
-  local position = 1
-  while position <= #source do
-    local newline = source:find("\n", position, true)
-    local stop = newline or (#source + 1)
-    local line = source:sub(position, stop - 1)
-    if line:match("^[ \t]*%%+[ \t\r]*$") then
-      header = source:sub(1, position - 1)
-      body = source:sub(stop)
-      break
-    end
-    if not newline then
-      break
-    end
-    position = newline + 1
-  end
-  return header, body
-end
-local OPTION_ALIASES = {
-  ["initial-style"] = "initial",
-  ["initial-image"] = "initialimage",
-  ["initial-margin"] = "initialmargin",
-  ["initial-height"] = "initialheight",
-  ["initial-threshold"] = "initialthreshold",
-  ["initial-opening"] = "initialopening",
-  ["initial-scale"] = "initialscale",
-  ["initial-x-offset"] = "initialxoffset",
-  ["initial-y-offset"] = "initialyoffset"
-}
-local normalize_options
-normalize_options = function(options)
-  local normalized = options
-  for alias, name in pairs(OPTION_ALIASES) do
-    if options[alias] ~= nil then
-      if normalized == options then
-        normalized = { }
-        for key, value in pairs(options) do
-          if OPTION_ALIASES[key] == nil then
-            normalized[key] = value
-          end
-        end
-      end
-      if normalized[name] == nil then
-        normalized[name] = options[alias]
-      end
-    end
-  end
-  return normalized
-end
+local split_header = gabc_util.split_header
+local normalize_options = gabc_util.normalize_options
 local force_initial
 force_initial = function(source, initial)
-  if not initial or initial == "" or initial == "auto" then
-    return source
-  end
-  local number = nil
-  if initial == "none" or initial == "false" or initial == "0" or initial == 0 then
-    number = 0
-  else
-    number = tonumber(initial)
-  end
-  if not number or number < 0 then
-    SU.error("gabc: invalid initial value '" .. tostring(initial) .. "' (auto, none or N lines)")
-  end
-  number = math.floor(number)
-  local header, body = split_header(source)
-  if header ~= source then
-    return "initial-style: " .. number .. ";\n" .. header .. "%%\n" .. body
-  end
-  return "initial-style: " .. number .. ";\n%%\n" .. source
+  return gabc_util.force_initial(source, initial, SU.error)
 end
 local frame_width_pt
 frame_width_pt = function()
@@ -485,22 +420,7 @@ dimension_options = function(options)
   end
   return values
 end
-local dimensions_key
-dimensions_key = function(values)
-  if not values then
-    return ""
-  end
-  local names = { }
-  for name in pairs(values) do
-    names[#names + 1] = name
-  end
-  table.sort(names)
-  local parts = { }
-  for _, name in ipairs(names) do
-    parts[#parts + 1] = name .. "=" .. tostring(values[name])
-  end
-  return table.concat(parts, ",")
-end
+local dimensions_key = gabc_util.dimensions_key
 local orthography_1962
 orthography_1962 = function(options)
   local value = tostring(option(options, "orthography") or "1962")
@@ -541,10 +461,7 @@ file_exists = function(path)
   end
   return false
 end
-local shell_quote
-shell_quote = function(text)
-  return "'" .. tostring(text):gsub("'", "'\\''") .. "'"
-end
+local shell_quote = gabc_util.shell_quote
 local run
 run = function(command)
   local result = os.execute(command)
@@ -561,306 +478,17 @@ have_rsvg = function()
   end
   return rsvg_checked
 end
-local PNG_SIGNATURE = "\137PNG\r\n\26\n"
-local u32
-u32 = function(data, position)
-  local a, b, c, d = data:byte(position, position + 3)
-  if not d then
-    return nil
-  end
-  return a * 16777216 + b * 65536 + c * 256 + d
-end
-local png_chunks
-png_chunks = function(data)
-  if data:sub(1, #PNG_SIGNATURE) ~= PNG_SIGNATURE then
-    return nil, "not a PNG"
-  end
-  local position = #PNG_SIGNATURE + 1
-  local chunks = { }
-  while position + 11 <= #data do
-    local length = u32(data, position)
-    if not length then
-      break
-    end
-    local kind = data:sub(position + 4, position + 7)
-    local payload = data:sub(position + 8, position + 7 + length)
-    chunks[kind] = chunks[kind] or { }
-    chunks[kind][#chunks[kind] + 1] = payload
-    position = position + 12 + length
-    if kind == "IEND" then
-      break
-    end
-  end
-  return chunks
-end
-local paeth
-paeth = function(a, b, c)
-  local p = a + b - c
-  local pa, pb, pc = math.abs(p - a), math.abs(p - b), math.abs(p - c)
-  if pa <= pb and pa <= pc then
-    return a
-  elseif pb <= pc then
-    return b
-  end
-  return c
-end
-local unfilter_png
-unfilter_png = function(raw, height, stride, bpp)
-  local rows = { }
-  local position = 1
-  local previous = { }
-  for y = 1, height do
-    local filter = raw:byte(position)
-    position = position + 1
-    if not filter then
-      return nil, "truncated PNG data"
-    end
-    local row = { }
-    for i = 1, stride do
-      local byte = raw:byte(position)
-      position = position + 1
-      if not byte then
-        return nil, "truncated PNG data"
-      end
-      local left = i > bpp and row[i - bpp] or 0
-      local up = previous[i] or 0
-      local upleft = i > bpp and previous[i - bpp] or 0
-      if filter == 1 then
-        byte = (byte + left) % 256
-      elseif filter == 2 then
-        byte = (byte + up) % 256
-      elseif filter == 3 then
-        byte = (byte + math.floor((left + up) / 2)) % 256
-      elseif filter == 4 then
-        byte = (byte + paeth(left, up, upleft)) % 256
-      elseif filter ~= 0 then
-        return nil, "unknown PNG filter " .. filter
-      end
-      row[i] = byte
-    end
-    rows[y] = row
-    previous = row
-  end
-  return rows
-end
-local png_sample
-png_sample = function(row, index, depth)
-  if depth == 8 then
-    return row[index + 1] or 0
-  elseif depth == 16 then
-    return row[index * 2 + 1] or 0
-  end
-  local bit = index * depth
-  local byte = row[math.floor(bit / 8) + 1] or 0
-  local shift = 8 - depth - (bit % 8)
-  return math.floor(byte / 2 ^ shift) % 2 ^ depth
-end
-local scaled_sample
-scaled_sample = function(row, index, depth)
-  local value = png_sample(row, index, depth)
-  if depth == 8 or depth == 16 then
-    return value
-  end
-  return math.floor(value * 255 / (2 ^ depth - 1) + 0.5)
-end
-local luminance
-luminance = function(r, g, b)
-  return math.floor((r * 299 + g * 587 + b * 114) / 1000 + 0.5)
-end
-local sliding_filter
-sliding_filter = function(rows, width, height, radius, is_max)
-  local horizontal = { }
-  for y = 1, height do
-    local row = rows[y]
-    local line = { }
-    local positions, values = { }, { }
-    local head, tail = 1, 0
-    for x = 1, width + radius do
-      local value = 0
-      if x <= width and row and row[x] then
-        value = 1
-      end
-      while tail >= head and ((is_max and values[tail] <= value) or (not is_max and values[tail] >= value)) do
-        tail = tail - 1
-      end
-      tail = tail + 1
-      positions[tail] = x
-      values[tail] = value
-      if positions[head] < x - 2 * radius then
-        head = head + 1
-      end
-      local column = x - radius
-      if column >= 1 and column <= width then
-        line[column] = values[head] == 1
-      end
-    end
-    horizontal[y] = line
-  end
-  local vertical = { }
-  for y = 1, height do
-    vertical[y] = { }
-  end
-  for x = 1, width do
-    local positions, values = { }, { }
-    local head, tail = 1, 0
-    for y = 1, height + radius do
-      local value = 0
-      if y <= height and horizontal[y][x] then
-        value = 1
-      end
-      while tail >= head and ((is_max and values[tail] <= value) or (not is_max and values[tail] >= value)) do
-        tail = tail - 1
-      end
-      tail = tail + 1
-      positions[tail] = y
-      values[tail] = value
-      if positions[head] < y - 2 * radius then
-        head = head + 1
-      end
-      local row = y - radius
-      if row >= 1 and row <= height then
-        vertical[row][x] = values[head] == 1
-      end
-    end
-  end
-  return vertical
-end
-local open_mask
-open_mask = function(rows, width, height, radius)
-  radius = math.floor(radius + 0.5)
-  if radius <= 0 then
-    return rows
-  end
-  local eroded = sliding_filter(rows, width, height, radius, false)
-  return sliding_filter(eroded, width, height, radius, true)
-end
-local decode_png_mask
-decode_png_mask = function(data, mask_options)
-  local chunks, err = png_chunks(data)
-  if not chunks then
-    return nil, err
-  end
-  local header = chunks.IHDR and chunks.IHDR[1]
-  if not header or #header < 13 then
-    return nil, "missing PNG header"
-  end
-  local width, height = u32(header, 1), u32(header, 5)
-  local depth, color = header:byte(9), header:byte(10)
-  local compression, filter, interlace = header:byte(11), header:byte(12), header:byte(13)
-  if not width or width == 0 or not height or height == 0 then
-    return nil, "empty PNG"
-  end
-  if compression ~= 0 or filter ~= 0 then
-    return nil, "unsupported PNG compression"
-  end
-  if interlace ~= 0 then
-    return nil, "interlaced PNG unsupported"
-  end
-  local channels = ({
-    [0] = 1,
-    [2] = 3,
-    [3] = 1,
-    [4] = 2,
-    [6] = 4
-  })[color]
-  if not channels then
-    return nil, "unsupported PNG colour type " .. tostring(color)
-  end
-  if depth ~= 8 and depth ~= 16 and not (color == 0 or color == 3) then
-    return nil, "unsupported PNG bit depth " .. tostring(depth)
-  end
-  local compressed = table.concat(chunks.IDAT or { })
-  if #compressed == 0 then
-    return nil, "missing PNG image data"
-  end
-  local ok, zlib = pcall(require, "zlib")
-  if not ok then
-    return nil, "zlib unavailable: " .. tostring(zlib)
-  end
-  local inflate = zlib.inflate()
-  local raw, inflated = inflate(compressed, "finish")
-  if not inflated or not raw then
-    return nil, "corrupt PNG image data"
-  end
-  local bits = channels * depth
-  local stride = math.floor((width * bits + 7) / 8)
-  local bpp = math.max(1, math.floor((bits + 7) / 8))
-  local rows, unfilter_err = unfilter_png(raw, height, stride, bpp)
-  if not rows then
-    return nil, unfilter_err
-  end
-  local palette = { }
-  local plte = chunks.PLTE and chunks.PLTE[1]
-  if plte then
-    for i = 1, #plte, 3 do
-      palette[#palette + 1] = {
-        plte:byte(i, i + 2)
-      }
-    end
-  end
-  local transparency = chunks.tRNS and chunks.tRNS[1] or ""
-  local coverage = { }
-  for y = 1, height do
-    local row = rows[y]
-    local line = { }
-    for x = 1, width do
-      local value = nil
-      if color == 6 then
-        value = png_sample(row, (x - 1) * 4 + 3, depth)
-      elseif color == 4 then
-        value = png_sample(row, (x - 1) * 2 + 1, depth)
-      elseif color == 3 then
-        local index = png_sample(row, x - 1, depth) + 1
-        if #transparency > 0 then
-          value = transparency:byte(index) or 255
-        else
-          local rgb = palette[index] or {
-            255,
-            255,
-            255
-          }
-          value = 255 - luminance(rgb[1], rgb[2], rgb[3])
-        end
-      elseif color == 2 then
-        local r = scaled_sample(row, (x - 1) * 3, depth)
-        local g = scaled_sample(row, (x - 1) * 3 + 1, depth)
-        local b = scaled_sample(row, (x - 1) * 3 + 2, depth)
-        value = 255 - luminance(r, g, b)
-      else
-        value = 255 - scaled_sample(row, x - 1, depth)
-      end
-      line[x] = value
-    end
-    coverage[y] = line
-  end
-  local mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height, mask_options and mask_options.threshold or 128)
-  local opening = mask_options and mask_options.opening or 0
-  local rows_mask = mask.rows
-  if opening and opening > 0 then
-    rows_mask = open_mask(rows_mask, width, height, opening * height)
-  end
-  return {
-    width = width,
-    height = height,
-    rows = rows_mask
-  }
-end
-local BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-local base64
-base64 = function(data)
-  local out = { }
-  for i = 1, #data, 3 do
-    local a, b, c = data:byte(i, i + 2)
-    local n = a * 65536 + (b or 0) * 256 + (c or 0)
-    local c1 = math.floor(n / 262144) % 64
-    local c2 = math.floor(n / 4096) % 64
-    local c3 = math.floor(n / 64) % 64
-    local c4 = n % 64
-    out[#out + 1] = BASE64:sub(c1 + 1, c1 + 1) .. BASE64:sub(c2 + 1, c2 + 1)
-    out[#out + 1] = (b and BASE64:sub(c3 + 1, c3 + 1) or "=") .. (c and BASE64:sub(c4 + 1, c4 + 1) or "=")
-  end
-  return table.concat(out)
-end
+local PNG_SIGNATURE = gabc_util.PNG_SIGNATURE
+local u32 = gabc_util.u32
+local png_chunks = gabc_util.png_chunks
+local paeth = gabc_util.paeth
+local unfilter_png = gabc_util.unfilter_png
+local png_sample = gabc_util.png_sample
+local luminance = gabc_util.luminance
+local sliding_filter = gabc_util.sliding_filter
+local open_mask = gabc_util.open_mask
+local decode_png_mask = gabc_util.decode_png_mask
+local base64 = gabc_util.base64
 local read_image_source
 read_image_source = function(source, base_dir)
   if source:sub(1, #PNG_SIGNATURE) == PNG_SIGNATURE then
@@ -925,68 +553,9 @@ image_cache_key = function(options, base_dir)
   end
   return tostring(source)
 end
-local pad_svg_right
-pad_svg_right = function(svg, margin)
-  local head = svg:match("<svg[^>]*>")
-  if not head then
-    return svg
-  end
-  local width = tonumber(head:match('width="([%d%.]+)"'))
-  local viewbox = head:match('viewBox="([^"]+)"')
-  local minx, miny, viewwidth, viewheight = nil, nil, nil, nil
-  if viewbox then
-    minx, miny, viewwidth, viewheight = viewbox:match("([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
-  end
-  if not (width and minx) then
-    return svg
-  end
-  local new_head = head:gsub('width="[^"]*"', 'width="' .. (width + margin) .. '"', 1)
-  new_head = new_head:gsub('viewBox="[^"]*"', 'viewBox="' .. minx .. " " .. miny .. " " .. (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1)
-  local start, stop = svg:find(head, 1, true)
-  return svg:sub(1, start - 1) .. new_head .. svg:sub(stop + 1)
-end
-local pad_svg_left
-pad_svg_left = function(svg, margin)
-  if not margin or margin <= 0 then
-    return svg
-  end
-  local head = svg:match("<svg[^>]*>")
-  if not head then
-    return svg
-  end
-  local width = tonumber(head:match('width="([%d%.]+)"'))
-  local viewbox = head:match('viewBox="([^"]+)"')
-  local minx, miny, viewwidth, viewheight = nil, nil, nil, nil
-  if viewbox then
-    minx, miny, viewwidth, viewheight = viewbox:match("([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
-  end
-  if not (width and minx) then
-    return svg
-  end
-  local new_head = head:gsub('width="[^"]*"', 'width="' .. (width + margin) .. '"', 1)
-  new_head = new_head:gsub('viewBox="[^"]*"', 'viewBox="' .. (tonumber(minx) - margin) .. " " .. miny .. " " .. (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1)
-  local start, stop = svg:find(head, 1, true)
-  return svg:sub(1, start - 1) .. new_head .. svg:sub(stop + 1)
-end
-local extract_dropcap_image
-extract_dropcap_image = function(svg, geometry)
-  if not geometry then
-    return svg, nil
-  end
-  local start, stop = svg:find('<image[^>]*class="dropCapImage"[^>]*>')
-  if not start then
-    return svg, nil
-  end
-  local close_start, close_stop = svg:find("</image>", stop + 1, true)
-  local image_stop = close_stop or stop
-  local line_x, line_y = svg:match('<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
-  return svg:sub(1, start - 1) .. svg:sub(image_stop + 1), {
-    x = (tonumber(line_x) or 0) + geometry.x,
-    y = (tonumber(line_y) or 0) + geometry.y,
-    width = geometry.width,
-    height = geometry.height
-  }
-end
+local pad_svg_right = gabc_util.pad_svg_right
+local pad_svg_left = gabc_util.pad_svg_left
+local extract_dropcap_image = gabc_util.extract_dropcap_image
 local drop_cap_lines
 drop_cap_lines = function(options, source)
   local height = number_option(options, "initialheight", nil)
