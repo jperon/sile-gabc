@@ -471,7 +471,17 @@ scenario("fontsize", function()
   engrave_with_stub({ }, "sile")
   SILE.settings:popState()
   assert_close(160 / 9, engine.base_staff, "document fontsize: base staff")
-  return assert_close(80 / 3, engine.base_text, "document fontsize: base text")
+  assert_close(80 / 3, engine.base_text, "document fontsize: base text")
+  engrave_with_stub({
+    fontsize = "12pt"
+  }, "sile")
+  assert_close(32 / 3, engine.base_staff, "explicit fontsize: base staff")
+  assert_close(16, engine.base_text, "explicit fontsize: base text")
+  return expect_error("invalid fontsize", "invalid fontsize", function()
+    return engrave_with_stub({
+      fontsize = "nimporte"
+    }, "sile")
+  end)
 end)
 scenario("options-render-gabc", function()
   local directory = "tmp/spec-sile/cache-options"

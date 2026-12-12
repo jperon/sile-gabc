@@ -408,6 +408,13 @@ scenario "fontsize", ->
    SILE.settings\popState!
    assert_close 160 / 9, engine.base_staff, "document fontsize: base staff"
    assert_close 80 / 3, engine.base_text, "document fontsize: base text"
+   -- An explicit SILE length: 12pt text, staff at 12/18 of it.
+   engrave_with_stub { fontsize: "12pt" }, "sile"
+   assert_close 32 / 3, engine.base_staff, "explicit fontsize: base staff"
+   assert_close 16, engine.base_text, "explicit fontsize: base text"
+   -- An invalid value is reported, not silently ignored.
+   expect_error "invalid fontsize", "invalid fontsize", ->
+      engrave_with_stub { fontsize: "nimporte" }, "sile"
 
 scenario "options-render-gabc", ->
    directory = "tmp/spec-sile/cache-options"
