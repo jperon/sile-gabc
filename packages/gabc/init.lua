@@ -40,6 +40,12 @@ package.declareSettings = function(self)
       "Scale factor for the lyric text"
     },
     {
+      "gabc.fontsize",
+      "string",
+      "document",
+      "Score text size: document (font.size), engine (12/18) or a SILE length"
+    },
+    {
       "gabc.stafflinecolor",
       "string",
       "#000000",
@@ -453,12 +459,34 @@ drop_cap_lines = function(options, source)
   end
   return math.max(1, math.ceil(lines))
 end
+local fontsize_pt
+fontsize_pt = function(options)
+  local value = option(options, "fontsize")
+  if value == "engine" then
+    return nil
+  end
+  if value == nil or value == "" or value == "document" then
+    value = SILE.settings:get("font.size")
+  end
+  local ok, measurement = pcall(SILE.types.measurement, value)
+  if not ok or not measurement then
+    SU.error("gabc: invalid fontsize value '" .. tostring(value) .. "' (document, engine or a SILE length)")
+  end
+  return measurement:tonumber()
+end
 local engrave
 engrave = function(source, width, options, base_dir, dimensions, renderer)
   gabc_env.set(provider(base_dir, options))
   local note_scale = number_option(options, "notescale", 1)
   local text_scale = number_option(options, "textscale", 1)
   gabc_engine.set_sizes(note_scale, text_scale)
+  local text_size = fontsize_pt(options)
+  if text_size then
+    local text_units = text_size * SVG_PER_PT
+    gabc_engine.set_base_sizes(text_units * 12 / 18, text_units)
+  else
+    gabc_engine.set_base_sizes(nil, nil)
+  end
   local color = option(options, "stafflinecolor")
   local render_options = {
     text_font = option(options, "textfont"),
@@ -640,6 +668,7 @@ render_gabc = function(source, options, self, base_dir)
     string.format("%.6f", width),
     tostring(number_option(options, "notescale", 1)),
     tostring(number_option(options, "textscale", 1)),
+    tostring(fontsize_pt(options) or "engine"),
     tostring(option(options, "stafflinecolor")),
     tostring(option(options, "annotationcolor")),
     tostring(option(options, "initial")),
@@ -822,6 +851,7 @@ package.registerCommands = function(self)
       width = "width",
       notescale = "notescale",
       textscale = "textscale",
+      fontsize = "fontsize",
       stafflinecolor = "stafflinecolor",
       annotationcolor = "annotationcolor",
       cache = "cache",
@@ -858,7 +888,8 @@ The \autodoc:package{gabc} package engraves Gregorian chant written in GABC:
 \autodoc:command{\begin[options]{gabc} ... \end{gabc}} and
 \autodoc:command{\gabcfile[options]{path.gabc}}.
 Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
-\autodoc:parameter{textscale}, \autodoc:parameter{stafflinecolor},
+\autodoc:parameter{textscale}, \autodoc:parameter{fontsize},
+\autodoc:parameter{stafflinecolor},
 \autodoc:parameter{annotationcolor},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
 \autodoc:parameter{initialmargin}, \autodoc:parameter{initialheight},
