@@ -27,6 +27,14 @@ test: test-unit
 test-smoke:
 	spec/smoke.sh
 
+# Line coverage of packages/gabc with luacov (.luacov), then clean up.
+coverage:
+	rm -f luacov.stats.out luacov.report.out
+	busted -c --exclude-pattern='%.moon' spec
+	luacov
+	@grep -E '^(packages/gabc/[a-z_]+\.lua|Total)' luacov.report.out || true
+	rm -f luacov.stats.out luacov.report.out
+
 # Recompile the MoonScript sources of this repository to their .lua output.
 lua:
 	tools/refresh-lua.sh
@@ -34,4 +42,4 @@ lua:
 clean:
 	rm -rf tmp-gabc tmp examples/demo.pdf
 
-.PHONY: demo check test test-unit test-smoke lua clean
+.PHONY: demo check test test-unit test-smoke coverage lua clean

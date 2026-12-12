@@ -1,0 +1,7 @@
+-- luacov configuration for `make coverage`: measure only the SILE
+-- integration modules of packages/gabc, not the vendored engine, busted,
+-- the specs or the tools. Paths are relative to the repository root and
+-- written without their .lua extension.
+return {
+   include = { "^packages/gabc/" },
+}
