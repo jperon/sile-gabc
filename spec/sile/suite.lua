@@ -11,6 +11,12 @@ assert_equal = function(expected, actual, label)
     return fail(tostring(label) .. ": expected " .. tostring(tostring(expected)) .. ", got " .. tostring(tostring(actual)))
   end
 end
+local assert_close
+assert_close = function(expected, actual, label)
+  if not actual or math.abs(expected - actual) > 1e-9 then
+    return fail(tostring(label) .. ": expected " .. tostring(tostring(expected)) .. ", got " .. tostring(tostring(actual)))
+  end
+end
 local assert_match
 assert_match = function(pattern, text, label)
   if not tostring(text):match(pattern) then
@@ -452,6 +458,20 @@ scenario("options-engrave", function()
   assert_truthy(render.dropCapImage, "drop cap image")
   assert_equal(3, render.dropCapImageHeight, "drop cap height")
   return assert_equal(1, render.dropCapMargin, "drop cap margin")
+end)
+scenario("fontsize", function()
+  local engine = require("gabc_engine")
+  engrave_with_stub({
+    fontsize = "engine"
+  }, "sile")
+  assert_equal(nil, engine.base_staff, "engine fontsize: base staff")
+  assert_equal(nil, engine.base_text, "engine fontsize: base text")
+  SILE.settings:pushState()
+  SILE.settings:set("font.size", SU.cast("measurement", "20pt"))
+  engrave_with_stub({ }, "sile")
+  SILE.settings:popState()
+  assert_close(160 / 9, engine.base_staff, "document fontsize: base staff")
+  return assert_close(80 / 3, engine.base_text, "document fontsize: base text")
 end)
 scenario("options-render-gabc", function()
   local directory = "tmp/spec-sile/cache-options"

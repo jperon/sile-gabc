@@ -29,6 +29,10 @@ assert_equal = (expected, actual, label) ->
    if expected != actual
       fail "#{label}: expected #{tostring expected}, got #{tostring actual}"
 
+assert_close = (expected, actual, label) ->
+   if not actual or math.abs(expected - actual) > 1e-9
+      fail "#{label}: expected #{tostring expected}, got #{tostring actual}"
+
 assert_match = (pattern, text, label) ->
    if not tostring(text)\match pattern
       fail "#{label}: #{tostring text} does not match #{pattern}"
@@ -390,6 +394,20 @@ scenario "options-engrave", ->
    assert_truthy render.dropCapImage, "drop cap image"
    assert_equal 3, render.dropCapImageHeight, "drop cap height"
    assert_equal 1, render.dropCapMargin, "drop cap margin"
+
+scenario "fontsize", ->
+   engine = require "gabc_engine"
+   -- engine: the engine's own base sizes (12/18).
+   engrave_with_stub { fontsize: "engine" }, "sile"
+   assert_equal nil, engine.base_staff, "engine fontsize: base staff"
+   assert_equal nil, engine.base_text, "engine fontsize: base text"
+   -- document (default): follows font.size, here 20pt (as \font[size=20pt]).
+   SILE.settings\pushState!
+   SILE.settings\set "font.size", SU.cast("measurement", "20pt")
+   engrave_with_stub {}, "sile"
+   SILE.settings\popState!
+   assert_close 160 / 9, engine.base_staff, "document fontsize: base staff"
+   assert_close 80 / 3, engine.base_text, "document fontsize: base text"
 
 scenario "options-render-gabc", ->
    directory = "tmp/spec-sile/cache-options"
