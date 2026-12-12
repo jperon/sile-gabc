@@ -46,7 +46,8 @@
         let
           root = toString src;
           allowedTop =
-            [ "flake.nix" "flake.lock" "README.md" "LICENSE" "Makefile" ];
+            [ "flake.nix" "flake.lock" "README.md" "LICENSE" "Makefile"
+              ".busted" ".luacov" ];
           vendorAllowed = rel: base:
             let dir = builtins.dirOf rel; in
             (dir == "vendor/gabc" || lib.hasPrefix "vendor/gabc/exsurge" dir)
@@ -69,6 +70,7 @@
               builtins.elem rel allowedTop
               || top == "packages"
               || top == "tools"
+              || top == "spec"
               || (top == "examples" && !(lib.hasSuffix ".pdf" base))
               || (lib.hasPrefix "vendor/gabc/" rel && vendorAllowed rel base);
         };
