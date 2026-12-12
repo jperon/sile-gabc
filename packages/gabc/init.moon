@@ -559,11 +559,10 @@ insert_system = (path, width, renderer, left, dropcap) ->
    -- only below its inf_bad cap. A system is far taller than a text line, so
    -- a paragraph skip's 1pt leaves every break "deplorable" and it piles
    -- systems up until the frame overflows (measured: four systems =
-   -- 1067.5pt in a 1012pt frame). An eighth of the frame keeps a fitting
-   -- break cheap (measured: three systems, 123pt underfull, break accepted);
-   -- the glue must not justify the systems apart, so its adjustment is
-   -- dropped.
-   stretch = (SILE.typesetter.frame\getTargetLength!\tonumber! or 0) / 8
+   -- 1067.5pt in a 1012pt frame). Stretching by the whole frame keeps every
+   -- break that fits under the cap, whatever the system height; the glue
+   -- must not justify the systems apart, so its adjustment is dropped.
+   stretch = SILE.typesetter.frame\getTargetLength!\tonumber! or 0
    break_glue = SILE.types.node.vglue "0pt plus #{stretch}pt"
    break_glue.adjustGlue = -> nil
    SILE.typesetter\pushVglue break_glue
