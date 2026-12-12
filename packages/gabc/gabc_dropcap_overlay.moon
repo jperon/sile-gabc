@@ -203,4 +203,5 @@ Annotation.createSvgFragment = (self, ctxt) ->
       state.left = 0
       state.center = nil
       state.image = nil
+   _private: { :is_ink, :row_rightmost, :resolve, :draw_geometry }
 }

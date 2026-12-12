@@ -221,5 +221,11 @@ return {
     state.left = 0
     state.center = nil
     state.image = nil
-  end
+  end,
+  _private = {
+    is_ink = is_ink,
+    row_rightmost = row_rightmost,
+    resolve = resolve,
+    draw_geometry = draw_geometry
+  }
 }
