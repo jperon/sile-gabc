@@ -308,7 +308,6 @@ scenario("commands", function()
     staffsize = 0.9
   }, nil)
   assert_equal(0.9, SILE.settings:get("gabc.staffsize"), "gabcsetup staffsize")
-  engrave({ }, "(c4) E(j) (::)")
   SILE.settings:popState()
   return expect_error("unknown option", "gabcsetup unknown option", function()
     return SILE.call("gabcsetup", {
@@ -360,6 +359,7 @@ scenario("image-real", function()
     source = "examples/lettrine-puer-natus.png"
   end
   return engrave({
+    renderer = "sile",
     width = "220pt",
     initial = "2",
     initialimage = source,

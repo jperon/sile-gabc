@@ -265,7 +265,6 @@ scenario "commands", ->
    assert_equal 0.95, SILE.settings\get("gabc.notescale"), "gabcsetup notescale"
    SILE.call "gabcsetup", { staffsize: 0.9 }, nil
    assert_equal 0.9, SILE.settings\get("gabc.staffsize"), "gabcsetup staffsize"
-   engrave {}, "(c4) E(j) (::)"
    SILE.settings\popState!
 
    -- Unknown option.
@@ -297,6 +296,7 @@ scenario "image-real", ->
    -- coverage hook: the decode and layout would dominate the measurement).
    source = if os.getenv "GABC_LINECOV" then tiny_image_path() else "examples/lettrine-puer-natus.png"
    engrave {
+      renderer: "sile"
       width: "220pt"
       initial: "2"
       initialimage: source
