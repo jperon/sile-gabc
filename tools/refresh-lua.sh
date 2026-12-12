@@ -1,10 +1,10 @@
 #!/bin/sh
 # Recompile every MoonScript module of this repository and refresh the
 # fingerprint sidecars. Run this after editing any .moon under
-# packages/gabc/ or tools/: moonc produces the .lua, and for the package
-# modules the sidecar stores the sha256 of the .moon without a trailing
-# newline, as the loader expects. tools/ has no sidecar. vendor/gabc is the
-# engine submodule: it has its own tools/refresh-lua.sh.
+# packages/gabc/, tools/ or spec/: moonc produces the .lua, and for the
+# package modules the sidecar stores the sha256 of the .moon without a
+# trailing newline, as the loader expects. tools/ and spec/ have no sidecar.
+# vendor/gabc is the engine submodule: it has its own tools/refresh-lua.sh.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -23,3 +23,11 @@ find tools -type f -name '*.moon' | LC_ALL=C sort | while IFS= read -r moon; do
     moonc -p "$moon" > "$lua"
     echo "refreshed $lua"
 done
+
+if [ -d spec ]; then
+    find spec -type f -name '*.moon' | LC_ALL=C sort | while IFS= read -r moon; do
+        lua=${moon%.moon}.lua
+        moonc -p "$moon" > "$lua"
+        echo "refreshed $lua"
+    done
+fi
