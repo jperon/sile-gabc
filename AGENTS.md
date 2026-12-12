@@ -49,9 +49,17 @@ Depuis la racine du dépôt :
 
 Avec Nix :
 
-- `nix develop` : sile, librsvg, ghostscript, poppler-utils.
+- `nix develop` : sile, librsvg, ghostscript, poppler-utils, et sous LuaJIT
+  busted, moonscript (`moonc`) et luacov.
 - `nix build` puis `./result/bin/sile examples/demo.sil` ; ou `nix run . -- examples/demo.sil`.
-- `nix flake check` : construit et grave la démo (sortie `checks.default`).
+- `nix flake check` : lance tous les checks ci-dessous.
+- `checks.default` : construit le paquet et grave `examples/demo.sil`.
+- `checks.vendor` : `make check` (modules du moteur sous LuaJIT nu).
+- `checks.tests` : `make test-unit` (specs busted sous LuaJIT, sans SILE).
+- `checks.tests-sile` : `make test-smoke` (smoke SILE avec le paquet construit).
+- `checks.lua-sync` : chaque `.lua` versionné (packages/, tools/, spec/) doit
+  être `moonc -p` de son `.moon`, et chaque sidecar `.lua.sha256` le sha256 de
+  son `.moon` : échoue sur un `.lua` édité à la main ou un `make lua` oublié.
 
 Le sous-module doit être initialisé avant tout : `git submodule update --init`.
 
