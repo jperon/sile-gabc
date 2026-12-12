@@ -33,9 +33,12 @@ Depuis la racine du dépôt :
 
 - `make lua` : recompile tous les `.moon` (paquet, tools, spec) en `.lua` et
   régénère les `.lua.sha256` (`tools/refresh-lua.sh`).
-- `make test` : specs busted rapides (< 5 s) sous LuaJIT nu, sans SILE.
-- `make test SPEC=spec/gabc_bars_spec.lua` : un seul spec.
+- `make test` : `make test-unit` puis le smoke SILE (`spec/smoke.sh`).
+- `make test-unit` : specs busted rapides (< 5 s) sous LuaJIT nu, sans SILE.
+- `make test-unit SPEC=spec/gabc_bars_spec.lua` : un seul spec.
 - `make test-smoke` : un unique test SILE (`spec/smoke.sh`), plus lent.
+- `make coverage` : busted sous luacov (`.luacov` : `packages/gabc/*.lua`),
+  résumé par module affiché, puis efface `luacov.*.out`.
 - `make demo` : grave `examples/demo.pdf` avec le `sile` du `PATH`.
 - `make check` : charge tous les modules du moteur sous LuaJIT nu et grave un
   SVG (`tools/check-vendor.lua`), avec limite mémoire et `timeout 120`.

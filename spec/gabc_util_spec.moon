@@ -73,9 +73,11 @@ describe "gabc_util.normalize_options", ->
       normalized = u.normalize_options {
          ["initial-style"]: 3
          ["initial-x-offset"]: -1
+         ["initial-y-offset"]: 2
          width: "10pt"
       }
-      assert.are.same { initial: 3, initialxoffset: -1, width: "10pt" }, normalized
+      assert.are.same { initial: 3, initialxoffset: -1, initialyoffset: 2,
+         width: "10pt" }, normalized
 
    it "ignores an alias whose value is nil", ->
       options = { ["initial-style"]: nil, width: "1" }
@@ -534,6 +536,18 @@ describe "gabc_util.decode_png_mask (nominal)", ->
       data = png(
          chunk("IHDR", ihdr(2, 1, 16, 0)),
          chunk("IDAT", "\0" .. string.char(10, 0, 200, 0)),
+         chunk("IEND", ""))
+      mask, err = u.decode_png_mask data
+      assert.is_nil err
+      assert.are.same { { true, false } }, mask.rows
+
+   it "falls back to white for a palette index out of range", ->
+      -- One red palette entry, two pixels: index 0 is red, index 1 is past
+      -- the palette end and must be treated as opaque white (no ink).
+      data = png(
+         chunk("IHDR", ihdr(2, 1, 8, 3)),
+         chunk("PLTE", string.char(255, 0, 0)),
+         chunk("IDAT", "\0" .. string.char(0, 1)),
          chunk("IEND", ""))
       mask, err = u.decode_png_mask data
       assert.is_nil err

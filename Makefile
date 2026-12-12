@@ -13,14 +13,27 @@ demo: vendor/gabc/gabc_engine.lua
 check: vendor/gabc/gabc_engine.lua
 	timeout 120 prlimit --as=4000000000 $(LUAJIT) tools/check-vendor.lua
 
-# Fast unit specs under bare LuaJIT (no SILE). One file: make test SPEC=...
+# Fast unit specs under bare LuaJIT (no SILE). One file: make test-unit SPEC=...
 # Exclude .moon: busted would otherwise run foo_spec.lua and foo_spec.moon.
-test:
+test-unit:
 	busted --exclude-pattern='%.moon' $(SPEC)
+
+# The unit specs, then the single SILE smoke test (only for the whole suite:
+# a single spec via SPEC= stays fast).
+test: test-unit
+	@if [ "$(SPEC)" = "spec" ]; then spec/smoke.sh; fi
 
 # One SILE smoke test: engraves a single short \gabc and checks the PDF.
 test-smoke:
 	spec/smoke.sh
+
+# Line coverage of packages/gabc with luacov (.luacov), then clean up.
+coverage:
+	rm -f luacov.stats.out luacov.report.out
+	busted -c --exclude-pattern='%.moon' spec
+	luacov
+	@grep -E '^(packages/gabc/[a-z_]+\.lua|Total)' luacov.report.out || true
+	rm -f luacov.stats.out luacov.report.out
 
 # Recompile the MoonScript sources of this repository to their .lua output.
 lua:
@@ -29,4 +42,4 @@ lua:
 clean:
 	rm -rf tmp-gabc tmp examples/demo.pdf
 
-.PHONY: demo check test test-smoke lua clean
+.PHONY: demo check test test-unit test-smoke coverage lua clean
