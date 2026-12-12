@@ -1,0 +1,827 @@
+local base = require("packages.base")
+local package = pl.class(base)
+package._name = "gabc_spec"
+local fail
+fail = function(message)
+  return SU.error("init spec: " .. message)
+end
+local assert_equal
+assert_equal = function(expected, actual, label)
+  if expected ~= actual then
+    return fail(tostring(label) .. ": expected " .. tostring(tostring(expected)) .. ", got " .. tostring(tostring(actual)))
+  end
+end
+local assert_match
+assert_match = function(pattern, text, label)
+  if not tostring(text):match(pattern) then
+    return fail(tostring(label) .. ": " .. tostring(tostring(text)) .. " does not match " .. tostring(pattern))
+  end
+end
+local assert_truthy
+assert_truthy = function(value, label)
+  if not (value) then
+    return fail(tostring(label) .. ": expected a truthy value, got " .. tostring(tostring(value)))
+  end
+end
+local expect_error
+expect_error = function(pattern, label, fn)
+  local captured = nil
+  local real_error = SU.error
+  local real_abort = SILE.outputter.abort
+  SU.error = function(message, isbug)
+    captured = tostring(message)
+    return real_error(message, isbug)
+  end
+  SILE.outputter.abort = function()
+    return nil
+  end
+  local depth = #SILE.traceStack
+  local ok, err = pcall(fn)
+  while #SILE.traceStack > depth do
+    SILE.traceStack[#SILE.traceStack] = nil
+  end
+  SU.error = real_error
+  SILE.outputter.abort = real_abort
+  if ok then
+    fail(tostring(label) .. ": expected an error, none raised")
+  end
+  local text = captured or tostring(err)
+  if not text:match(pattern) then
+    return fail(tostring(label) .. ": error " .. tostring(text) .. " does not match " .. tostring(pattern))
+  end
+end
+local collect_internals
+collect_internals = function(root)
+  local found = { }
+  local seen = { }
+  local walk = nil
+  walk = function(value, depth)
+    local kind = type(value)
+    if kind == "function" then
+      if seen[value] then
+        return 
+      end
+      seen[value] = true
+      local index = 1
+      while true do
+        local name, val = debug.getupvalue(value, index)
+        if not (name) then
+          break
+        end
+        if name ~= "" and found[name] == nil then
+          found[name] = val
+        end
+        walk(val, depth + 1)
+        index = index + 1
+      end
+    elseif kind == "table" and depth < 3 then
+      if seen[value] then
+        return 
+      end
+      seen[value] = true
+      for key, val in pairs(value) do
+        if type(key) == "string" then
+          walk(val, depth + 1)
+        end
+      end
+    end
+  end
+  walk(root, 0)
+  return found
+end
+local upvalue_index
+upvalue_index = function(fn, name)
+  local index = 1
+  while true do
+    local found, _ = debug.getupvalue(fn, index)
+    if not (found) then
+      break
+    end
+    if found == name then
+      return index
+    end
+    index = index + 1
+  end
+  return fail("upvalue " .. tostring(name) .. " not found")
+end
+local I = { }
+local gabc_self = nil
+local scenarios = { }
+local scenario
+scenario = function(name, fn)
+  scenarios[#scenarios + 1] = {
+    name = name,
+    fn = fn
+  }
+end
+local run_scenarios
+run_scenarios = function()
+  local only = os.getenv("GABC_SPEC_ONLY")
+  for _index_0 = 1, #scenarios do
+    local entry = scenarios[_index_0]
+    if not only or only == entry.name then
+      local ok, err = pcall(entry.fn)
+      if not (ok) then
+        fail(tostring(entry.name) .. ": " .. tostring(tostring(err)))
+      end
+    end
+  end
+end
+local engrave
+engrave = function(options, source)
+  return SILE.call("gabc", options or { }, {
+    source
+  })
+end
+local read_file
+read_file = function(path)
+  local handle = assert(io.open(path, "rb"))
+  local data = handle:read("*a")
+  handle:close()
+  return data
+end
+local write_file
+write_file = function(path, data)
+  local handle = assert(io.open(path, "wb"))
+  handle:write(data)
+  return handle:close()
+end
+local only_manifest
+only_manifest = function(directory)
+  local lfs = require("lfs")
+  local found = nil
+  for entry in lfs.dir(directory) do
+    if entry:match("%.manifest$") then
+      if found then
+        fail("more than one manifest in " .. tostring(directory))
+      end
+      found = directory .. "/" .. entry
+    end
+  end
+  if not (found) then
+    fail("no manifest in " .. tostring(directory))
+  end
+  return found
+end
+local tiny_png_path = "tmp/spec-sile/tiny.png"
+local tiny_png = nil
+local make_tiny_png
+make_tiny_png = function()
+  local zlib = require("zlib")
+  local u32be
+  u32be = function(n)
+    n = n % 0x100000000
+    return string.char(math.floor(n / 0x1000000) % 256, math.floor(n / 0x10000) % 256, math.floor(n / 0x100) % 256, n % 256)
+  end
+  local chunk
+  chunk = function(kind, data)
+    local body = kind .. data
+    return u32be(#data) .. body .. u32be(zlib.crc32(0, body))
+  end
+  local width, height = 8, 8
+  local rows = { }
+  for y = 1, height do
+    local row = {
+      0
+    }
+    for x = 1, width do
+      row[#row + 1] = 0
+      row[#row + 1] = 0
+      row[#row + 1] = 0
+      if x <= 4 and y <= 4 then
+        row[#row + 1] = 255
+      else
+        row[#row + 1] = 0
+      end
+    end
+    rows[#rows + 1] = string.char(unpack(row))
+  end
+  local header = u32be(width) .. u32be(height) .. string.char(8, 6, 0, 0, 0)
+  return "\137PNG\r\n\26\n" .. chunk("IHDR", header) .. chunk("IDAT", zlib.compress(table.concat(rows))) .. chunk("IEND", "")
+end
+local tiny_image_data
+tiny_image_data = function()
+  tiny_png = tiny_png or make_tiny_png()
+  return tiny_png
+end
+local tiny_image_path
+tiny_image_path = function()
+  local data = tiny_image_data()
+  if not (I.file_exists(tiny_png_path)) then
+    write_file(tiny_png_path, data)
+  end
+  return tiny_png_path
+end
+local STUB_SVG = table.concat({
+  '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">',
+  '<g class="chantLine" transform="translate(10,20)">',
+  '<path class="ChantNotationElement HalfBar" d="M0 0 L1 1"/>',
+  '<image x="0" y="0" width="4" height="4" xlink:href="data:image/png;base64,AAAA" class="dropCapImage"></image>',
+  '<text font-family="FreeSerif{}">A</text>',
+  '</g>',
+  '<g class="chantLine" transform="translate(10,60)">',
+  '<path class="ChantNotationElement DoubleBar" d="M0 0 L1 1"/>',
+  '</g>',
+  '</svg>'
+})
+local STUB_LINES = {
+  {
+    top = 0,
+    bottom = 40
+  },
+  {
+    top = 50,
+    bottom = 90
+  }
+}
+local stub_calls = { }
+local with_stub_engine
+with_stub_engine = function(fn, svg, lines, err)
+  if svg == nil then
+    svg = STUB_SVG
+  end
+  if lines == nil then
+    lines = STUB_LINES
+  end
+  if err == nil then
+    err = nil
+  end
+  local engine = require("gabc_engine")
+  local real = engine.render
+  stub_calls = { }
+  engine.render = function(source, width, options)
+    stub_calls[#stub_calls + 1] = {
+      source = source,
+      width = width,
+      options = options
+    }
+    return svg, lines, err
+  end
+  local ok, failure = pcall(fn)
+  engine.render = real
+  if not (ok) then
+    error(failure)
+  end
+  return stub_calls
+end
+local render_with_engine
+render_with_engine = function(options, source, base_dir)
+  return I.render_gabc(source, options, gabc_self, base_dir)
+end
+local render_with_stub
+render_with_stub = function(options, source, base_dir)
+  return with_stub_engine(function()
+    return I.render_gabc(source, options, gabc_self, base_dir)
+  end)
+end
+local engrave_with_stub
+engrave_with_stub = function(options, renderer, source)
+  if source == nil then
+    source = "(c4) A(f) (::)\n"
+  end
+  local dimensions = I.dimension_options(options)
+  return with_stub_engine(function()
+    return I.engrave(source, 200, options, ".", dimensions, renderer)
+  end)
+end
+scenario("commands", function()
+  engrave({ }, "(c4) A(f) (::)")
+  engrave({ }, "(c4) A(f) (::)")
+  SILE.call("gabc", { }, {
+    {
+      "(c4) A(f) (::)"
+    }
+  })
+  SILE.rawHandlers.gabc({ }, {
+    "(c4) A(f) (::)"
+  })
+  write_file("tmp/spec-sile/spec.gabc", "(c4) A(f) (::)\n")
+  SILE.call("gabcfile", { }, {
+    "tmp/spec-sile/spec.gabc"
+  })
+  SILE.settings:pushState()
+  SILE.call("gabcsetup", {
+    notescale = 0.95
+  }, nil)
+  assert_equal(0.95, SILE.settings:get("gabc.notescale"), "gabcsetup notescale")
+  SILE.call("gabcsetup", {
+    staffsize = 0.9
+  }, nil)
+  assert_equal(0.9, SILE.settings:get("gabc.staffsize"), "gabcsetup staffsize")
+  engrave({ }, "(c4) E(j) (::)")
+  SILE.settings:popState()
+  return expect_error("unknown option", "gabcsetup unknown option", function()
+    return SILE.call("gabcsetup", {
+      bogus = 1
+    }, nil)
+  end)
+end)
+scenario("gabcfile-errors", function()
+  expect_error("missing file name", "gabcfile missing name", function()
+    return SILE.call("gabcfile", { }, {
+      "   "
+    })
+  end)
+  expect_error("cannot find", "gabcfile missing file", function()
+    return SILE.call("gabcfile", { }, {
+      "no-such-file.gabc"
+    })
+  end)
+  local real_resolve = SILE.resolveFile
+  SILE.resolveFile = function()
+    return "tmp/spec-sile/unreadable.gabc"
+  end
+  expect_error("cannot read", "gabcfile unreadable", function()
+    return SILE.call("gabcfile", { }, {
+      "unreadable.gabc"
+    })
+  end)
+  SILE.resolveFile = real_resolve
+end)
+scenario("gabcfile-examples", function()
+  local renderer
+  if os.getenv("GABC_LINECOV") then
+    renderer = "auto"
+  else
+    renderer = "sile"
+  end
+  return SILE.call("gabcfile", {
+    width = "500pt",
+    renderer = renderer
+  }, {
+    "examples/kyrie-iii.gabc"
+  })
+end)
+scenario("image-real", function()
+  local source
+  if os.getenv("GABC_LINECOV") then
+    source = tiny_image_path()
+  else
+    source = "examples/lettrine-puer-natus.png"
+  end
+  return engrave({
+    width = "220pt",
+    initial = "2",
+    initialimage = source,
+    initialxoffset = "-2"
+  }, "(c4) O(t) (::)")
+end)
+scenario("renderer-sile", function()
+  local calls = render_with_stub({
+    renderer = "sile",
+    width = "200pt"
+  }, "(c4) U(z) (::)\n")
+  return assert_equal(1, #calls, "engine called")
+end)
+scenario("renderer-sile-image", function()
+  local directory = "tmp/spec-sile/cache-sile-image"
+  os.execute("rm -rf " .. directory)
+  local options = {
+    renderer = "sile",
+    cache = directory,
+    width = "200pt",
+    initial = "2",
+    initialimage = tiny_image_path(),
+    initialxoffset = "-1"
+  }
+  render_with_engine(options, "(c4) V(a) (::)\n")
+  local manifest = only_manifest(directory)
+  local fields = { }
+  for field in read_file(manifest):gmatch("%S+") do
+    fields[#fields + 1] = field
+  end
+  assert_equal(8, #fields, "image manifest fields")
+  return render_with_engine(options, "(c4) V(a) (::)\n")
+end)
+scenario("renderer-default-image", function()
+  local directory = "tmp/spec-sile/cache-default-image"
+  os.execute("rm -rf " .. directory)
+  local options = {
+    cache = directory,
+    width = "200pt",
+    initial = "2",
+    initialimage = tiny_image_path(),
+    initialxoffset = "-10"
+  }
+  render_with_engine(options, "(c4) W(b) (::)\n")
+  options.initialxoffset = 0
+  return render_with_engine(options, "(c4) W(b) (::)\n")
+end)
+scenario("options-engrave", function()
+  local options = {
+    notescale = 0.9,
+    textscale = 1.1,
+    stafflinecolor = "#e5352c",
+    annotationcolor = "#0055aa",
+    initial = "3",
+    orthography = "original",
+    barbreakpreference = 0,
+    textfont = "FreeSerif",
+    staffsize = 0.9,
+    interwordspacenotes = "1mm"
+  }
+  local calls = engrave_with_stub(options, "sile")
+  local render = calls[1].options
+  assert_equal("#e5352c", render.staff_line_color, "staff line colour")
+  assert_equal("#0055aa", render.annotation_color, "annotation colour")
+  assert_equal(false, render.orthography_1962, "original orthography")
+  assert_equal(0, render.bar_break_preference, "bar break preference")
+  assert_equal("FreeSerif", render.text_font, "text font")
+  assert_truthy(render.dimensions, "dimensions")
+  assert_truthy(render.dimensions.staffsize, "staffsize dimension")
+  calls = engrave_with_stub({
+    stafflinecolor = "#000000",
+    annotationcolor = ""
+  }, "sile")
+  render = calls[1].options
+  assert_equal(nil, render.staff_line_color, "black not forwarded")
+  assert_equal(nil, render.annotation_color, "empty annotation not forwarded")
+  assert_equal(true, render.orthography_1962, "1962 orthography")
+  assert_equal(1, render.bar_break_preference, "default bar preference")
+  calls = engrave_with_stub({
+    stafflinecolor = "#000"
+  }, "sile")
+  assert_equal(nil, calls[1].options.staff_line_color, "short black not forwarded")
+  calls = engrave_with_stub({
+    initial = "2",
+    initialimage = tiny_image_path(),
+    initialheight = 3,
+    initialmargin = 1
+  }, "sile")
+  render = calls[1].options
+  assert_truthy(render.dropCapImage, "drop cap image")
+  assert_equal(3, render.dropCapImageHeight, "drop cap height")
+  return assert_equal(1, render.dropCapMargin, "drop cap margin")
+end)
+scenario("options-render-gabc", function()
+  local directory = "tmp/spec-sile/cache-options"
+  os.execute("rm -rf " .. directory)
+  render_with_stub({
+    renderer = "sile",
+    cache = directory,
+    width = "60%"
+  }, "(c4) H(m) (::)\n")
+  render_with_stub({
+    renderer = "sile",
+    width = "",
+    stafflinecolor = "",
+    annotationcolor = "",
+    initial = "",
+    initialimage = "",
+    textfont = ""
+  }, "(c4) G(l) (::)\n")
+  render_with_stub({
+    renderer = "sile",
+    initial = "auto"
+  }, "initial-style: 2;\n%%\n(c4) J(o) (::)\n")
+  render_with_stub({
+    renderer = "sile",
+    initial = "none"
+  }, "(c4) K(p) (::)\n")
+  render_with_stub({
+    renderer = "sile",
+    initial = 0
+  }, "(c4) L(q) (::)\n")
+  return render_with_stub({
+    renderer = "sile",
+    initial = 2
+  }, "(c4) M(r) (::)\n")
+end)
+scenario("multi-system", function()
+  local directory = "tmp/spec-sile/cache-multi"
+  os.execute("rm -rf " .. directory)
+  local source = "(c4) Ký(f)ri(g)e(gh) e(f)lé(hg)i(g)son.(f) (::)\n"
+  render_with_stub({
+    renderer = "sile",
+    cache = directory,
+    pagebreakpreference = 0
+  }, source)
+  return render_with_stub({
+    renderer = "sile",
+    cache = directory,
+    pagebreakpreference = 1
+  }, source)
+end)
+scenario("cache-hit", function()
+  local directory = "tmp/spec-sile/cache-hit"
+  os.execute("rm -rf " .. directory)
+  render_with_stub({
+    renderer = "sile",
+    cache = directory
+  }, "(c4) X(c) (::)\n")
+  return render_with_stub({
+    renderer = "sile",
+    cache = directory
+  }, "(c4) X(c) (::)\n")
+end)
+scenario("cache-incomplete", function()
+  local directory = "tmp/spec-sile/cache-incomplete"
+  os.execute("rm -rf " .. directory)
+  local options = {
+    renderer = "sile",
+    cache = directory
+  }
+  render_with_stub(options, "(c4) Y(d) (::)\n")
+  os.execute("rm -f " .. directory .. "/*-1.svg")
+  return render_with_stub(options, "(c4) Y(d) (::)\n")
+end)
+scenario("cache-empty-manifest", function()
+  local directory = "tmp/spec-sile/cache-empty"
+  os.execute("rm -rf " .. directory)
+  local options = {
+    renderer = "sile",
+    cache = directory
+  }
+  render_with_stub(options, "(c4) Z(e) (::)\n")
+  write_file(only_manifest(directory), "")
+  return render_with_stub(options, "(c4) Z(e) (::)\n")
+end)
+scenario("cache-missing-fields", function()
+  local directory = "tmp/spec-sile/cache-fields"
+  os.execute("rm -rf " .. directory)
+  local options = {
+    renderer = "sile",
+    cache = directory
+  }
+  render_with_stub(options, "(c4) Aa(f) (::)\n")
+  local manifest = only_manifest(directory)
+  local fields = { }
+  for field in read_file(manifest):gmatch("%S+") do
+    fields[#fields + 1] = field
+  end
+  write_file(manifest, tostring(fields[1]) .. " -")
+  render_with_stub(options, "(c4) Aa(f) (::)\n")
+  directory = "tmp/spec-sile/cache-fields-image"
+  os.execute("rm -rf " .. directory)
+  options = {
+    renderer = "sile",
+    cache = directory,
+    initial = "2",
+    initialimage = tiny_image_path()
+  }
+  render_with_engine(options, "(c4) Ab(g) (::)\n")
+  manifest = only_manifest(directory)
+  fields = { }
+  for field in read_file(manifest):gmatch("%S+") do
+    fields[#fields + 1] = field
+  end
+  write_file(manifest, tostring(fields[1]) .. " 0 " .. tostring(fields[3]))
+  return render_with_engine(options, "(c4) Ab(g) (::)\n")
+end)
+scenario("cache-none", function()
+  return render_with_stub({
+    renderer = "sile",
+    cache = "none"
+  }, "(c4) Ac(h) (::)\n")
+end)
+scenario("cache-directory", function()
+  assert_equal(true, I.ensure_directory("tmp/spec-sile"), "existing directory")
+  assert_equal(true, I.ensure_directory("tmp/spec-sile/newdir"), "created directory")
+  assert_equal(true, I.ensure_directory("tmp/spec-sile/newdir/deep"), "created subdirectory")
+  return expect_error("cannot create cache directory", "uncreatable directory", function()
+    return I.ensure_directory("tmp/spec-sile/no-parent/dir")
+  end)
+end)
+local SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><path d="M0 0 L1 1"/></svg>'
+scenario("errors-source", function()
+  expect_error("empty GABC source", "nil content", function()
+    return SILE.Commands["gabc"]({ }, nil)
+  end)
+  expect_error("empty GABC source", "blank content", function()
+    return engrave({ }, "   \n")
+  end)
+  expect_error("bad gabc", "engine error", function()
+    return with_stub_engine((function()
+      return I.render_gabc("(c4) Err(f) (::)\n", { }, gabc_self, nil)
+    end), false, nil, "bad gabc")
+  end)
+  expect_error("invalid orthography", "bad orthography", function()
+    return render_with_stub({
+      renderer = "sile",
+      orthography = "bogus"
+    }, "(c4) T(y) (::)\n")
+  end)
+  return expect_error("invalid initial value", "invalid initial", function()
+    return render_with_stub({
+      renderer = "sile",
+      initial = "abc"
+    }, "(c4) N(s) (::)\n")
+  end)
+end)
+scenario("errors-rsvg", function()
+  local real_execute = os.execute
+  local index = upvalue_index(I.have_rsvg, "rsvg_checked")
+  debug.setupvalue(I.have_rsvg, index, nil)
+  os.execute = function()
+    return false
+  end
+  expect_error("rsvg%-convert not found", "missing rsvg", function()
+    return I.system_pdf(SVG, "tmp/spec-sile/x.svg", "tmp/spec-sile/x.pdf", "auto")
+  end)
+  assert_equal(false, I.have_rsvg(), "cached missing rsvg")
+  debug.setupvalue(I.have_rsvg, index, true)
+  os.execute = function(command)
+    if tostring(command):match("rsvg%-convert") then
+      return 1
+    end
+    return real_execute(command)
+  end
+  expect_error("rsvg%-convert failed", "failing rsvg", function()
+    return I.system_pdf(SVG, "tmp/spec-sile/x.svg", "tmp/spec-sile/x.pdf", "auto")
+  end)
+  os.execute = real_execute
+  return debug.setupvalue(I.have_rsvg, index, nil)
+end)
+scenario("errors-gs", function()
+  local real_execute = os.execute
+  local index = upvalue_index(I.have_rsvg, "rsvg_checked")
+  debug.setupvalue(I.have_rsvg, index, true)
+  os.execute = function(command)
+    if tostring(command):match("^gs ") then
+      return 1
+    end
+    return real_execute(command)
+  end
+  expect_error("Ghostscript failed", "failing gs", function()
+    return I.system_pdf(SVG, "tmp/spec-sile/x.svg", "tmp/spec-sile/x.pdf", "auto")
+  end)
+  os.execute = real_execute
+  return debug.setupvalue(I.have_rsvg, index, nil)
+end)
+scenario("run-branches", function()
+  local real_execute = os.execute
+  os.execute = function()
+    return true
+  end
+  local ok, status = I.run("true")
+  assert_equal(true, ok, "run true result")
+  assert_equal(true, status, "run true status")
+  os.execute = function()
+    return false
+  end
+  ok, status = I.run("false")
+  assert_equal(false, ok, "run false result")
+  assert_equal(false, status, "run false status")
+  os.execute = real_execute
+end)
+scenario("helpers-width", function()
+  SILE.settings:pushState()
+  SILE.settings:set("gabc.width", nil)
+  local frame = I.frame_width_pt()
+  assert_equal(frame, I.width_pt({ }), "frame width")
+  SILE.settings:set("gabc.width", "120pt")
+  assert_equal(120, I.width_pt({ }), "width from setting")
+  SILE.settings:set("gabc.width", "")
+  assert_equal(frame, I.width_pt({ }), "empty width")
+  SILE.settings:set("gabc.width", nil)
+  assert_equal(frame, I.width_pt({ }), "nil width")
+  SILE.settings:popState()
+  assert_equal(100, I.width_pt({
+    width = "100pt"
+  }), "explicit width")
+  local expected = SU.cast("measurement", "60%fw"):tonumber()
+  return assert_equal(expected, I.width_pt({
+    width = "60%"
+  }), "percentage width")
+end)
+scenario("helpers-cache", function()
+  assert_equal(nil, I.cache_directory({
+    cache = "none"
+  }), "cache none")
+  assert_equal(nil, I.cache_directory({
+    cache = ""
+  }), "cache empty")
+  assert_equal(nil, I.cache_directory({
+    cache = "false"
+  }), "cache false")
+  assert_equal("somewhere", I.cache_directory({
+    cache = "somewhere"
+  }), "cache path")
+  assert_equal(true, I.file_exists("tmp/spec-sile"), "file exists")
+  return assert_equal(false, I.file_exists("tmp/spec-sile/nope"), "file missing")
+end)
+scenario("helpers-sources", function()
+  local source_path = tiny_image_path()
+  local data = tiny_image_data()
+  local base_dir = source_path:match("^(.*)/[^/]*$")
+  local file_name = source_path:match("([^/]*)$")
+  assert_equal(data, I.read_image_source(data, nil), "raw image data")
+  local from_base, path = I.read_image_source(file_name, base_dir)
+  assert_equal(data, from_base, "image next to the GABC")
+  assert_equal(source_path, path, "image path")
+  local from_sile = I.read_image_source(source_path, nil)
+  assert_equal(data, from_sile, "image resolved by SILE")
+  assert_equal(nil, I.read_image_source("nope.png", nil), "missing image")
+  local real_resolve = SILE.resolveFile
+  SILE.resolveFile = function()
+    return nil
+  end
+  local from_cwd = I.read_image_source(source_path, "")
+  SILE.resolveFile = real_resolve
+  return assert_equal(data, from_cwd, "image from the current directory")
+end)
+scenario("helpers-image-loader", function()
+  local source_path = tiny_image_path()
+  local base_dir = source_path:match("^(.*)/[^/]*$")
+  local file_name = source_path:match("([^/]*)$")
+  local loader = I.image_loader(base_dir, { })
+  assert_equal(nil, loader(42), "non-string image")
+  assert_equal(nil, loader("   "), "blank image")
+  assert_equal(nil, loader("nope.png"), "missing image")
+  assert_equal(nil, loader("examples/P.webp"), "undecodable image")
+  local image = loader(file_name)
+  assert_truthy(image, "decoded image")
+  assert_match("^data:image/png;base64,", image.href, "image href")
+  local plain = I.image_loader(base_dir, nil)
+  assert_truthy(plain(tiny_image_data()), "raw image")
+  local tuned = I.image_loader(base_dir, {
+    initialthreshold = 200,
+    initialopening = 0.05
+  })
+  assert_truthy(tuned(file_name), "tuned image")
+  assert_equal("", I.image_cache_key({ }, nil), "no image key")
+  local key = I.image_cache_key({
+    initialimage = source_path
+  }, ".")
+  local escaped_path = source_path:gsub("%p", "%%%0")
+  assert_match("^" .. escaped_path .. ":", key, "image key")
+  return assert_equal("nope.png", I.image_cache_key({
+    initialimage = "nope.png"
+  }, "."), "missing image key")
+end)
+scenario("helpers-font", function()
+  local font = I.sile_font("FreeSerif")
+  assert_match("FreeSerif", font.family, "font family")
+  assert_equal(font, I.sile_font("FreeSerif"), "font cache")
+  SILE.settings:pushState()
+  SILE.settings:set("gabc.textfont", "")
+  assert_truthy(I.sile_font(""), "document font")
+  SILE.settings:set("gabc.textfont", "FreeSerif")
+  assert_truthy(I.sile_font(nil), "textfont setting")
+  return SILE.settings:popState()
+end)
+scenario("helpers-orthography-initial", function()
+  assert_equal(true, I.orthography_1962({ }), "default orthography")
+  assert_equal(true, I.orthography_1962({
+    orthography = "1962"
+  }), "1962")
+  assert_equal(false, I.orthography_1962({
+    orthography = "original"
+  }), "original")
+  expect_error("invalid orthography", "bad orthography helper", function()
+    return I.orthography_1962({
+      orthography = "x"
+    })
+  end)
+  assert_equal(3, I.drop_cap_lines({
+    initialheight = 2.5
+  }, ""), "explicit height")
+  assert_equal(1, I.drop_cap_lines({
+    initial = "auto"
+  }, ""), "auto, no header")
+  assert_equal(2, I.drop_cap_lines({
+    initial = "auto"
+  }, "initial-style: 2;\n%%\n"), "auto, header")
+  assert_equal(1, I.drop_cap_lines({
+    initial = "none"
+  }, ""), "none")
+  assert_equal(1, I.drop_cap_lines({
+    initial = "false"
+  }, ""), "false")
+  assert_equal(1, I.drop_cap_lines({
+    initial = 0
+  }, ""), "zero")
+  assert_equal(3, I.drop_cap_lines({
+    initial = "3"
+  }, ""), "number")
+  return assert_equal(1, I.drop_cap_lines({
+    initial = "abc"
+  }, ""), "invalid number")
+end)
+scenario("provider", function()
+  local deps = I.provider(".", { })
+  assert_truthy(deps.load_font, "provider font")
+  assert_truthy(deps.load_image, "provider image")
+  assert_equal("text", deps.tr("text"), "provider tr")
+  deps.log.warn("warned")
+  return deps.log.info("informed")
+end)
+local run_tests
+run_tests = function()
+  I = collect_internals(SILE.packages.gabc.registerCommands)
+  gabc_self = SILE.documentState.documentClass.packages.gabc
+  run_scenarios()
+  SILE.typesetter:chuck()
+  local handle = _G.GABC_LINECOV_HANDLE
+  if handle then
+    _G.GABC_LINECOV_HANDLE = nil
+    handle.stop()
+    return handle.write(os.getenv("GABC_LINECOV_STATS") or "luacov.stats.out")
+  end
+end
+package.registerCommands = function(self)
+  return self:registerCommand("runinitspec", (function(_, _)
+    return run_tests()
+  end), "Runs the init.moon SILE spec")
+end
+return package

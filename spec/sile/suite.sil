@@ -1,0 +1,7 @@
+\begin{document}
+\use[module=packages.gabc]
+\use[module=spec.sile.suite]
+\font[family=FreeSerif]
+\gabcsetup[cache=tmp/spec-sile, width=240pt]
+\runinitspec
+\end{document}
