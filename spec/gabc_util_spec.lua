@@ -633,7 +633,7 @@ describe("gabc_util.extract_dropcap_image", function()
     }, image)
   end)
 end)
-return describe("gabc_util.decode_png_mask", function()
+describe("gabc_util.decode_png_mask", function()
   it("rejects a non-PNG and a missing or short header", function()
     local mask, err = u.decode_png_mask("hello")
     assert.is_nil(mask)
@@ -676,5 +676,264 @@ return describe("gabc_util.decode_png_mask", function()
     local mask, err = u.decode_png_mask(png(chunk("IHDR", ihdr(1, 1))))
     assert.is_nil(mask)
     return assert.are.equal("missing PNG image data", err)
+  end)
+end)
+local install_zlib
+install_zlib = function()
+  package.loaded.zlib = nil
+  package.preload.zlib = function()
+    return {
+      inflate = function()
+        return function(data, mode)
+          return data, true
+        end
+      end
+    }
+  end
+end
+local remove_zlib
+remove_zlib = function()
+  package.preload.zlib = nil
+  package.loaded.zlib = nil
+end
+local filter_rows
+filter_rows = function(rows, bpp, filter)
+  local previous = { }
+  local out = { }
+  for y, row in ipairs(rows) do
+    local bytes = {
+      filter
+    }
+    for i, value in ipairs(row) do
+      local left = i > bpp and row[i - bpp] or 0
+      local up = previous[i] or 0
+      local upleft = i > bpp and previous[i - bpp] or 0
+      local predictor = 0
+      if filter == 1 then
+        predictor = left
+      elseif filter == 2 then
+        predictor = up
+      elseif filter == 3 then
+        predictor = math.floor((left + up) / 2)
+      elseif filter == 4 then
+        predictor = u.paeth(left, up, upleft)
+      end
+      bytes[#bytes + 1] = (value - predictor) % 256
+    end
+    out[#out + 1] = string.char(unpack(bytes))
+    previous = row
+  end
+  return table.concat(out)
+end
+local png_mask
+png_mask = function(width, height, color, rows, filter, mask_options)
+  local bpp
+  if color == 2 then
+    bpp = 3
+  else
+    bpp = 1
+  end
+  local data = png(chunk("IHDR", ihdr(width, height, 8, color)), chunk("IDAT", filter_rows(rows, bpp, filter)), chunk("IEND", ""))
+  return u.decode_png_mask(data, mask_options)
+end
+return describe("gabc_util.decode_png_mask (nominal)", function()
+  before_each(install_zlib)
+  after_each(remove_zlib)
+  it("decodes 8-bit grey through every filter", function()
+    local grey = {
+      {
+        0,
+        128,
+        255
+      },
+      {
+        10,
+        200,
+        100
+      }
+    }
+    local expected = {
+      {
+        true,
+        false,
+        false
+      },
+      {
+        true,
+        false,
+        true
+      }
+    }
+    for filter = 0, 4 do
+      local mask, err = png_mask(3, 2, 0, grey, filter)
+      assert.is_nil(err)
+      assert.are.equal(3, mask.width)
+      assert.are.equal(2, mask.height)
+      assert.are.same(expected, mask.rows)
+    end
+  end)
+  it("decodes 8-bit RGB through every filter", function()
+    local rgb = {
+      {
+        0,
+        0,
+        0,
+        255,
+        255,
+        255,
+        255,
+        0,
+        0
+      },
+      {
+        0,
+        255,
+        0,
+        0,
+        0,
+        255,
+        128,
+        128,
+        128
+      }
+    }
+    local expected = {
+      {
+        true,
+        false,
+        true
+      },
+      {
+        false,
+        true,
+        false
+      }
+    }
+    for filter = 0, 4 do
+      local mask, err = png_mask(3, 2, 2, rgb, filter)
+      assert.is_nil(err)
+      assert.are.same(expected, mask.rows)
+    end
+  end)
+  it("applies the threshold and the morphological opening", function()
+    local grey = {
+      {
+        255,
+        255,
+        255
+      },
+      {
+        255,
+        0,
+        255
+      },
+      {
+        255,
+        255,
+        255
+      }
+    }
+    assert.are.same({
+      {
+        false,
+        false,
+        false
+      },
+      {
+        false,
+        true,
+        false
+      },
+      {
+        false,
+        false,
+        false
+      }
+    }, (png_mask(3, 3, 0, grey, 0)).rows)
+    local opened = png_mask(3, 3, 0, grey, 0, {
+      threshold = 128,
+      opening = 0.34
+    })
+    return assert.are.same({
+      {
+        false,
+        false,
+        false
+      },
+      {
+        false,
+        false,
+        false
+      },
+      {
+        false,
+        false,
+        false
+      }
+    }, opened.rows)
+  end)
+  it("decodes palette, alpha and 16-bit variants", function()
+    local data = png(chunk("IHDR", ihdr(2, 1, 8, 3)), chunk("PLTE", string.char(0, 0, 0, 255, 255, 255)), chunk("tRNS", string.char(255, 0)), chunk("IDAT", "\0" .. string.char(0, 1)), chunk("IEND", ""))
+    local mask, err = u.decode_png_mask(data)
+    assert.is_nil(err)
+    assert.are.same({
+      {
+        true,
+        false
+      }
+    }, mask.rows)
+    data = png(chunk("IHDR", ihdr(2, 1, 8, 6)), chunk("IDAT", "\0" .. string.char(255, 0, 0, 255, 0, 255, 0, 10)), chunk("IEND", ""))
+    mask, err = u.decode_png_mask(data)
+    assert.is_nil(err)
+    assert.are.same({
+      {
+        true,
+        false
+      }
+    }, mask.rows)
+    data = png(chunk("IHDR", ihdr(2, 1, 8, 4)), chunk("IDAT", "\0" .. string.char(0, 255, 200, 10)), chunk("IEND", ""))
+    mask, err = u.decode_png_mask(data)
+    assert.is_nil(err)
+    assert.are.same({
+      {
+        true,
+        false
+      }
+    }, mask.rows)
+    data = png(chunk("IHDR", ihdr(2, 1, 16, 0)), chunk("IDAT", "\0" .. string.char(10, 0, 200, 0)), chunk("IEND", ""))
+    mask, err = u.decode_png_mask(data)
+    assert.is_nil(err)
+    return assert.are.same({
+      {
+        true,
+        false
+      }
+    }, mask.rows)
+  end)
+  it("reports corrupt or truncated image data", function()
+    package.preload.zlib = function()
+      return {
+        inflate = function()
+          return function(data, mode)
+            return nil, false
+          end
+        end
+      }
+    end
+    local mask, err = u.decode_png_mask(png(chunk("IHDR", ihdr(1, 1)), chunk("IDAT", "x")))
+    assert.is_nil(mask)
+    assert.are.equal("corrupt PNG image data", err)
+    install_zlib()
+    local data = png(chunk("IHDR", ihdr(2, 2)), chunk("IDAT", "\0" .. string.char(1, 2)))
+    mask, err = u.decode_png_mask(data)
+    assert.is_nil(mask)
+    return assert.are.equal("truncated PNG data", err)
+  end)
+  return it("reports a missing zlib", function()
+    package.preload.zlib = nil
+    package.loaded.zlib = nil
+    local mask, err = u.decode_png_mask(png(chunk("IHDR", ihdr(1, 1)), chunk("IDAT", "x")))
+    assert.is_nil(mask)
+    return assert.is_truthy(err:find("zlib unavailable", 1, true))
   end)
 end)

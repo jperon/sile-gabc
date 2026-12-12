@@ -404,3 +404,159 @@ describe "gabc_util.decode_png_mask", ->
       mask, err = u.decode_png_mask png(chunk("IHDR", ihdr(1, 1)))
       assert.is_nil mask
       assert.are.equal "missing PNG image data", err
+
+-- Fake zlib for the nominal decode path: decode_png_mask only needs an
+-- inflate stream, so the IDAT of the test PNGs holds the raw scanlines and
+-- the fake returns them unchanged.
+install_zlib = ->
+   package.loaded.zlib = nil
+   package.preload.zlib = ->
+      inflate: -> (data, mode) -> data, true
+
+remove_zlib = ->
+   package.preload.zlib = nil
+   package.loaded.zlib = nil
+
+-- Encode raw scanline bytes with one PNG filter (0-4), as an encoder would.
+-- bpp is the byte distance between two pixels (the channel count at 8 bits).
+filter_rows = (rows, bpp, filter) ->
+   previous = {}
+   out = {}
+   for y, row in ipairs rows
+      bytes = { filter }
+      for i, value in ipairs row
+         left = i > bpp and row[i - bpp] or 0
+         up = previous[i] or 0
+         upleft = i > bpp and previous[i - bpp] or 0
+         predictor = 0
+         if filter == 1
+            predictor = left
+         elseif filter == 2
+            predictor = up
+         elseif filter == 3
+            predictor = math.floor((left + up) / 2)
+         elseif filter == 4
+            predictor = u.paeth left, up, upleft
+         bytes[#bytes + 1] = (value - predictor) % 256
+      out[#out + 1] = string.char unpack bytes
+      previous = row
+   table.concat out
+
+-- A PNG whose IDAT is the filtered scanlines themselves, for the fake zlib.
+png_mask = (width, height, color, rows, filter, mask_options) ->
+   bpp = if color == 2 then 3 else 1
+   data = png(
+      chunk("IHDR", ihdr(width, height, 8, color)),
+      chunk("IDAT", filter_rows(rows, bpp, filter)),
+      chunk("IEND", ""))
+   u.decode_png_mask data, mask_options
+
+describe "gabc_util.decode_png_mask (nominal)", ->
+   before_each install_zlib
+   after_each remove_zlib
+
+   it "decodes 8-bit grey through every filter", ->
+      grey = {
+         { 0, 128, 255 }
+         { 10, 200, 100 }
+      }
+      expected = {
+         { true, false, false }
+         { true, false, true }
+      }
+      for filter = 0, 4
+         mask, err = png_mask 3, 2, 0, grey, filter
+         assert.is_nil err
+         assert.are.equal 3, mask.width
+         assert.are.equal 2, mask.height
+         assert.are.same expected, mask.rows
+
+   it "decodes 8-bit RGB through every filter", ->
+      rgb = {
+         { 0, 0, 0, 255, 255, 255, 255, 0, 0 }
+         { 0, 255, 0, 0, 0, 255, 128, 128, 128 }
+      }
+      expected = {
+         { true, false, true }
+         { false, true, false }
+      }
+      for filter = 0, 4
+         mask, err = png_mask 3, 2, 2, rgb, filter
+         assert.is_nil err
+         assert.are.same expected, mask.rows
+
+   it "applies the threshold and the morphological opening", ->
+      grey = {
+         { 255, 255, 255 }
+         { 255, 0, 255 }
+         { 255, 255, 255 }
+      }
+      assert.are.same {
+         { false, false, false }
+         { false, true, false }
+         { false, false, false }
+      }, (png_mask 3, 3, 0, grey, 0).rows
+      opened = png_mask 3, 3, 0, grey, 0, { threshold: 128, opening: 0.34 }
+      assert.are.same {
+         { false, false, false }
+         { false, false, false }
+         { false, false, false }
+      }, opened.rows
+
+   it "decodes palette, alpha and 16-bit variants", ->
+      -- Palette with tRNS: entry 1 opaque black, entry 2 fully transparent.
+      data = png(
+         chunk("IHDR", ihdr(2, 1, 8, 3)),
+         chunk("PLTE", string.char(0, 0, 0, 255, 255, 255)),
+         chunk("tRNS", string.char(255, 0)),
+         chunk("IDAT", "\0" .. string.char(0, 1)),
+         chunk("IEND", ""))
+      mask, err = u.decode_png_mask data
+      assert.is_nil err
+      assert.are.same { { true, false } }, mask.rows
+      -- RGBA: the alpha channel is the coverage.
+      data = png(
+         chunk("IHDR", ihdr(2, 1, 8, 6)),
+         chunk("IDAT", "\0" .. string.char(255, 0, 0, 255, 0, 255, 0, 10)),
+         chunk("IEND", ""))
+      mask, err = u.decode_png_mask data
+      assert.is_nil err
+      assert.are.same { { true, false } }, mask.rows
+      -- Grey + alpha.
+      data = png(
+         chunk("IHDR", ihdr(2, 1, 8, 4)),
+         chunk("IDAT", "\0" .. string.char(0, 255, 200, 10)),
+         chunk("IEND", ""))
+      mask, err = u.decode_png_mask data
+      assert.is_nil err
+      assert.are.same { { true, false } }, mask.rows
+      -- 16-bit grey: the high byte is the sample.
+      data = png(
+         chunk("IHDR", ihdr(2, 1, 16, 0)),
+         chunk("IDAT", "\0" .. string.char(10, 0, 200, 0)),
+         chunk("IEND", ""))
+      mask, err = u.decode_png_mask data
+      assert.is_nil err
+      assert.are.same { { true, false } }, mask.rows
+
+   it "reports corrupt or truncated image data", ->
+      package.preload.zlib = -> inflate: -> (data, mode) -> nil, false
+      mask, err = u.decode_png_mask png(
+         chunk("IHDR", ihdr(1, 1)), chunk("IDAT", "x"))
+      assert.is_nil mask
+      assert.are.equal "corrupt PNG image data", err
+      install_zlib!
+      data = png(
+         chunk("IHDR", ihdr(2, 2)),
+         chunk("IDAT", "\0" .. string.char(1, 2)))
+      mask, err = u.decode_png_mask data
+      assert.is_nil mask
+      assert.are.equal "truncated PNG data", err
+
+   it "reports a missing zlib", ->
+      package.preload.zlib = nil
+      package.loaded.zlib = nil
+      mask, err = u.decode_png_mask png(
+         chunk("IHDR", ihdr(1, 1)), chunk("IDAT", "x"))
+      assert.is_nil mask
+      assert.is_truthy err\find("zlib unavailable", 1, true)
