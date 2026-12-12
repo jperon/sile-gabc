@@ -33,7 +33,7 @@ _G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
 local dropcap_overlay = require("gabc_dropcap_overlay")
 local engine_digest = require("gabc_engine_digest")
 
-local VERSION = "sile-gabc/0.1.6"
+local VERSION = "sile-gabc/0.1.7"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
 -- transparency and flattens a page containing an image with alpha (the drop
 -- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
@@ -68,6 +68,8 @@ function package:declareSettings()
       { "gabc.textfont", "string", "", "Font family for the lyrics; empty = document font" },
       { "gabc.renderer", "string", "auto", "auto, rsvg or sile (SVG renderer)" },
       { "gabc.orthography", "string", "1962", "Latin orthography: 1962 (default) or original" },
+      { "gabc.barbreakpreference", "number", 1, "Line break preference after a bar: 0 = historical, 1 = graded by bar weight" },
+      { "gabc.pagebreakpreference", "number", 1, "Page break preference after an important bar: 0 = none, 1 = -50 x (weight - 1)" },
    }
    for _, declaration in ipairs(declarations) do
       SILE.settings:declare({
@@ -994,6 +996,56 @@ local function drop_cap_lines(options, source)
    return math.max(1, math.ceil(lines))
 end
 
+-- Importance of the bar that ends a system, for the page break preference.
+-- Same scale as the engine's exsurge/barbreak.moon, except that only the bars
+-- worth a break get a bonus: virgula and minima weigh 1.
+local BAR_WEIGHTS = {
+   ["bar@minor"] = 2,
+   ["bar@dominican"] = 2,
+   ["bar@maior"] = 3,
+   ["bar@finalis"] = 4,
+}
+
+-- spaceName of the bar ending each system ("" when it ends otherwise). The
+-- engine returns only the vertical extents of its ChantLines, so the bar is
+-- read from the SVG: each system is a chantLine group, and its notations are
+-- emitted in order, the last bar being the one that ends it.
+local BAR_CLASSES = {
+   ["Virgula"] = "bar@virgula",
+   ["DivisioMinimis"] = "bar@minimis",
+   ["QuarterBar"] = "bar@minima",
+   ["HalfBar"] = "bar@minor",
+   ["DominicanBar"] = "bar@dominican",
+   ["FullBar"] = "bar@maior",
+   ["DoubleBar"] = "bar@finalis",
+}
+
+local function ending_bars(svg)
+   local bars = {}
+   local index = 0
+   local position = 1
+   while true do
+      local group_start, group_stop = svg:find('<g class="chantLine"', position, true)
+      local bar_start, bar_stop, class =
+         svg:find('class="ChantNotationElement ([%a]+)"', position)
+      if not group_start and not bar_start then
+         break
+      end
+      if group_start and (not bar_start or group_start < bar_start) then
+         index = index + 1
+         bars[index] = bars[index] or ""
+         position = group_stop + 1
+      else
+         local name = BAR_CLASSES[class]
+         if name and index > 0 then
+            bars[index] = name
+         end
+         position = bar_stop + 1
+      end
+   end
+   return bars
+end
+
 -- Measure, engrave, and cut the score into one SVG slice per system.
 local function engrave(source, width, options, base_dir, dimensions, renderer)
    gabc_env.set(provider(base_dir, options))
@@ -1005,6 +1057,9 @@ local function engrave(source, width, options, base_dir, dimensions, renderer)
       text_font = option(options, "textfont"),
       orthography_1962 = orthography_1962(options),
       dimensions = dimensions,
+      -- Render options are snake_case; the engine reads this one as
+      -- barBreakPreference (0 = historical breaks, 1 = graded by bar).
+      bar_break_preference = number_option(options, "barbreakpreference", 1),
    }
    -- The engine's default is already black lines with rubric accents; only
    -- forward an explicit non-black colour so the red accents survive.
@@ -1045,6 +1100,9 @@ local function engrave(source, width, options, base_dir, dimensions, renderer)
    end
    local _, height = gabc_engine.parse_size(svg)
    local bounds = gabc_engine.system_bounds(lines, height)
+   -- Bar ending each system, in the same order as bounds; kept for the page
+   -- break preference and stored in the cache manifest.
+   local bars = ending_bars(svg)
    -- The drop cap image spans the first systems: keep them in one slice.
    -- Sliced one system at a time, the image is cut at every seam (and its
    -- base64 data repeated in each slice).
@@ -1053,6 +1111,7 @@ local function engrave(source, width, options, base_dir, dimensions, renderer)
       merge = math.min(drop_cap_lines(options, source), #bounds)
    end
    local slices = {}
+   local slice_bars = {}
    local image_page = nil
    local index = 1
    while index <= #bounds do
@@ -1087,9 +1146,10 @@ local function engrave(source, width, options, base_dir, dimensions, renderer)
          end
       end
       slices[#slices + 1] = slice
+      slice_bars[#slice_bars + 1] = bars[last] or ""
       index = last + 1
    end
-   return slices, left_overflow, image_page
+   return slices, left_overflow, image_page, slice_bars
 end
 
 -- Write one system as a PDF 1.4 file: rsvg-convert renders the SVG
@@ -1224,6 +1284,7 @@ local function render_gabc(source, options, self, base_dir)
       font_family,
       renderer,
       tostring(orthography_1962(options)),
+      tostring(number_option(options, "barbreakpreference", 1)),
       dimensions_key(dimensions),
       tostring(SVG_RIGHT_MARGIN),
       PDF_COMPATIBILITY,
@@ -1256,6 +1317,8 @@ local function render_gabc(source, options, self, base_dir)
    local systems = {}
    local left_offsets = {}
    local image_pages = {}
+   -- Bar ending each system, for the page break preference.
+   local bars = {}
    if manifest and file_exists(manifest) then
       local handle = io.open(manifest, "r")
       local content = handle:read("*a")
@@ -1277,7 +1340,8 @@ local function render_gabc(source, options, self, base_dir)
       end
       if complete then
          left_offsets[1] = left
-         if tonumber(fields[3]) then
+         local has_image = tonumber(fields[3]) ~= nil
+         if has_image then
             image_pages[1] = {
                system_height = tonumber(fields[3]),
                x = tonumber(fields[4]) or 0,
@@ -1286,16 +1350,26 @@ local function render_gabc(source, options, self, base_dir)
                height = tonumber(fields[7]) or 0,
             }
          end
+         -- One bar name per system follows the image fields ("-" = none).
+         local first_bar = has_image and 8 or 3
+         for index = 1, count do
+            local name = fields[first_bar + index - 1]
+            if name and name ~= "-" then
+               bars[index] = name
+            end
+         end
       else
          systems = {}
       end
    end
 
    if #systems == 0 then
-      local slices, left_overflow, image_page = engrave(source, width, options, base_dir, dimensions, renderer)
+      local slices, left_overflow, image_page, slice_bars =
+         engrave(source, width, options, base_dir, dimensions, renderer)
       if not slices then
          SU.error(tostring(left_overflow))
       end
+      bars = slice_bars or {}
       local left = (left_overflow or 0) / SVG_PER_PT
       for index, slice in ipairs(slices) do
          -- Strip exsurge's "{}" style template from the CSS family names.
@@ -1315,6 +1389,10 @@ local function render_gabc(source, options, self, base_dir)
                values[#values + 1] = string.format("%.6f", image_page[name])
             end
          end
+         for index = 1, #systems do
+            local name = bars[index]
+            values[#values + 1] = (name and name ~= "") and name or "-"
+         end
          handle:write(table.concat(values, " "))
          handle:close()
       end
@@ -1327,9 +1405,20 @@ local function render_gabc(source, options, self, base_dir)
    -- shifts it right of the frame's left margin and it overflows the frame.
    SILE.settings:pushState()
    SILE.settings:set("document.parindent", SILE.types.node.glue())
+   local page_preference = number_option(options, "pagebreakpreference", 1)
    for index, path in ipairs(systems) do
       insert_system(path, width, renderer, left_offsets[index] or 0,
          index == 1 and image_pages[1] or nil)
+      -- A break after an important bar is slightly preferable. The penalty
+      -- never forces a break (SILE's inf_bad is 10000).
+      if index < #systems and page_preference > 0 then
+         local weight = BAR_WEIGHTS[bars[index] or ""] or 1
+         if weight > 1 then
+            SILE.typesetter:pushVpenalty({
+               penalty = math.max(-9999, -50 * page_preference * (weight - 1)),
+            })
+         end
+      end
    end
    SILE.settings:popState()
 end
@@ -1395,6 +1484,8 @@ function package:registerCommands()
          textfont = "textfont",
          renderer = "renderer",
          orthography = "orthography",
+         barbreakpreference = "barbreakpreference",
+         pagebreakpreference = "pagebreakpreference",
       }
       for name in pairs(dimension_defs) do
          names[name] = name
@@ -1422,7 +1513,8 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{initialthreshold}, \autodoc:parameter{initialopening},
 \autodoc:parameter{initialscale}, \autodoc:parameter{initialxoffset},
 \autodoc:parameter{initialyoffset}, \autodoc:parameter{cache}, \autodoc:parameter{textfont},
-\autodoc:parameter{renderer} and \autodoc:parameter{orthography}.
+\autodoc:parameter{renderer}, \autodoc:parameter{orthography},
+\autodoc:parameter{barbreakpreference} and \autodoc:parameter{pagebreakpreference}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
 \autodoc:parameter{interwordspacenotes}, ...; see the README).
@@ -1431,6 +1523,9 @@ the lines it covers; \autodoc:parameter{initialxoffset} and
 \autodoc:parameter{initialyoffset} shift it (negative x = left, positive y =
 down). A bare number is in staff intervals; a SILE length or a percentage of
 the drawn image size is accepted too. The wrap follows the drawn image.
+\autodoc:parameter{barbreakpreference} grades line breaks after a bar
+(0 = historical, 1 = by bar importance); \autodoc:parameter{pagebreakpreference}
+grades page breaks the same way (0 = no penalty, 1 = -50 per step).
 \end{document}
 ]]
 

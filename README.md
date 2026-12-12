@@ -120,6 +120,8 @@ name: Kyrie III;
 | `textfont` | police du document | famille de police des paroles |
 | `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
 | `orthography` | `1962` | orthographe latine du texte lyrique : `1962` (`cœli` → `cæli`, `numquam` → `nunquam`…) ou `original` (celle du GABC) |
+| `barbreakpreference` | `1` | préférence de coupure de ligne après une barre : `0` = coupures historiques du moteur, `1` = graduée par importance de la barre (minor 2, maior 3, finalis 4 ; virgula et minima sans bonus), au-delà = préférence renforcée |
+| `pagebreakpreference` | `1` | préférence de saut de page après la barre qui termine un système : `0` = aucune pénalité ajoutée, `1` = `-50 × (poids − 1)`, au-delà = renforcée ; la pénalité ne force jamais le saut |
 | `staffsize` | `1` | facteur de la portée (interligne) ; distinct de `width`, la largeur du système |
 | `stafflinethickness` | `1` | facteur de l'épaisseur des lignes de portée et de neume |
 | `interglyphspace` | `0.5` | espace entre glyphes d'un neume |
@@ -353,8 +355,8 @@ la lettrine image est dessinée séparément par SILE (voir « Lettrines »).
 ### Cache
 
 La clé est un SHA1 du source GABC, de la largeur, des échelles, des
-dimensions, de la couleur, de la lettrine, de l'orthographe, de la police et
-du rendu. Les systèmes
+dimensions, de la couleur, de la lettrine, de l'orthographe, des préférences
+de coupure, de la police et du rendu. Les systèmes
 gravés sont conservés dans `tmp-gabc/<clé>-<n>.pdf` avec un manifeste
 `<clé>.manifest` : une seconde compilation identique ne regrave rien et ne
 rappelle ni `rsvg-convert` ni Ghostscript. `tmp-gabc/` est ignoré par git.
