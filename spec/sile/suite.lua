@@ -152,6 +152,24 @@ write_file = function(path, data)
   handle:write(data)
   return handle:close()
 end
+local break_glue_in_queue
+break_glue_in_queue = function()
+  local queue = SILE.typesetter.state.outputQueue
+  local found = nil
+  for index = 2, #queue do
+    if queue[index].is_vglue and queue[index - 1].is_vbox then
+      found = queue[index]
+    end
+  end
+  return found
+end
+local tall_vbox
+tall_vbox = function(height)
+  local box = SILE.types.node.vbox()
+  box.height = SILE.types.length(height)
+  box.depth = SILE.types.length(0)
+  return box
+end
 local only_manifest
 only_manifest = function(directory)
   local lfs = require("lfs")
@@ -538,18 +556,44 @@ scenario("page-break-glue", function()
     renderer = "sile"
   }, "(c4) A(f) (::)\n")
   local target = SILE.typesetter.frame:getTargetLength():tonumber()
-  local found = nil
-  local _list_0 = SILE.typesetter.state.outputQueue
-  for _index_0 = 1, #_list_0 do
-    local node = _list_0[_index_0]
-    if node.is_vglue and node.height.stretch and node.height.stretch:tonumber() > 1 then
-      found = node
+  local glue = break_glue_in_queue()
+  assert_truthy(glue, "glue after a system")
+  assert_close(target, glue.height.stretch:tonumber(), "break glue stretch")
+  glue:adjustGlue(50)
+  return assert_equal(0, glue.adjustment:tonumber(), "break glue is not adjusted")
+end)
+scenario("page-break-fills-frame", function()
+  SILE.typesetter:chuck()
+  engrave({
+    renderer = "sile"
+  }, "(c4) A(f) (::)\n")
+  local target = SILE.typesetter.frame:getTargetLength():tonumber()
+  local glue = break_glue_in_queue()
+  local vboxlist = {
+    tall_vbox(target * 0.6),
+    glue,
+    SILE.types.node.penalty({
+      penalty = 0
+    }),
+    tall_vbox(target * 0.5),
+    glue,
+    SILE.types.node.penalty({
+      penalty = 0
+    })
+  }
+  local page = SILE.pagebuilder:findBestBreak({
+    vboxlist = vboxlist,
+    target = SILE.types.length(target)
+  })
+  assert_truthy(page, "page break accepted")
+  local height = 0
+  for _index_0 = 1, #page do
+    local node = page[_index_0]
+    if node.is_vbox then
+      height = height + (node.height:tonumber() + node.depth:tonumber())
     end
   end
-  assert_truthy(found, "break glue with frame-scale stretch")
-  assert_close(target / 8, found.height.stretch:tonumber(), "break glue stretch")
-  found:adjustGlue(50)
-  return assert_equal(0, found.adjustment:tonumber(), "break glue is not adjusted")
+  return assert_truthy((height <= target), "page fits the frame")
 end)
 scenario("cache-hit", function()
   local directory = "tmp/spec-sile/cache-hit"

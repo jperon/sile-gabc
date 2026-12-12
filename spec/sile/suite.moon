@@ -144,6 +144,22 @@ write_file = (path, data) ->
    handle\write data
    handle\close!
 
+-- The vglue the package inserts right after a system.
+break_glue_in_queue = ->
+   queue = SILE.typesetter.state.outputQueue
+   found = nil
+   for index = 2, #queue
+      if queue[index].is_vglue and queue[index - 1].is_vbox
+         found = queue[index]
+   found
+
+-- A vbox of the given height in points, as the page builder sees one.
+tall_vbox = (height) ->
+   box = SILE.types.node.vbox!
+   box.height = SILE.types.length height
+   box.depth = SILE.types.length 0
+   box
+
 -- The single manifest of a dedicated cache directory (cleared by the caller).
 only_manifest = (directory) ->
    lfs = require "lfs"
@@ -446,20 +462,44 @@ scenario "multi-system", ->
    render_with_stub { renderer: "sile", cache: directory, pagebreakpreference: 1 }, source
 
 scenario "page-break-glue", ->
-   -- The glue after a system must stretch enough for the page builder to
-   -- accept a break between two systems (1pt left every break "deplorable"
-   -- and the frame overflowed), without justifying the systems apart.
+   -- The glue after a system must stretch the whole frame: any break that
+   -- fits is then cheap for the page builder (1pt left every break
+   -- "deplorable" and the frame overflowed), without justifying the systems
+   -- apart.
    SILE.typesetter\chuck!
    engrave { renderer: "sile" }, "(c4) A(f) (::)\n"
    target = SILE.typesetter.frame\getTargetLength!\tonumber!
-   found = nil
-   for node in *SILE.typesetter.state.outputQueue
-      if node.is_vglue and node.height.stretch and node.height.stretch\tonumber! > 1
-         found = node
-   assert_truthy found, "break glue with frame-scale stretch"
-   assert_close target / 8, found.height.stretch\tonumber!, "break glue stretch"
-   found\adjustGlue 50
-   assert_equal 0, found.adjustment\tonumber!, "break glue is not adjusted"
+   glue = break_glue_in_queue!
+   assert_truthy glue, "glue after a system"
+   assert_close target, glue.height.stretch\tonumber!, "break glue stretch"
+   glue\adjustGlue 50
+   assert_equal 0, glue.adjustment\tonumber!, "break glue is not adjusted"
+
+scenario "page-break-fills-frame", ->
+   -- A page 60% full followed by a system that cannot fit must break after
+   -- the first system instead of overflowing the frame.
+   SILE.typesetter\chuck!
+   engrave { renderer: "sile" }, "(c4) A(f) (::)\n"
+   target = SILE.typesetter.frame\getTargetLength!\tonumber!
+   glue = break_glue_in_queue!
+   vboxlist = {
+      tall_vbox target * 0.6
+      glue
+      SILE.types.node.penalty { penalty: 0 }
+      tall_vbox target * 0.5
+      glue
+      SILE.types.node.penalty { penalty: 0 }
+   }
+   page = SILE.pagebuilder\findBestBreak {
+      vboxlist: vboxlist
+      target: SILE.types.length target
+   }
+   assert_truthy page, "page break accepted"
+   height = 0
+   for node in *page
+      if node.is_vbox
+         height += node.height\tonumber! + node.depth\tonumber!
+   assert_truthy (height <= target), "page fits the frame"
 
 -- ---------------------------------------------------------------------------
 -- Scenarios: cache
