@@ -56,6 +56,7 @@ function package:declareSettings()
       { "gabc.notescale", "number", 1, "Scale factor for the neumes" },
       { "gabc.textscale", "number", 1, "Scale factor for the lyric text" },
       { "gabc.stafflinecolor", "string", "#000000", "Colour of the staff lines" },
+      { "gabc.annotationcolor", "string", "", "Colour of the annotation; empty = engine default" },
       { "gabc.cache", "string", "tmp-gabc", "Cache directory for engraved systems" },
       { "gabc.initial", "string or nil", nil, "Drop cap height in lines: auto, none or N" },
       { "gabc.initialimage", "string or nil", nil, "Drop cap image: PNG path or data" },
@@ -1017,6 +1018,12 @@ local function engrave(source, width, options, base_dir, dimensions, renderer)
    if color and color ~= "" and color ~= "#000" and color ~= "#000000" then
       render_options.staff_line_color = color
    end
+   -- The annotation (mode number, "Intr.") keeps the engine default (black)
+   -- unless a colour is given; it then overrides the staff line colour.
+   local annotation_color = option(options, "annotationcolor")
+   if annotation_color and annotation_color ~= "" then
+      render_options.annotation_color = annotation_color
+   end
    local initial = option(options, "initial")
    source = force_initial(source, initial)
    local image = option(options, "initialimage")
@@ -1223,6 +1230,7 @@ local function render_gabc(source, options, self, base_dir)
       tostring(number_option(options, "notescale", 1)),
       tostring(number_option(options, "textscale", 1)),
       tostring(option(options, "stafflinecolor")),
+      tostring(option(options, "annotationcolor")),
       tostring(option(options, "initial")),
       tostring(option(options, "initialmargin")),
       tostring(option(options, "initialheight")),
@@ -1420,6 +1428,7 @@ function package:registerCommands()
          notescale = "notescale",
          textscale = "textscale",
          stafflinecolor = "stafflinecolor",
+         annotationcolor = "annotationcolor",
          cache = "cache",
          initial = "initial",
          initialimage = "initialimage",
@@ -1457,6 +1466,7 @@ The \autodoc:package{gabc} package engraves Gregorian chant written in GABC:
 \autodoc:command{\gabcfile[options]{path.gabc}}.
 Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{textscale}, \autodoc:parameter{stafflinecolor},
+\autodoc:parameter{annotationcolor},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
 \autodoc:parameter{initialmargin}, \autodoc:parameter{initialheight},
 \autodoc:parameter{initialthreshold}, \autodoc:parameter{initialopening},

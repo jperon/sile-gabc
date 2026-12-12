@@ -107,6 +107,7 @@ name: Kyrie III;
 | `notescale` | `1` | échelle des neumes (facteur du moteur) |
 | `textscale` | `1` | échelle du texte lyrique (facteur du moteur) |
 | `stafflinecolor` | `#000000` | couleur des lignes de portée (et des accents qui les suivent) ; le noir par défaut n'est pas transmis au moteur, qui garde ses accents de rubrique |
+| `annotationcolor` | | couleur de l'annotation seule (numéro de mode, « Intr. ») ; vide = couleur du moteur (noir, ou celle de `stafflinecolor` si elle est transmise) |
 | `initial` | `auto` | lettrine : `auto` (en-tête `initial-style`), `none`/`0`, ou `N` lignes (tout `N >= 1` ; Gregorio ne définit que 0–2) |
 | `initialimage` | | lettrine en image : chemin d'un PNG (ou données PNG brutes), à la place de la lettre |
 | `initialmargin` | padding de la lettrine | écart après l'encre de l'image, en interlignes de portée |
