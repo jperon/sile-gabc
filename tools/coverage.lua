@@ -6,8 +6,11 @@
 -- the last `["bar@finalis"] = 4` of a table has no bytecode at all. Such a
 -- "missed" line is not a coverage gap. This tool reads luacov.report.out,
 -- loads each packages/gabc module, walks every prototype with jit.util, and
--- reports the real gaps. Exit code 1 when at least one missed line carries
--- an instruction, 0 otherwise.
+-- reports the real gaps. The expected modules are all packages/gabc/*.lua
+-- but init.lua (it needs SILE and is only exercised by the smoke test): a
+-- module absent from the report, or with no covered line at all, has all its
+-- bytecode lines counted as missed. Exit code 1 when a real gap remains, 0
+-- otherwise.
 --
 -- Run as `luajit tools/coverage.lua [report]`; also require-able for the
 -- specs (tmp/spec-coverage).
@@ -39,6 +42,28 @@ function M.instruction_lines(path)
    end
    walk(assert(loadfile(path)))
    return lines
+end
+
+-- The modules luacov must measure: every packages/gabc/*.lua except
+-- init.lua, which depends on SILE and is only exercised by the smoke test.
+-- Also returns the skipped init.lua paths so the caller can announce them.
+function M.expected_modules(dir)
+   dir = dir or "packages/gabc"
+   local modules, skipped = {}, {}
+   local pipe = io.popen("ls -1 '" .. dir .. "'/*.lua 2>/dev/null")
+   if pipe then
+      for path in pipe:lines() do
+         if path:match("init%.lua$") then
+            skipped[#skipped + 1] = path
+         else
+            modules[#modules + 1] = path
+         end
+      end
+      pipe:close()
+   end
+   table.sort(modules)
+   table.sort(skipped)
+   return modules, skipped
 end
 
 -- Width of the hit counter column in a luacov report: max hits has
@@ -133,17 +158,45 @@ function M.analyze(path, luacov_lines)
    return result
 end
 
--- Analyze every report entry whose path matches `matcher` (the package
--- modules by default). Returns the analyses and whether a real gap exists.
-function M.check(report_path, matcher)
-   matcher = matcher or "^packages/gabc/"
-   local results, has_gap = {}, false
+-- A module absent from the report, or with no covered line at all, cannot
+-- be trusted: count every line carrying bytecode as missed.
+function M.mark_all_missed(analysis)
+   local code = M.instruction_lines(analysis.file)
+   local gaps = {}
+   for n in pairs(code) do gaps[#gaps + 1] = n end
+   table.sort(gaps)
+   analysis.gaps = gaps
+   analysis.ignored = {}
+   analysis.covered = 0
+   analysis.executable = #gaps
+   analysis.rate = #gaps == 0 and 100 or 0
+   analysis.forced = true
+   return analysis
+end
+
+-- Analyze every expected module (all packages/gabc/*.lua but init.lua by
+-- default). A module absent from the report, or with no covered line, has
+-- all its bytecode lines counted as missed. Returns the analyses and whether
+-- a real gap exists.
+function M.check(report_path, modules)
+   modules = modules or M.expected_modules()
+   local entries = {}
    for _, entry in ipairs(M.parse_report(report_path)) do
-      if entry.file:match(matcher) then
-         local analysis = M.analyze(entry.file, entry.lines)
-         results[#results + 1] = analysis
-         if #analysis.gaps > 0 then has_gap = true end
+      entries[entry.file] = entry
+   end
+   local results, has_gap = {}, false
+   for _, path in ipairs(modules) do
+      local entry = entries[path]
+      local analysis
+      if entry then
+         analysis = M.analyze(path, entry.lines)
+         if analysis.covered == 0 then M.mark_all_missed(analysis) end
+      else
+         analysis = M.mark_all_missed(M.analyze(path, {}))
+         analysis.missing = true
       end
+      results[#results + 1] = analysis
+      if #analysis.gaps > 0 then has_gap = true end
    end
    return results, has_gap
 end
@@ -157,13 +210,20 @@ end
 
 function M.main(report_path)
    report_path = report_path or "luacov.report.out"
-   local results, has_gap = M.check(report_path)
+   local modules, skipped = M.expected_modules()
+   local results, has_gap = M.check(report_path, modules)
    local covered, executable = 0, 0
    for _, a in ipairs(results) do
       covered = covered + a.covered
       executable = executable + a.executable
-      print(string.format("%s : %d/%d couvertes, %.2f%%",
-         a.file, a.covered, a.executable, a.rate))
+      local note = ""
+      if a.missing then
+         note = " (absent du rapport luacov)"
+      elseif a.forced then
+         note = " (aucune ligne couverte)"
+      end
+      print(string.format("%s%s : %d/%d couvertes, %.2f%%",
+         a.file, note, a.covered, a.executable, a.rate))
       if #a.ignored > 0 then
          print(string.format("  %d ligne(s) sans bytecode ignorée(s) : %s",
             #a.ignored, table.concat(a.ignored, ", ")))
@@ -171,6 +231,9 @@ function M.main(report_path)
       for _, n in ipairs(a.gaps) do
          print(string.format("  ligne %d manquée (vraie lacune)", n))
       end
+   end
+   for _, path in ipairs(skipped) do
+      print(string.format("%s : hors mesure (smoke SILE)", path))
    end
    local rate = executable == 0 and 100 or covered / executable * 100
    print(string.format("Total : %d/%d couvertes, %.2f%%", covered, executable, rate))

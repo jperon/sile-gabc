@@ -61,7 +61,7 @@ return describe("coverage", function()
       analysis
     }))
   end)
-  return it("reports a missed line carrying bytecode", function()
+  it("reports a missed line carrying bytecode", function()
     local path = base .. "/bytecode.out"
     write(path, mini_report(2))
     local entries = coverage.parse_report(path)
@@ -75,5 +75,24 @@ return describe("coverage", function()
     return assert.are.equal(1, coverage.exit_code({
       analysis
     }))
+  end)
+  return it("flags a module missing from the report", function()
+    write(base .. "/absent.lua", mini_module)
+    local path = base .. "/missing.out"
+    write(path, mini_report(3))
+    local results, has_gap = coverage.check(path, {
+      base .. "/absent.lua"
+    })
+    assert.is_true(has_gap)
+    assert.are.equal(1, #results)
+    assert.is_true(results[1].missing)
+    assert.is_true(results[1].forced)
+    assert.are.same({
+      1,
+      2,
+      4
+    }, results[1].gaps)
+    assert.are.equal(0, results[1].covered)
+    return assert.are.equal(1, coverage.exit_code(results))
   end)
 end)

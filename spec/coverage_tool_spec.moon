@@ -72,3 +72,16 @@ describe "coverage", ->
       assert.are.equal 3, analysis.executable
       assert.are.equal 2, analysis.covered
       assert.are.equal 1, coverage.exit_code { analysis }
+
+   it "flags a module missing from the report", ->
+      write base .. "/absent.lua", mini_module
+      path = base .. "/missing.out"
+      write path, mini_report 3
+      results, has_gap = coverage.check path, { base .. "/absent.lua" }
+      assert.is_true has_gap
+      assert.are.equal 1, #results
+      assert.is_true results[1].missing
+      assert.is_true results[1].forced
+      assert.are.same { 1, 2, 4 }, results[1].gaps
+      assert.are.equal 0, results[1].covered
+      assert.are.equal 1, coverage.exit_code results
