@@ -18,11 +18,13 @@ TeX. Ce dépôt ne contient que l'intégration SILE ; le graveur est le sous-mod
     échelles, décalages, dimensions du moteur), SILE/SU lus à l'appel.
   - Chaque module a son `.lua` compilé et un sidecar `.lua.sha256`
     (empreinte du `.moon`, vérifiée par le chargeur).
-- `spec/` : specs busted (`*_spec.moon`) et `smoke.sh` ; leurs `.lua`
-  compilés sont versionnés aussi.
+- `spec/` : specs busted (`*_spec.moon`) et le spec SILE de `init.moon`
+  (`spec/sile/` : `suite.sil`, `suite.moon`, et `coverage.moon` pour la
+  mesure) ; leurs `.lua` compilés sont versionnés aussi.
 - `examples/` : `demo.sil`, `kyrie-iii.gabc`, `laetare-jerusalem.gabc`,
   `puer-natus.gabc`, `lettrine-puer-natus.png`, `P.webp`.
 - `tools/check-vendor.lua` : charge le moteur sous LuaJIT nu et grave un SVG.
+- `tools/linecov.lua` : hook de ligne minimal mesurant `init.lua` seul.
 - `vendor/gabc/` : sous-module gabc-engine (sources `.moon`, `.lua`, tests).
 - `Makefile`, `flake.nix` : build et environnement.
 - `README.md` : usage, options, choix de rendu, cache, licences.
@@ -33,15 +35,22 @@ Depuis la racine du dépôt :
 
 - `make lua` : recompile tous les `.moon` (paquet, tools, spec) en `.lua` et
   régénère les `.lua.sha256` (`tools/refresh-lua.sh`).
-- `make test` : `make test-unit` puis le smoke SILE (`spec/smoke.sh`).
+- `make test` : `make test-unit` puis le spec SILE (`make test-sile`) ;
+  total mesuré ≤ 3 s.
 - `make test-unit` : specs busted rapides (< 5 s) sous LuaJIT nu, sans SILE.
 - `make test-unit SPEC=spec/gabc_bars_spec.lua` : un seul spec.
-- `make test-smoke` : un unique test SILE (`spec/smoke.sh`), plus lent.
-- `make coverage` : busted sous luacov (`.luacov` : `packages/gabc/*.lua`),
-  puis `tools/coverage.lua` filtre `luacov.report.out` avec jit.util : une
-  ligne manquée sans bytecode (dernier champ constant d'une table) n'est pas
-  une lacune ; code de sortie 1 s'il reste une vraie lacune. Efface ensuite
-  `luacov.*.out`, même en cas d'échec.
+- `make test-sile` : le spec SILE d'`init.moon` en un seul processus SILE
+  (`spec/sile/suite.sil`, assertions en Lua dans `spec/sile/suite.moon`),
+  ~2,3 s.
+- `make coverage-sile` : le même spec sous le hook de ligne de
+  `tools/linecov.lua` (init.lua seul), puis `luacov` et `tools/coverage.lua` ;
+  ~10 s, contre ~137 s pour luacov sur un seul scénario.
+- `make coverage` : les specs busted sous luacov, puis le spec SILE sous
+  linecov (init.lua), puis `tools/coverage.lua` sur le rapport fusionné
+  (`.luacov` : `packages/gabc/*.lua`). Une ligne manquée sans bytecode
+  (dernier champ constant d'une table) n'est pas une lacune ; code de sortie
+  1 s'il reste une vraie lacune. Efface ensuite `luacov.*.out`, même en cas
+  d'échec ; ~15 s.
 - `make demo` : grave `examples/demo.pdf` avec le `sile` du `PATH`.
 - `make check` : charge tous les modules du moteur sous LuaJIT nu et grave un
   SVG (`tools/check-vendor.lua`), avec limite mémoire et `timeout 120`.
