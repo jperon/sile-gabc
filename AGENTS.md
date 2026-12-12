@@ -14,6 +14,8 @@ TeX. Ce dépôt ne contient que l'intégration SILE ; le graveur est le sous-mod
   - `gabc_bars.moon`, `gabc_engine_digest.moon`,
     `gabc_dropcap_overlay.moon` : barres des systèmes, empreinte du moteur,
     habillage de la lettrine image.
+  - `gabc_options.moon` : helpers d'options SILE (settings, nombres,
+    échelles, décalages, dimensions du moteur), SILE/SU lus à l'appel.
   - Chaque module a son `.lua` compilé et un sidecar `.lua.sha256`
     (empreinte du `.moon`, vérifiée par le chargeur).
 - `spec/` : specs busted (`*_spec.moon`) et `smoke.sh` ; leurs `.lua`

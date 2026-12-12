@@ -3,9 +3,9 @@
 -- they are unit-tested under bare LuaJIT with busted (spec/gabc_util_spec).
 --
 -- Extracted from init.moon without changing the code of the functions. The
--- few helpers that need SILE (option, number_option, scale_option,
--- offset_option, dimension_value, dimension_options) stay in init.moon;
--- force_initial takes its error reporter as an argument.
+-- helpers that need SILE (option, number_option, scale_option,
+-- offset_option, dimension_value, dimension_options) live in
+-- gabc_options.moon; force_initial takes its error reporter as an argument.
 
 M = {}
 
