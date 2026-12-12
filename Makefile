@@ -14,8 +14,9 @@ check: vendor/gabc/gabc_engine.lua
 	timeout 120 prlimit --as=4000000000 $(LUAJIT) tools/check-vendor.lua
 
 # Fast unit specs under bare LuaJIT (no SILE). One file: make test SPEC=...
+# Exclude .moon: busted would otherwise run foo_spec.lua and foo_spec.moon.
 test:
-	busted $(SPEC)
+	busted --exclude-pattern='%.moon' $(SPEC)
 
 # One SILE smoke test: engraves a single short \gabc and checks the PDF.
 test-smoke:
