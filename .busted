@@ -1,0 +1,11 @@
+-- busted configuration: the specs run under bare LuaJIT, without SILE, so
+-- the package modules and the vendored engine must be on package.path.
+-- The .moon sources are excluded: busted's default pattern (_spec) matches
+-- both foo_spec.lua and foo_spec.moon, which would run every spec twice.
+package.path = "./packages/gabc/?.lua;./vendor/gabc/?.lua;./vendor/gabc/?/init.lua;" .. package.path
+
+return {
+   default = {
+      ["exclude-pattern"] = "%.moon",
+   },
+}

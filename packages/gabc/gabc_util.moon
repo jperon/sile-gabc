@@ -1,0 +1,449 @@
+-- Pure helpers of the SILE integration: GABC header parsing, option
+-- normalization, PNG mask decoding and SVG slicing. No SILE dependency, so
+-- they are unit-tested under bare LuaJIT with busted (spec/gabc_util_spec).
+--
+-- Extracted from init.moon without changing the code of the functions. The
+-- helpers that need SILE (option, number_option, scale_option,
+-- offset_option, dimension_value, dimension_options) live in
+-- gabc_options.moon; force_initial takes its error reporter as an argument.
+
+M = {}
+
+-- ---------------------------------------------------------------------------
+-- Header and options
+-- ---------------------------------------------------------------------------
+
+split_header = (source) ->
+   header, body = source, source
+   position = 1
+   while position <= #source
+      newline = source\find "\n", position, true
+      stop = newline or (#source + 1)
+      line = source\sub position, stop - 1
+      if line\match "^[ \t]*%%+[ \t\r]*$"
+         header = source\sub 1, position - 1
+         body = source\sub stop
+         break
+      if not newline
+         break
+      position = newline + 1
+   header, body
+
+-- The engine names its drop cap options initial-style / initial-image in the
+-- GABC header and dropCapLines / dropCapImage / dropCapImageHeight /
+-- dropCapMargin in render options. The package keeps its flat names
+-- (initial, initialimage, ...) and accepts the dashed engine names as
+-- aliases.
+OPTION_ALIASES = {
+   ["initial-style"]: "initial"
+   ["initial-image"]: "initialimage"
+   ["initial-margin"]: "initialmargin"
+   ["initial-height"]: "initialheight"
+   ["initial-threshold"]: "initialthreshold"
+   ["initial-opening"]: "initialopening"
+   ["initial-scale"]: "initialscale"
+   ["initial-x-offset"]: "initialxoffset"
+   ["initial-y-offset"]: "initialyoffset"
+}
+
+normalize_options = (options) ->
+   normalized = options
+   for alias, name in pairs OPTION_ALIASES
+      if options[alias] != nil
+         if normalized == options
+            normalized = {}
+            for key, value in pairs options
+               if OPTION_ALIASES[key] == nil
+                  normalized[key] = value
+         if normalized[name] == nil
+            normalized[name] = options[alias]
+   normalized
+
+-- Force the drop cap style: 0 = none, N = N lines. The engine reads the
+-- first `initial-style` header field (gabc_engine.moon, initial_style), so
+-- prepending one wins over the file's own value. `fail` is the error
+-- reporter (SU.error in init.moon), injected so this stays SILE-free.
+force_initial = (source, initial, fail) ->
+   if not initial or initial == "" or initial == "auto"
+      return source
+   number = nil
+   if initial == "none" or initial == "false" or initial == "0" or initial == 0
+      number = 0
+   else
+      number = tonumber initial
+   if not number or number < 0
+      fail "gabc: invalid initial value '" .. tostring(initial) .. "' (auto, none or N lines)"
+   number = math.floor number
+   header, body = split_header source
+   if header != source
+      return "initial-style: " .. number .. ";\n" .. header .. "%%\n" .. body
+   "initial-style: " .. number .. ";\n%%\n" .. source
+
+-- Stable cache-key fragment for a dimensions table.
+dimensions_key = (values) ->
+   if not values
+      return ""
+   names = {}
+   for name in pairs values
+      names[#names + 1] = name
+   table.sort names
+   parts = {}
+   for _, name in ipairs names
+      parts[#parts + 1] = name .. "=" .. tostring(values[name])
+   table.concat parts, ","
+
+shell_quote = (text) ->
+   "'" .. tostring(text)\gsub("'", "'\\''") .. "'"
+
+-- ---------------------------------------------------------------------------
+-- Drop cap images
+-- ---------------------------------------------------------------------------
+-- gabc_env.load_image(source) -> { width, height, rows, href }: rows is the
+-- binary ink mask (gabc_dropcap.mask_from_coverage) and href the SVG data
+-- URI. PNG is decoded here without a heavy dependency: zlib ships with SILE,
+-- the chunk and scanline handling is plain Lua.
+
+PNG_SIGNATURE = "\137PNG\r\n\26\n"
+
+u32 = (data, position) ->
+   a, b, c, d = data\byte position, position + 3
+   if not d
+      return nil
+   a * 16777216 + b * 65536 + c * 256 + d
+
+png_chunks = (data) ->
+   if data\sub(1, #PNG_SIGNATURE) != PNG_SIGNATURE
+      return nil, "not a PNG"
+   position = #PNG_SIGNATURE + 1
+   chunks = {}
+   while position + 11 <= #data
+      length = u32 data, position
+      if not length
+         break
+      kind = data\sub position + 4, position + 7
+      payload = data\sub position + 8, position + 7 + length
+      chunks[kind] = chunks[kind] or {}
+      chunks[kind][#chunks[kind] + 1] = payload
+      position = position + 12 + length
+      if kind == "IEND"
+         break
+   chunks
+
+paeth = (a, b, c) ->
+   p = a + b - c
+   pa, pb, pc = math.abs(p - a), math.abs(p - b), math.abs(p - c)
+   if pa <= pb and pa <= pc
+      return a
+   elseif pb <= pc
+      return b
+   c
+
+-- Undo the per-scanline filters; rows[y] is an array of bytes.
+unfilter_png = (raw, height, stride, bpp) ->
+   rows = {}
+   position = 1
+   previous = {}
+   for y = 1, height
+      filter = raw\byte position
+      position = position + 1
+      if not filter
+         return nil, "truncated PNG data"
+      row = {}
+      for i = 1, stride
+         byte = raw\byte position
+         position = position + 1
+         if not byte
+            return nil, "truncated PNG data"
+         left = i > bpp and row[i - bpp] or 0
+         up = previous[i] or 0
+         upleft = i > bpp and previous[i - bpp] or 0
+         if filter == 1
+            byte = (byte + left) % 256
+         elseif filter == 2
+            byte = (byte + up) % 256
+         elseif filter == 3
+            byte = (byte + math.floor((left + up) / 2)) % 256
+         elseif filter == 4
+            byte = (byte + paeth(left, up, upleft)) % 256
+         elseif filter != 0
+            return nil, "unknown PNG filter " .. filter
+         row[i] = byte
+      rows[y] = row
+      previous = row
+   rows
+
+-- Sample `index` (0-based) of a scanline: 8-bit values as-is, 16-bit high
+-- byte, sub-byte values unpacked from their bit position.
+png_sample = (row, index, depth) ->
+   if depth == 8
+      return row[index + 1] or 0
+   elseif depth == 16
+      return row[index * 2 + 1] or 0
+   bit = index * depth
+   byte = row[math.floor(bit / 8) + 1] or 0
+   shift = 8 - depth - (bit % 8)
+   math.floor(byte / 2 ^ shift) % 2 ^ depth
+
+scaled_sample = (row, index, depth) ->
+   value = png_sample row, index, depth
+   if depth == 8 or depth == 16
+      return value
+   math.floor(value * 255 / (2 ^ depth - 1) + 0.5)
+
+luminance = (r, g, b) ->
+   math.floor((r * 299 + g * 587 + b * 114) / 1000 + 0.5)
+
+-- Separable sliding-window minimum (erosion) or maximum (dilation) on a
+-- binary mask of booleans, with a square element of the given radius.
+-- Pixels outside the image count as empty, like a zero border.
+sliding_filter = (rows, width, height, radius, is_max) ->
+   horizontal = {}
+   for y = 1, height
+      row = rows[y]
+      line = {}
+      positions, values = {}, {}
+      head, tail = 1, 0
+      for x = 1, width + radius
+         value = 0
+         if x <= width and row and row[x]
+            value = 1
+         while tail >= head and
+            ((is_max and values[tail] <= value) or (not is_max and values[tail] >= value))
+            tail = tail - 1
+         tail = tail + 1
+         positions[tail] = x
+         values[tail] = value
+         if positions[head] < x - 2 * radius
+            head = head + 1
+         column = x - radius
+         if column >= 1 and column <= width
+            line[column] = values[head] == 1
+      horizontal[y] = line
+   vertical = {}
+   for y = 1, height
+      vertical[y] = {}
+   for x = 1, width
+      positions, values = {}, {}
+      head, tail = 1, 0
+      for y = 1, height + radius
+         value = 0
+         if y <= height and horizontal[y][x]
+            value = 1
+         while tail >= head and
+            ((is_max and values[tail] <= value) or (not is_max and values[tail] >= value))
+            tail = tail - 1
+         tail = tail + 1
+         positions[tail] = y
+         values[tail] = value
+         if positions[head] < y - 2 * radius
+            head = head + 1
+         row = y - radius
+         if row >= 1 and row <= height
+            vertical[row][x] = values[head] == 1
+   vertical
+
+-- Binary morphological opening: erosion then dilation with a square
+-- element. It removes ink details thinner than 2 * radius + 1 pixels while
+-- keeping the thick parts of the letter, so the wrap indents follow the
+-- letter body and not its thin flourishes.
+open_mask = (rows, width, height, radius) ->
+   radius = math.floor radius + 0.5
+   if radius <= 0
+      return rows
+   eroded = sliding_filter rows, width, height, radius, false
+   sliding_filter eroded, width, height, radius, true
+
+-- Decode a PNG into a binary ink mask: alpha when the image has one, else
+-- 255 - luminance (white = no ink). mask_options tune the mask: `threshold`
+-- (0-255, default 128) is the coverage level of ink, and `opening` (a
+-- fraction of the image height) removes details thinner than that.
+decode_png_mask = (data, mask_options) ->
+   chunks, err = png_chunks data
+   if not chunks
+      return nil, err
+   header = chunks.IHDR and chunks.IHDR[1]
+   if not header or #header < 13
+      return nil, "missing PNG header"
+   width, height = u32(header, 1), u32(header, 5)
+   depth, color = header\byte(9), header\byte(10)
+   compression, filter, interlace = header\byte(11), header\byte(12), header\byte(13)
+   if not width or width == 0 or not height or height == 0
+      return nil, "empty PNG"
+   if compression != 0 or filter != 0
+      return nil, "unsupported PNG compression"
+   if interlace != 0
+      return nil, "interlaced PNG unsupported"
+   channels = ({ [0]: 1, [2]: 3, [3]: 1, [4]: 2, [6]: 4 })[color]
+   if not channels
+      return nil, "unsupported PNG colour type " .. tostring(color)
+   if depth != 8 and depth != 16 and not (color == 0 or color == 3)
+      return nil, "unsupported PNG bit depth " .. tostring(depth)
+   compressed = table.concat chunks.IDAT or {}
+   if #compressed == 0
+      return nil, "missing PNG image data"
+   ok, zlib = pcall require, "zlib"
+   if not ok
+      return nil, "zlib unavailable: " .. tostring(zlib)
+   inflate = zlib.inflate!
+   raw, inflated = inflate compressed, "finish"
+   if not inflated or not raw
+      return nil, "corrupt PNG image data"
+   bits = channels * depth
+   stride = math.floor((width * bits + 7) / 8)
+   bpp = math.max(1, math.floor((bits + 7) / 8))
+   rows, unfilter_err = unfilter_png raw, height, stride, bpp
+   if not rows
+      return nil, unfilter_err
+   -- Palette colours and their optional transparency.
+   palette = {}
+   plte = chunks.PLTE and chunks.PLTE[1]
+   if plte
+      for i = 1, #plte, 3
+         palette[#palette + 1] = { plte\byte(i, i + 2) }
+   transparency = chunks.tRNS and chunks.tRNS[1] or ""
+   coverage = {}
+   for y = 1, height
+      row = rows[y]
+      line = {}
+      for x = 1, width
+         value = nil
+         if color == 6 -- RGBA
+            value = png_sample row, (x - 1) * 4 + 3, depth
+         elseif color == 4 -- grey + alpha
+            value = png_sample row, (x - 1) * 2 + 1, depth
+         elseif color == 3 -- palette
+            index = png_sample(row, x - 1, depth) + 1
+            if #transparency > 0
+               -- tRNS lists alpha per palette entry; entries past its end
+               -- are fully opaque (PNG spec), not luminance-inked.
+               value = transparency\byte(index) or 255
+            else
+               rgb = palette[index] or { 255, 255, 255 }
+               value = 255 - luminance(rgb[1], rgb[2], rgb[3])
+         elseif color == 2 -- RGB
+            r = scaled_sample row, (x - 1) * 3, depth
+            g = scaled_sample row, (x - 1) * 3 + 1, depth
+            b = scaled_sample row, (x - 1) * 3 + 2, depth
+            value = 255 - luminance(r, g, b)
+         else -- grey
+            value = 255 - scaled_sample(row, x - 1, depth)
+         line[x] = value
+      coverage[y] = line
+   mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height,
+      mask_options and mask_options.threshold or 128)
+   opening = mask_options and mask_options.opening or 0
+   rows_mask = mask.rows
+   if opening and opening > 0
+      rows_mask = open_mask rows_mask, width, height, opening * height
+   { width: width, height: height, rows: rows_mask }
+
+BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+base64 = (data) ->
+   out = {}
+   for i = 1, #data, 3
+      a, b, c = data\byte i, i + 2
+      n = a * 65536 + (b or 0) * 256 + (c or 0)
+      c1 = math.floor(n / 262144) % 64
+      c2 = math.floor(n / 4096) % 64
+      c3 = math.floor(n / 64) % 64
+      c4 = n % 64
+      out[#out + 1] = BASE64\sub(c1 + 1, c1 + 1) .. BASE64\sub(c2 + 1, c2 + 1)
+      out[#out + 1] = (b and BASE64\sub(c3 + 1, c3 + 1) or "=") ..
+         (c and BASE64\sub(c4 + 1, c4 + 1) or "=")
+   table.concat out
+
+-- ---------------------------------------------------------------------------
+-- SVG slicing
+-- ---------------------------------------------------------------------------
+
+-- Widen a slice's viewBox (and width attribute) on the right, so elements
+-- placed at the engraved width are not flush against the clipping edge.
+pad_svg_right = (svg, margin) ->
+   head = svg\match "<svg[^>]*>"
+   if not head
+      return svg
+   width = tonumber(head\match 'width="([%d%.]+)"')
+   viewbox = head\match 'viewBox="([^"]+)"'
+   minx, miny, viewwidth, viewheight = nil, nil, nil, nil
+   if viewbox
+      minx, miny, viewwidth, viewheight = viewbox\match(
+         "([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
+   if not (width and minx)
+      return svg
+   new_head = head\gsub 'width="[^"]*"', 'width="' .. (width + margin) .. '"', 1
+   new_head = new_head\gsub 'viewBox="[^"]*"',
+      'viewBox="' .. minx .. " " .. miny .. " " ..
+      (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1
+   start, stop = svg\find head, 1, true
+   svg\sub(1, start - 1) .. new_head .. svg\sub(stop + 1)
+
+-- Widen a slice's viewBox (and width attribute) on the left, so an image
+-- drawn at a negative x (over the margin) is not clipped. The content keeps
+-- its coordinates: svg x = 0 stays at its place when the slice is drawn with
+-- the matching left offset (see insert_system).
+pad_svg_left = (svg, margin) ->
+   if not margin or margin <= 0
+      return svg
+   head = svg\match "<svg[^>]*>"
+   if not head
+      return svg
+   width = tonumber(head\match 'width="([%d%.]+)"')
+   viewbox = head\match 'viewBox="([^"]+)"'
+   minx, miny, viewwidth, viewheight = nil, nil, nil, nil
+   if viewbox
+      minx, miny, viewwidth, viewheight = viewbox\match(
+         "([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
+   if not (width and minx)
+      return svg
+   new_head = head\gsub 'width="[^"]*"', 'width="' .. (width + margin) .. '"', 1
+   new_head = new_head\gsub 'viewBox="[^"]*"',
+      'viewBox="' .. (tonumber(minx) - margin) .. " " .. miny .. " " ..
+      (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1
+   start, stop = svg\find head, 1, true
+   svg\sub(1, start - 1) .. new_head .. svg\sub(stop + 1)
+
+-- The svg package's minimal renderer ignores <image>. Remove the drop cap
+-- image from a slice and return where it goes in slice coordinates: the
+-- geometry recorded by gabc_dropcap_overlay, shifted by the translate of the
+-- chant line group that contains it. Returns the cleaned slice and the
+-- geometry, or the slice unchanged when it has no drop cap image.
+extract_dropcap_image = (svg, geometry) ->
+   if not geometry
+      return svg, nil
+   start, stop = svg\find '<image[^>]*class="dropCapImage"[^>]*>'
+   if not start
+      return svg, nil
+   close_start, close_stop = svg\find "</image>", stop + 1, true
+   image_stop = close_stop or stop
+   line_x, line_y = svg\match(
+      '<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
+   return svg\sub(1, start - 1) .. svg\sub(image_stop + 1), {
+      x: (tonumber(line_x) or 0) + geometry.x
+      y: (tonumber(line_y) or 0) + geometry.y
+      width: geometry.width
+      height: geometry.height
+   }
+
+M.split_header = split_header
+M.normalize_options = normalize_options
+M.force_initial = force_initial
+M.dimensions_key = dimensions_key
+M.shell_quote = shell_quote
+M.PNG_SIGNATURE = PNG_SIGNATURE
+M.u32 = u32
+M.png_chunks = png_chunks
+M.paeth = paeth
+M.unfilter_png = unfilter_png
+M.png_sample = png_sample
+M.scaled_sample = scaled_sample
+M.luminance = luminance
+M.sliding_filter = sliding_filter
+M.open_mask = open_mask
+M.decode_png_mask = decode_png_mask
+M.base64 = base64
+M.pad_svg_right = pad_svg_right
+M.pad_svg_left = pad_svg_left
+M.extract_dropcap_image = extract_dropcap_image
+
+M

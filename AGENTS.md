@@ -6,10 +6,22 @@ TeX. Ce dépôt ne contient que l'intégration SILE ; le graveur est le sous-mod
 
 ## Structure
 
-- `packages/gabc/init.lua` : l'intégration SILE (commandes `\gabc`,
-  environnement `gabc`, `\gabcfile`, gestionnaire `raw`, options, cache,
-  rendu SVG → PDF).
-- `examples/` : `demo.sil` (démonstration) et `kyrie.gabc`.
+- `packages/gabc/` : l'intégration SILE, écrite en MoonScript.
+  - `init.moon` : commandes `\gabc`, environnement `gabc`, `\gabcfile`,
+    gestionnaire `raw`, options, cache, rendu SVG → PDF.
+  - `gabc_util.moon` : helpers purs (en-tête GABC, options, décodage PNG,
+    découpe SVG), sans dépendance SILE.
+  - `gabc_bars.moon`, `gabc_engine_digest.moon`,
+    `gabc_dropcap_overlay.moon` : barres des systèmes, empreinte du moteur,
+    habillage de la lettrine image.
+  - `gabc_options.moon` : helpers d'options SILE (settings, nombres,
+    échelles, décalages, dimensions du moteur), SILE/SU lus à l'appel.
+  - Chaque module a son `.lua` compilé et un sidecar `.lua.sha256`
+    (empreinte du `.moon`, vérifiée par le chargeur).
+- `spec/` : specs busted (`*_spec.moon`) et `smoke.sh` ; leurs `.lua`
+  compilés sont versionnés aussi.
+- `examples/` : `demo.sil`, `kyrie-iii.gabc`, `laetare-jerusalem.gabc`,
+  `puer-natus.gabc`, `lettrine-puer-natus.png`, `P.webp`.
 - `tools/check-vendor.lua` : charge le moteur sous LuaJIT nu et grave un SVG.
 - `vendor/gabc/` : sous-module gabc-engine (sources `.moon`, `.lua`, tests).
 - `Makefile`, `flake.nix` : build et environnement.
@@ -19,10 +31,15 @@ TeX. Ce dépôt ne contient que l'intégration SILE ; le graveur est le sous-mod
 
 Depuis la racine du dépôt :
 
+- `make lua` : recompile tous les `.moon` (paquet, tools, spec) en `.lua` et
+  régénère les `.lua.sha256` (`tools/refresh-lua.sh`).
+- `make test` : specs busted rapides (< 5 s) sous LuaJIT nu, sans SILE.
+- `make test SPEC=spec/gabc_bars_spec.lua` : un seul spec.
+- `make test-smoke` : un unique test SILE (`spec/smoke.sh`), plus lent.
 - `make demo` : grave `examples/demo.pdf` avec le `sile` du `PATH`.
 - `make check` : charge tous les modules du moteur sous LuaJIT nu et grave un
   SVG (`tools/check-vendor.lua`), avec limite mémoire et `timeout 120`.
-- `make clean` : supprime `tmp-gabc/` et `examples/demo.pdf`.
+- `make clean` : supprime `tmp/`, `tmp-gabc/` et `examples/demo.pdf`.
 
 Avec Nix :
 
@@ -34,15 +51,18 @@ Le sous-module doit être initialisé avant tout : `git submodule update --init`
 
 ## Tests
 
-N'en lancer que des ciblés et courts (`make check`, quelques secondes ; le
-`check` Nix grave une seule démo). Jamais de suite complète, d'arène ni de
-benchmark sans consigne explicite.
+N'en lancer que des ciblés et courts (`make test`, `make check` ; le `check`
+Nix grave une seule démo). Jamais de suite complète, d'arène ni de benchmark
+sans consigne explicite.
 
 ## Interdictions
 
+- Ne jamais éditer un `.lua` compilé à la main : on édite le `.moon`, puis
+  `make lua`.
 - `vendor/gabc` est le sous-module gabc-engine : **ne jamais le modifier
   ici**. Un correctif du moteur se fait dans
   https://github.com/jperon/gabc-engine, puis on met à jour le sous-module.
 - Ne pas changer le paquet en moteur : la gravure appartient au moteur, le
   paquet ne fait que l'intégration SILE.
-- `tmp-gabc/` est un cache généré, ignoré par git : ne pas le committer.
+- `tmp-gabc/` (cache du rendu) et `tmp/` (specs, smoke) sont générés et
+  ignorés par git : ne pas les committer.

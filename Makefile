@@ -1,5 +1,7 @@
 SILE ?= sile
 LUAJIT ?= luajit
+# Directory or single spec file: make test SPEC=spec/gabc_bars_spec.lua
+SPEC ?= spec
 
 # The engine is the vendor/gabc submodule; fetch it on first use.
 vendor/gabc/gabc_engine.lua:
@@ -11,7 +13,20 @@ demo: vendor/gabc/gabc_engine.lua
 check: vendor/gabc/gabc_engine.lua
 	timeout 120 prlimit --as=4000000000 $(LUAJIT) tools/check-vendor.lua
 
-clean:
-	rm -rf tmp-gabc examples/demo.pdf
+# Fast unit specs under bare LuaJIT (no SILE). One file: make test SPEC=...
+# Exclude .moon: busted would otherwise run foo_spec.lua and foo_spec.moon.
+test:
+	busted --exclude-pattern='%.moon' $(SPEC)
 
-.PHONY: demo check clean
+# One SILE smoke test: engraves a single short \gabc and checks the PDF.
+test-smoke:
+	spec/smoke.sh
+
+# Recompile the MoonScript sources of this repository to their .lua output.
+lua:
+	tools/refresh-lua.sh
+
+clean:
+	rm -rf tmp-gabc tmp examples/demo.pdf
+
+.PHONY: demo check test test-smoke lua clean
