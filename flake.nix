@@ -133,6 +133,11 @@
             pkgs.ghostscript
             pkgs.poppler-utils
             pkgs.luajit
+            # LuaJIT test tooling: busted specs, moonc for `make lua`,
+            # luacov for `make coverage`.
+            pkgs.luajitPackages.busted
+            pkgs.luajitPackages.moonscript
+            pkgs.luajitPackages.luacov
             # `make check` uses timeout and prlimit.
             pkgs.coreutils
             pkgs.util-linux
