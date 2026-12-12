@@ -1,6 +1,9 @@
 # Cache and scratch output of the GABC renderer
 tmp-gabc/
 
+# Scratch directories of the specs and the SILE smoke test
+tmp/
+
 # Generated documents
 examples/*.pdf
 *.pdf
