@@ -636,7 +636,12 @@ insert_system = function(path, width, renderer, left, dropcap)
     })
   end
   SILE.typesetter:leaveHmode()
-  SILE.typesetter:pushVglue(SILE.types.node.vglue("0pt plus 1pt"))
+  local stretch = (SILE.typesetter.frame:getTargetLength():tonumber() or 0) / 8
+  local break_glue = SILE.types.node.vglue("0pt plus " .. tostring(stretch) .. "pt")
+  break_glue.adjustGlue = function()
+    return nil
+  end
+  SILE.typesetter:pushVglue(break_glue)
   return SILE.call("penalty", {
     penalty = 0
   })

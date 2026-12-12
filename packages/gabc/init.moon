@@ -555,10 +555,18 @@ insert_system = (path, width, renderer, left, dropcap) ->
             typesetter.frame\advanceWritingDirection node.width
       }
    SILE.typesetter\leaveHmode!
-   -- A little stretch makes an underfull page break worthwhile for the page
-   -- builder (with zero stretch it rates such a break as "deplorable" and
-   -- keeps piling systems up until the frame overflows).
-   SILE.typesetter\pushVglue SILE.types.node.vglue "0pt plus 1pt"
+   -- The page builder rates a break by (leftover / stretch)^3 and accepts it
+   -- only below its inf_bad cap. A system is far taller than a text line, so
+   -- a paragraph skip's 1pt leaves every break "deplorable" and it piles
+   -- systems up until the frame overflows (measured: four systems =
+   -- 1067.5pt in a 1012pt frame). An eighth of the frame keeps a fitting
+   -- break cheap (measured: three systems, 123pt underfull, break accepted);
+   -- the glue must not justify the systems apart, so its adjustment is
+   -- dropped.
+   stretch = (SILE.typesetter.frame\getTargetLength!\tonumber! or 0) / 8
+   break_glue = SILE.types.node.vglue "0pt plus #{stretch}pt"
+   break_glue.adjustGlue = -> nil
+   SILE.typesetter\pushVglue break_glue
    SILE.call "penalty", { penalty: 0 }
 
 -- Render one GABC block and insert every system. `base_dir` is the
