@@ -65,7 +65,7 @@ Avec Nix :
 - `checks.default` : construit le paquet et grave `examples/demo.sil`.
 - `checks.vendor` : `make check` (modules du moteur sous LuaJIT nu).
 - `checks.tests` : `make test-unit` (specs busted sous LuaJIT, sans SILE).
-- `checks.tests-sile` : `make test-smoke` (smoke SILE avec le paquet construit).
+- `checks.tests-sile` : `make test-sile` (spec SILE avec le paquet construit).
 - `checks.lua-sync` : chaque `.lua` versionné (packages/, tools/, spec/) doit
   être `moonc -p` de son `.moon`, et chaque sidecar `.lua.sha256` le sha256 de
   son `.moon` : échoue sur un `.lua` édité à la main ou un `make lua` oublié.

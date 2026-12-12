@@ -233,8 +233,9 @@
           inherit (reproEnv) SOURCE_DATE_EPOCH TZ LC_ALL;
         };
 
-        # `make test-smoke` (spec/smoke.sh): one short \gabc engraved by SILE
-        # with the built package on SILE_PATH, then the PDF is checked.
+        # `make test-sile` (spec/sile/): one SILE process runs every command,
+        # option and branch of packages/gabc/init.moon with the built package
+        # on SILE_PATH, the assertions being written in Lua.
         tests-sile = pkgs.stdenv.mkDerivation {
           pname = "sile-gabc-tests-sile";
           version = sileGabcVersion;
@@ -248,7 +249,7 @@
             export HOME=$TMPDIR
             export XDG_CACHE_HOME=$TMPDIR/cache
             mkdir -p $XDG_CACHE_HOME
-            make test-smoke
+            make test-sile
             runHook postBuild
           '';
           installPhase = ''
