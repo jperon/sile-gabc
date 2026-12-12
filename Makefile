@@ -27,13 +27,16 @@ test: test-unit
 test-smoke:
 	spec/smoke.sh
 
-# Line coverage of packages/gabc with luacov (.luacov), then clean up.
+# Line coverage of packages/gabc with luacov (.luacov): the raw report is
+# filtered by tools/coverage.lua (a missed line without bytecode, e.g. the
+# last constant field of a table constructor, is not a gap), then cleaned up
+# even on failure.
 coverage:
-	rm -f luacov.stats.out luacov.report.out
-	busted -c --exclude-pattern='%.moon' spec
-	luacov
-	@grep -E '^(packages/gabc/[a-z_]+\.lua|Total)' luacov.report.out || true
-	rm -f luacov.stats.out luacov.report.out
+	@trap 'rm -f luacov.stats.out luacov.report.out' EXIT; \
+	rm -f luacov.stats.out luacov.report.out; \
+	busted -c --exclude-pattern='%.moon' spec && \
+	luacov && \
+	$(LUAJIT) tools/coverage.lua
 
 # Recompile the MoonScript sources of this repository to their .lua output.
 lua:
