@@ -532,6 +532,25 @@ scenario("multi-system", function()
     pagebreakpreference = 1
   }, source)
 end)
+scenario("page-break-glue", function()
+  SILE.typesetter:chuck()
+  engrave({
+    renderer = "sile"
+  }, "(c4) A(f) (::)\n")
+  local target = SILE.typesetter.frame:getTargetLength():tonumber()
+  local found = nil
+  local _list_0 = SILE.typesetter.state.outputQueue
+  for _index_0 = 1, #_list_0 do
+    local node = _list_0[_index_0]
+    if node.is_vglue and node.height.stretch and node.height.stretch:tonumber() > 1 then
+      found = node
+    end
+  end
+  assert_truthy(found, "break glue with frame-scale stretch")
+  assert_close(target / 8, found.height.stretch:tonumber(), "break glue stretch")
+  found:adjustGlue(50)
+  return assert_equal(0, found.adjustment:tonumber(), "break glue is not adjusted")
+end)
 scenario("cache-hit", function()
   local directory = "tmp/spec-sile/cache-hit"
   os.execute("rm -rf " .. directory)

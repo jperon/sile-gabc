@@ -445,6 +445,22 @@ scenario "multi-system", ->
    render_with_stub { renderer: "sile", cache: directory, pagebreakpreference: 0 }, source
    render_with_stub { renderer: "sile", cache: directory, pagebreakpreference: 1 }, source
 
+scenario "page-break-glue", ->
+   -- The glue after a system must stretch enough for the page builder to
+   -- accept a break between two systems (1pt left every break "deplorable"
+   -- and the frame overflowed), without justifying the systems apart.
+   SILE.typesetter\chuck!
+   engrave { renderer: "sile" }, "(c4) A(f) (::)\n"
+   target = SILE.typesetter.frame\getTargetLength!\tonumber!
+   found = nil
+   for node in *SILE.typesetter.state.outputQueue
+      if node.is_vglue and node.height.stretch and node.height.stretch\tonumber! > 1
+         found = node
+   assert_truthy found, "break glue with frame-scale stretch"
+   assert_close target / 8, found.height.stretch\tonumber!, "break glue stretch"
+   found\adjustGlue 50
+   assert_equal 0, found.adjustment\tonumber!, "break glue is not adjusted"
+
 -- ---------------------------------------------------------------------------
 -- Scenarios: cache
 -- ---------------------------------------------------------------------------
