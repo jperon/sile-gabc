@@ -38,7 +38,10 @@ Depuis la racine du dépôt :
 - `make test-unit SPEC=spec/gabc_bars_spec.lua` : un seul spec.
 - `make test-smoke` : un unique test SILE (`spec/smoke.sh`), plus lent.
 - `make coverage` : busted sous luacov (`.luacov` : `packages/gabc/*.lua`),
-  résumé par module affiché, puis efface `luacov.*.out`.
+  puis `tools/coverage.lua` filtre `luacov.report.out` avec jit.util : une
+  ligne manquée sans bytecode (dernier champ constant d'une table) n'est pas
+  une lacune ; code de sortie 1 s'il reste une vraie lacune. Efface ensuite
+  `luacov.*.out`, même en cas d'échec.
 - `make demo` : grave `examples/demo.pdf` avec le `sile` du `PATH`.
 - `make check` : charge tous les modules du moteur sous LuaJIT nu et grave un
   SVG (`tools/check-vendor.lua`), avec limite mémoire et `timeout 120`.
