@@ -32,6 +32,7 @@ local dimension_defs = require("exsurge.dimensions").defs
 _G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
 local dropcap_overlay = require("gabc_dropcap_overlay")
 local engine_digest = require("gabc_engine_digest")
+local gabc_bars = require("gabc_bars")
 
 local VERSION = "sile-gabc/0.1.7"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
@@ -996,56 +997,6 @@ local function drop_cap_lines(options, source)
    return math.max(1, math.ceil(lines))
 end
 
--- Importance of the bar that ends a system, for the page break preference.
--- Same scale as the engine's exsurge/barbreak.moon, except that only the bars
--- worth a break get a bonus: virgula and minima weigh 1.
-local BAR_WEIGHTS = {
-   ["bar@minor"] = 2,
-   ["bar@dominican"] = 2,
-   ["bar@maior"] = 3,
-   ["bar@finalis"] = 4,
-}
-
--- spaceName of the bar ending each system ("" when it ends otherwise). The
--- engine returns only the vertical extents of its ChantLines, so the bar is
--- read from the SVG: each system is a chantLine group, and its notations are
--- emitted in order, the last bar being the one that ends it.
-local BAR_CLASSES = {
-   ["Virgula"] = "bar@virgula",
-   ["DivisioMinimis"] = "bar@minimis",
-   ["QuarterBar"] = "bar@minima",
-   ["HalfBar"] = "bar@minor",
-   ["DominicanBar"] = "bar@dominican",
-   ["FullBar"] = "bar@maior",
-   ["DoubleBar"] = "bar@finalis",
-}
-
-local function ending_bars(svg)
-   local bars = {}
-   local index = 0
-   local position = 1
-   while true do
-      local group_start, group_stop = svg:find('<g class="chantLine"', position, true)
-      local bar_start, bar_stop, class =
-         svg:find('class="ChantNotationElement ([%a]+)"', position)
-      if not group_start and not bar_start then
-         break
-      end
-      if group_start and (not bar_start or group_start < bar_start) then
-         index = index + 1
-         bars[index] = bars[index] or ""
-         position = group_stop + 1
-      else
-         local name = BAR_CLASSES[class]
-         if name and index > 0 then
-            bars[index] = name
-         end
-         position = bar_stop + 1
-      end
-   end
-   return bars
-end
-
 -- Measure, engrave, and cut the score into one SVG slice per system.
 local function engrave(source, width, options, base_dir, dimensions, renderer)
    gabc_env.set(provider(base_dir, options))
@@ -1102,7 +1053,7 @@ local function engrave(source, width, options, base_dir, dimensions, renderer)
    local bounds = gabc_engine.system_bounds(lines, height)
    -- Bar ending each system, in the same order as bounds; kept for the page
    -- break preference and stored in the cache manifest.
-   local bars = ending_bars(svg)
+   local bars = gabc_bars.ending_bars(svg)
    -- The drop cap image spans the first systems: keep them in one slice.
    -- Sliced one system at a time, the image is cut at every seam (and its
    -- base64 data repeated in each slice).
@@ -1411,12 +1362,10 @@ local function render_gabc(source, options, self, base_dir)
          index == 1 and image_pages[1] or nil)
       -- A break after an important bar is slightly preferable. The penalty
       -- never forces a break (SILE's inf_bad is 10000).
-      if index < #systems and page_preference > 0 then
-         local weight = BAR_WEIGHTS[bars[index] or ""] or 1
-         if weight > 1 then
-            SILE.typesetter:pushVpenalty({
-               penalty = math.max(-9999, -50 * page_preference * (weight - 1)),
-            })
+      if index < #systems then
+         local penalty = gabc_bars.page_penalty(bars[index], page_preference)
+         if penalty then
+            SILE.typesetter:pushVpenalty({ penalty = penalty })
          end
       end
    end
