@@ -653,6 +653,43 @@ describe("gabc_util.rewrite_special_chars", function()
     return assert.are.equal(svg, u.rewrite_special_chars(svg, nil))
   end)
 end)
+describe("gabc_util.choose_special_family", function()
+  local faces = {
+    ["/fonts/signs.otf"] = true
+  }
+  local face_of = {
+    Text = "/fonts/text.otf",
+    Fallback = "/fonts/signs.otf"
+  }
+  local lookup
+  lookup = function(name)
+    return face_of[name]
+  end
+  it("keeps the text family when its own face has the signs", function()
+    return assert.are.equal("Text", u.choose_special_family("Text", {
+      "Fallback"
+    }, {
+      ["/fonts/text.otf"] = true
+    }, lookup))
+  end)
+  it("takes the first candidate whose face has the signs", function()
+    return assert.are.equal("Fallback", u.choose_special_family("Text", {
+      "Other",
+      "Fallback"
+    }, faces, lookup))
+  end)
+  it("skips a candidate with no resolved face", function()
+    return assert.are.equal("Fallback", u.choose_special_family("Text", {
+      "Missing",
+      "Fallback"
+    }, faces, lookup))
+  end)
+  return it("keeps the text family when no candidate has the signs", function()
+    return assert.are.equal("Text", u.choose_special_family("Text", {
+      "Other"
+    }, { }, lookup))
+  end)
+end)
 describe("gabc_util.decode_png_mask", function()
   it("rejects a non-PNG and a missing or short header", function()
     local mask, err = u.decode_png_mask("hello")

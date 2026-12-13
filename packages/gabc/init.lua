@@ -274,26 +274,50 @@ sile_font = function(requested)
   font_cache[actual] = font
   return font
 end
-local charset_families = nil
+local sign_data = nil
+local family_face_cache = { }
 local special_char_family_cache = { }
-local font_charset_families
-font_charset_families = function()
-  if charset_families == nil then
-    charset_families = { }
-    local handle = io.popen("fc-list ':charset=2123' family 2>/dev/null")
+local font_sign_data
+font_sign_data = function()
+  if sign_data == nil then
+    local families, faces = { }, { }
+    local handle = io.popen("fc-list -f '%{file}\t%{family}\n' ':charset=2123 211f' 2>/dev/null")
     if handle then
       for line in handle:lines() do
-        for name in line:gmatch("[^,]+") do
-          name = name:match("^%s*(.-)%s*$")
-          if name ~= "" then
-            charset_families[#charset_families + 1] = name
+        local file, names = line:match("^(.-)\t(.*)$")
+        if file and file ~= "" then
+          faces[file] = true
+          for name in names:gmatch("[^,]+") do
+            name = name:match("^%s*(.-)%s*$")
+            if name ~= "" then
+              families[#families + 1] = name
+            end
           end
         end
       end
       handle:close()
     end
+    sign_data = {
+      families = families,
+      faces = faces
+    }
   end
-  return charset_families
+  return sign_data
+end
+local family_face
+family_face = function(family)
+  local cached = family_face_cache[family]
+  if cached ~= nil then
+    return cached
+  end
+  local file = ""
+  local handle = io.popen("fc-match -f '%{file}' " .. gabc_util.shell_quote(family) .. " 2>/dev/null")
+  if handle then
+    file = handle:read("*a")
+    handle:close()
+  end
+  family_face_cache[family] = file
+  return file
 end
 local special_char_family
 special_char_family = function(family)
@@ -302,19 +326,8 @@ special_char_family = function(family)
   if cached ~= nil then
     return cached
   end
-  local families = font_charset_families()
-  local chosen = family
-  local found = false
-  for _index_0 = 1, #families do
-    local name = families[_index_0]
-    if name:lower() == family:lower() then
-      found = true
-      break
-    end
-  end
-  if not (found) then
-    chosen = families[1] or family
-  end
+  local data = font_sign_data()
+  local chosen = gabc_util.choose_special_family(family, data.families, data.faces, family_face)
   special_char_family_cache[family] = chosen
   return chosen
 end

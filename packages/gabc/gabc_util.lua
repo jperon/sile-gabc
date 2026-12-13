@@ -474,6 +474,24 @@ rewrite_special_chars = function(svg, family)
     return open .. "font-family: '" .. family .. "'" .. rest .. mapped .. close
   end)
 end
+local choose_special_family
+choose_special_family = function(family, candidates, faces, face_of)
+  local has_signs
+  has_signs = function(name)
+    local file = face_of(name)
+    return file and faces[file]
+  end
+  if has_signs(family) then
+    return family
+  end
+  for _index_0 = 1, #candidates do
+    local candidate = candidates[_index_0]
+    if has_signs(candidate) then
+      return candidate
+    end
+  end
+  return family
+end
 M.split_header = split_header
 M.normalize_options = normalize_options
 M.force_initial = force_initial
@@ -496,4 +514,5 @@ M.pad_svg_left = pad_svg_left
 M.extract_dropcap_image = extract_dropcap_image
 M.SPECIAL_CHARS = SPECIAL_CHARS
 M.rewrite_special_chars = rewrite_special_chars
+M.choose_special_family = choose_special_family
 return M

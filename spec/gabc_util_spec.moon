@@ -383,6 +383,24 @@ describe "gabc_util.rewrite_special_chars", ->
       svg = '<tspan style="font-family: \'Exsurge Characters\';fill: #d00;" >V.</tspan>'
       assert.are.equal svg, u.rewrite_special_chars svg, nil
 
+describe "gabc_util.choose_special_family", ->
+   faces = { ["/fonts/signs.otf"]: true }
+   face_of = { Text: "/fonts/text.otf", Fallback: "/fonts/signs.otf" }
+   lookup = (name) -> face_of[name]
+
+   it "keeps the text family when its own face has the signs", ->
+      assert.are.equal "Text", u.choose_special_family "Text", { "Fallback" },
+         { ["/fonts/text.otf"]: true }, lookup
+
+   it "takes the first candidate whose face has the signs", ->
+      assert.are.equal "Fallback", u.choose_special_family "Text", { "Other", "Fallback" }, faces, lookup
+
+   it "skips a candidate with no resolved face", ->
+      assert.are.equal "Fallback", u.choose_special_family "Text", { "Missing", "Fallback" }, faces, lookup
+
+   it "keeps the text family when no candidate has the signs", ->
+      assert.are.equal "Text", u.choose_special_family "Text", { "Other" }, {}, lookup
+
 describe "gabc_util.decode_png_mask", ->
    it "rejects a non-PNG and a missing or short header", ->
       mask, err = u.decode_png_mask "hello"

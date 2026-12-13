@@ -219,7 +219,7 @@ STUB_SVG = table.concat {
    '<g class="chantLine" transform="translate(10,20)">'
    '<path class="ChantNotationElement HalfBar" d="M0 0 L1 1"/>'
    '<image x="0" y="0" width="4" height="4" xlink:href="data:image/png;base64,AAAA" class="dropCapImage"></image>'
-   '<text font-family="FreeSerif{}"><tspan class="rubric" style="font-family: \'Exsurge Characters\';fill: #d00;" >V.</tspan>A</text>'
+   '<text font-family="FreeSerif{}"><tspan class="rubric" style="font-family: \'Exsurge Characters\';fill: #d00;" >V. R.</tspan>A</text>'
    '</g>'
    '<g class="chantLine" transform="translate(10,60)">'
    '<path class="ChantNotationElement DoubleBar" d="M0 0 L1 1"/>'
@@ -765,6 +765,8 @@ scenario "special-chars", ->
          svg = read_file directory .. "/" .. entry
    assert_truthy svg, "cached slice"
    assert_truthy svg\find("℣.", 1, true), "versicle sign recomposed"
+   assert_truthy svg\find("℟.", 1, true), "response sign recomposed"
+   assert_truthy svg\find("font-family: 'FreeSerif'", 1, true), "text family kept"
    assert_truthy (not svg\find("Exsurge Characters", 1, true)), "Exsurge family dropped"
    assert_truthy svg\find("fill: #d00", 1, true), "rubric colour kept"
 

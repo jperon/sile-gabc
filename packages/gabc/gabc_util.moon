@@ -442,6 +442,21 @@ rewrite_special_chars = (svg, family) ->
             return open .. "font-family: 'Exsurge Characters'" .. rest .. text .. close
          open .. "font-family: '" .. family .. "'" .. rest .. mapped .. close
 
+-- Choose a family able to draw the ℣/℟ signs: `family` when the face
+-- fontconfig resolves for it contains them, else the first candidate whose
+-- face does. A family name is not enough: a family can carry the signs in one
+-- face only (Linux Libertine O: Semibold Italic) while the lyrics use the
+-- regular one. `faces` is the set of font files containing the signs and
+-- `face_of` resolves a family to the file of its regular face.
+choose_special_family = (family, candidates, faces, face_of) ->
+   has_signs = (name) ->
+      file = face_of name
+      file and faces[file]
+   return family if has_signs family
+   for candidate in *candidates
+      return candidate if has_signs candidate
+   family
+
 M.split_header = split_header
 M.normalize_options = normalize_options
 M.force_initial = force_initial
@@ -464,5 +479,6 @@ M.pad_svg_left = pad_svg_left
 M.extract_dropcap_image = extract_dropcap_image
 M.SPECIAL_CHARS = SPECIAL_CHARS
 M.rewrite_special_chars = rewrite_special_chars
+M.choose_special_family = choose_special_family
 
 M

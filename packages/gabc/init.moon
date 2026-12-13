@@ -173,36 +173,51 @@ sile_font = (requested) ->
 
 -- The engine draws the versicle/response signs (℣/℟) with its own
 -- ExsurgeChar.otf, which we do not ship. They are recomposed in the text font
--- when it has them, else in the first system font that does (fontconfig,
--- U+2123). The query only runs for a score that actually uses such a sign.
-charset_families = nil
+-- when the face fontconfig resolves for it has both signs, else in the first
+-- system family whose face does. The family name alone is not enough: a
+-- family may carry U+2123/U+211F in one face only (Linux Libertine O:
+-- Semibold Italic) while the lyrics use the regular face. The query only runs
+-- for a score that actually uses such a sign.
+sign_data = nil
+family_face_cache = {}
 special_char_family_cache = {}
 
-font_charset_families = ->
-   if charset_families == nil
-      charset_families = {}
-      handle = io.popen "fc-list ':charset=2123' family 2>/dev/null"
+-- Families and font files that contain both signs, from one fontconfig query.
+font_sign_data = ->
+   if sign_data == nil
+      families, faces = {}, {}
+      handle = io.popen "fc-list -f '%{file}\t%{family}\n' ':charset=2123 211f' 2>/dev/null"
       if handle
          for line in handle\lines!
-            for name in line\gmatch "[^,]+"
-               name = name\match "^%s*(.-)%s*$"
-               if name != ""
-                  charset_families[#charset_families + 1] = name
+            file, names = line\match "^(.-)\t(.*)$"
+            if file and file != ""
+               faces[file] = true
+               for name in names\gmatch "[^,]+"
+                  name = name\match "^%s*(.-)%s*$"
+                  if name != ""
+                     families[#families + 1] = name
          handle\close!
-   charset_families
+      sign_data = { families: families, faces: faces }
+   sign_data
+
+-- The file of the regular face fontconfig picks for a family.
+family_face = (family) ->
+   cached = family_face_cache[family]
+   return cached if cached != nil
+   file = ""
+   handle = io.popen "fc-match -f '%{file}' " .. gabc_util.shell_quote(family) .. " 2>/dev/null"
+   if handle
+      file = handle\read "*a"
+      handle\close!
+   family_face_cache[family] = file
+   file
 
 special_char_family = (family) ->
    family = family or ""
    cached = special_char_family_cache[family]
    return cached if cached != nil
-   families = font_charset_families!
-   chosen = family
-   found = false
-   for name in *families
-      if name\lower! == family\lower!
-         found = true
-         break
-   chosen = families[1] or family unless found
+   data = font_sign_data!
+   chosen = gabc_util.choose_special_family family, data.families, data.faces, family_face
    special_char_family_cache[family] = chosen
    chosen
 
