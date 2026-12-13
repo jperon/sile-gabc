@@ -55,10 +55,12 @@ populate = function(base, node)
   end
 end
 local setup_root
-setup_root = function(name, tree)
+setup_root = function(name, trees)
   local root = "tmp/spec-digest/" .. name
   os.execute("rm -rf '" .. root .. "'")
-  populate(root .. "/vendor/gabc", tree)
+  for sub, tree in pairs(trees) do
+    populate(root .. "/" .. sub, tree)
+  end
   return root
 end
 local engine_tree = {
@@ -75,41 +77,77 @@ local engine_tree = {
   },
   ["notes.txt"] = "N"
 }
-local engine_digest = "118c4ad3abed15355eda021aee5b5b7aa8a7a245"
+local package_tree = {
+  ["init.lua"] = "I",
+  ["util.lua"] = "U"
+}
+local both_digest = "1ee7ce4a475442e41eb72fbee54b3feb73ddd0a4"
 return describe("gabc_engine_digest.digest", function()
   after_each(function()
     return os.execute("rm -rf tmp/spec-digest")
   end)
-  it("hashes the sorted engine sources, skipping test/, tools/ and non-Lua files", function()
-    local root = setup_root("sources", engine_tree)
-    return assert.are.equal(engine_digest, digest(root))
+  it("hashes the sorted engine and package sources, skipping test/, tools/ and non-Lua files", function()
+    local root = setup_root("sources", {
+      ["vendor/gabc"] = engine_tree,
+      ["packages/gabc"] = package_tree
+    })
+    return assert.are.equal(both_digest, digest(root))
   end)
   it("gives the same digest when only the excluded trees differ", function()
     local root = setup_root("excluded", {
-      ["a.lua"] = "A",
-      ["z.lua"] = "Z",
-      ["sub"] = {
-        ["b.lua"] = "B"
+      ["vendor/gabc"] = {
+        ["a.lua"] = "A",
+        ["z.lua"] = "Z",
+        ["sub"] = {
+          ["b.lua"] = "B"
+        },
+        ["test"] = {
+          ["other.lua"] = "other"
+        },
+        ["README.md"] = "doc"
       },
-      ["test"] = {
-        ["other.lua"] = "other"
+      ["packages/gabc"] = package_tree
+    })
+    return assert.are.equal(both_digest, digest(root))
+  end)
+  it("does not depend on the root path", function()
+    local first = setup_root("path-a", {
+      ["vendor/gabc"] = engine_tree,
+      ["packages/gabc"] = package_tree
+    })
+    local second = setup_root("path-b", {
+      ["vendor/gabc"] = engine_tree,
+      ["packages/gabc"] = package_tree
+    })
+    return assert.are.equal(digest(first), digest(second))
+  end)
+  it("changes with the content of an engine module", function()
+    local root = setup_root("engine-changed", {
+      ["vendor/gabc"] = {
+        ["a.lua"] = "A2"
       },
-      ["README.md"] = "doc"
+      ["packages/gabc"] = package_tree
     })
-    return assert.are.equal(engine_digest, digest(root))
+    return assert.are.equal("e8a83a4f499f191e7f99f3d78e73deb059c0a869", digest(root))
   end)
-  it("changes with the content of a runtime module", function()
-    local root = setup_root("changed", {
-      ["a.lua"] = "A2"
+  it("changes with the content of a package module", function()
+    local root = setup_root("package-changed", {
+      ["vendor/gabc"] = engine_tree,
+      ["packages/gabc"] = {
+        ["init.lua"] = "I2"
+      }
     })
-    return assert.are.equal("04f1337996afc9917e0101675e7bf0fae9de36fb", digest(root))
+    return assert.are.equal("ac954f0669fe6ee7fd7205e2ef03cf2c51404bd4", digest(root))
   end)
-  it("is the SHA1 of the empty string when vendor/gabc is missing", function()
+  it("is the SHA1 of the empty string when both trees are missing", function()
     return assert.are.equal("da39a3ee5e6b4b0d3255bfef95601890afd80709", digest("tmp/spec-digest/absent"))
   end)
   return it("memoizes the digest per root", function()
     local root = setup_root("memo", {
-      ["a.lua"] = "A"
+      ["vendor/gabc"] = {
+        ["a.lua"] = "A"
+      },
+      ["packages/gabc"] = package_tree
     })
     local first = digest(root)
     write(root .. "/vendor/gabc/a.lua", "changed")

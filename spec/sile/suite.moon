@@ -511,6 +511,28 @@ scenario "cache-hit", ->
    render_with_stub { renderer: "sile", cache: directory }, "(c4) X(c) (::)\n"
    render_with_stub { renderer: "sile", cache: directory }, "(c4) X(c) (::)\n"
 
+scenario "cache-engine-digest", ->
+   -- The engine/package fingerprint is part of the key: the same digest
+   -- hits the cache, a different one misses it.
+   directory = "tmp/spec-sile/cache-digest"
+   os.execute "rm -rf " .. directory
+   options = { renderer: "sile", cache: directory }
+   fingerprint = require "gabc_engine_digest"
+   real_digest = fingerprint.digest
+   fingerprint.digest = -> "digest-a"
+   render_with_stub options, "(c4) W(k) (::)\n"
+   first = only_manifest directory
+   render_with_stub options, "(c4) W(k) (::)\n"
+   same_key = only_manifest(directory) == first
+   fingerprint.digest = -> "digest-b"
+   render_with_stub options, "(c4) W(k) (::)\n"
+   fingerprint.digest = real_digest
+   manifests = 0
+   for entry in require("lfs").dir directory
+      manifests += 1 if entry\match "%.manifest$"
+   assert_equal true, same_key, "same digest, same key"
+   assert_equal 2, manifests, "different digest, different key"
+
 scenario "cache-incomplete", ->
    directory = "tmp/spec-sile/cache-incomplete"
    os.execute "rm -rf " .. directory

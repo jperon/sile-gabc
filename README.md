@@ -358,7 +358,10 @@ la lettrine image est dessinée séparément par SILE (voir « Lettrines »).
 
 La clé est un SHA1 du source GABC, de la largeur, des échelles, des
 dimensions, de la couleur, de la lettrine, de l'orthographe, des préférences
-de coupure, de la police et du rendu. Les systèmes
+de coupure, de la police et du rendu. Elle inclut aussi une empreinte SHA1 du
+contenu des modules Lua du moteur (`vendor/gabc`, hors `test/` et `tools/`) et
+du paquet (`packages/gabc`), calculée une fois par processus : une mise à jour
+du sous-module ou du paquet invalide le cache d'elle-même. Les systèmes
 gravés sont conservés dans `tmp-gabc/<clé>-<n>.pdf` avec un manifeste
 `<clé>.manifest` : une seconde compilation identique ne regrave rien et ne
 rappelle ni `rsvg-convert` ni Ghostscript. `tmp-gabc/` est ignoré par git.

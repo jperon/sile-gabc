@@ -2,7 +2,7 @@ local gabc_sha1 = require("gabc_sha1")
 local lfs = require("lfs")
 local digests = { }
 local collect
-collect = function(directory, prefix, files)
+collect = function(directory, prefix, files, skip)
   local ok, iterator, state = pcall(lfs.dir, directory)
   if not (ok) then
     return 
@@ -10,11 +10,11 @@ collect = function(directory, prefix, files)
   for entry in iterator,state do
     if entry ~= "." and entry ~= ".." then
       local path = directory .. "/" .. entry
-      local relative = (prefix and (prefix .. "/" .. entry)) or entry
+      local relative = prefix .. "/" .. entry
       local mode = lfs.attributes(path, "mode")
       if mode == "directory" then
-        if entry ~= "test" and entry ~= "tools" then
-          collect(path, relative, files)
+        if not (skip and skip[entry]) then
+          collect(path, relative, files, skip)
         end
       elseif mode == "file" and entry:match("%.lua$") then
         files[#files + 1] = {
@@ -32,7 +32,11 @@ digest = function(root)
     return digests[root]
   end
   local files = { }
-  collect(root .. "/vendor/gabc", nil, files)
+  collect(root .. "/vendor/gabc", "vendor/gabc", files, {
+    test = true,
+    tools = true
+  })
+  collect(root .. "/packages/gabc", "packages/gabc", files)
   table.sort(files, function(a, b)
     return a.relative < b.relative
   end)

@@ -607,6 +607,36 @@ scenario("cache-hit", function()
     cache = directory
   }, "(c4) X(c) (::)\n")
 end)
+scenario("cache-engine-digest", function()
+  local directory = "tmp/spec-sile/cache-digest"
+  os.execute("rm -rf " .. directory)
+  local options = {
+    renderer = "sile",
+    cache = directory
+  }
+  local fingerprint = require("gabc_engine_digest")
+  local real_digest = fingerprint.digest
+  fingerprint.digest = function()
+    return "digest-a"
+  end
+  render_with_stub(options, "(c4) W(k) (::)\n")
+  local first = only_manifest(directory)
+  render_with_stub(options, "(c4) W(k) (::)\n")
+  local same_key = only_manifest(directory) == first
+  fingerprint.digest = function()
+    return "digest-b"
+  end
+  render_with_stub(options, "(c4) W(k) (::)\n")
+  fingerprint.digest = real_digest
+  local manifests = 0
+  for entry in require("lfs").dir(directory) do
+    if entry:match("%.manifest$") then
+      manifests = manifests + 1
+    end
+  end
+  assert_equal(true, same_key, "same digest, same key")
+  return assert_equal(2, manifests, "different digest, different key")
+end)
 scenario("cache-incomplete", function()
   local directory = "tmp/spec-sile/cache-incomplete"
   os.execute("rm -rf " .. directory)
