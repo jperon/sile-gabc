@@ -511,8 +511,7 @@ scenario "cache-hit", ->
    render_with_stub { renderer: "sile", cache: directory }, "(c4) X(c) (::)\n"
    render_with_stub { renderer: "sile", cache: directory }, "(c4) X(c) (::)\n"
 
-scenario "cache-engine-digest", ->
-   -- The engine/package fingerprint is part of the key: the same digest
+scenario "cache-engine-digest", ->   -- The engine/package fingerprint is part of the key: the same digest
    -- hits the cache, a different one misses it.
    directory = "tmp/spec-sile/cache-digest"
    os.execute "rm -rf " .. directory
@@ -584,6 +583,43 @@ scenario "cache-directory", ->
    assert_equal true, I.ensure_directory("tmp/spec-sile/newdir/deep"), "created subdirectory"
    expect_error "cannot create cache directory", "uncreatable directory", ->
       I.ensure_directory "tmp/spec-sile/no-parent/dir"
+
+scenario "async-options", ->
+   assert_equal true, I.async_enabled({ async: true }), "async true"
+   assert_equal true, I.async_enabled({ async: "1" }), "async string"
+   assert_equal false, I.async_enabled({ async: false }), "async false"
+   assert_equal 2, I.jobs_count({ jobs: 2 }), "jobs"
+   real_getenv = os.getenv
+   os.getenv = (name) -> if name == "GABC_ASYNC" then "1" else real_getenv name
+   from_env = I.async_enabled {}
+   os.getenv = real_getenv
+   assert_equal true, from_env, "async from GABC_ASYNC"
+
+scenario "async-provisional", ->
+   -- A cache miss is queued instead of engraved, and a provisional box is
+   -- inserted. Workers are not spawned: the queue and os.execute are faked.
+   directory = "tmp/spec-sile/cache-async"
+   os.execute "rm -rf " .. directory
+   async = require "gabc_async"
+   queued = {}
+   real_enqueue = async.enqueue
+   async.enqueue = (dir, task) ->
+      queued[#queued + 1] = task
+      true
+   real_execute = os.execute
+   os.execute = -> 0
+   render_with_stub { renderer: "sile", cache: directory, async: true },
+      "(c4) As(y)nc(::)\n"
+   os.execute = real_execute
+   async.enqueue = real_enqueue
+   -- Drop the pool state so the finish hook does not wait for the fake pool.
+   index = upvalue_index I.start_pool, "async_state"
+   debug.setupvalue I.start_pool, index, nil
+   assert_equal 1, #queued, "one task queued"
+   assert_match "^%x+$", queued[1].key, "task key"
+   assert_equal false, queued[1].options.async, "worker stays synchronous"
+   assert_equal "sile", queued[1].options.renderer, "options transmitted"
+   assert_equal "FreeSerif", queued[1].font.family, "font family transmitted"
 
 -- ---------------------------------------------------------------------------
 -- Scenarios: expected errors

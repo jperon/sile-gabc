@@ -1,0 +1,7 @@
+% Internal document of the async engraving pool: one worker per SILE
+% process. It drains the task queue under GABC_TASK_DIR (see gabc_async) and
+% exits at end of queue; the gabc package spawns it and discards its PDF.
+\begin{document}
+\use[module=packages.gabc]
+\gabcworker
+\end{document}

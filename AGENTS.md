@@ -16,6 +16,9 @@ TeX. Ce dépôt ne contient que l'intégration SILE ; le graveur est le sous-mod
     habillage de la lettrine image.
   - `gabc_options.moon` : helpers d'options SILE (settings, nombres,
     échelles, décalages, dimensions du moteur), SILE/SU lus à l'appel.
+  - `gabc_async.moon` : file de tâches du pool de gravure asynchrone (prise
+    atomique par rename, marqueurs de fin), pure ; `async-worker.sil` est le
+    document qu'exécute chaque worker.
   - Chaque module a son `.lua` compilé et un sidecar `.lua.sha256`
     (empreinte du `.moon`, vérifiée par le chargeur).
 - `spec/` : specs busted (`*_spec.moon`) et le spec SILE de `init.moon`
@@ -89,3 +92,8 @@ sans consigne explicite.
   paquet ne fait que l'intégration SILE.
 - `tmp-gabc/` (cache du rendu) et `tmp/` (specs, smoke) sont générés et
   ignorés par git : ne pas les committer.
+- Le pool asynchrone ne doit jamais graver autrement : `async-worker.sil` et
+  la commande interne `gabcworker` passent par le même `render_gabc`
+  synchrone, avec la largeur, les dimensions, les options et les polices
+  transmises dans la tâche. Toute évolution de `render_gabc` doit rester
+  appelable ainsi.

@@ -705,6 +705,60 @@ scenario("cache-directory", function()
     return I.ensure_directory("tmp/spec-sile/no-parent/dir")
   end)
 end)
+scenario("async-options", function()
+  assert_equal(true, I.async_enabled({
+    async = true
+  }), "async true")
+  assert_equal(true, I.async_enabled({
+    async = "1"
+  }), "async string")
+  assert_equal(false, I.async_enabled({
+    async = false
+  }), "async false")
+  assert_equal(2, I.jobs_count({
+    jobs = 2
+  }), "jobs")
+  local real_getenv = os.getenv
+  os.getenv = function(name)
+    if name == "GABC_ASYNC" then
+      return "1"
+    else
+      return real_getenv(name)
+    end
+  end
+  local from_env = I.async_enabled({ })
+  os.getenv = real_getenv
+  return assert_equal(true, from_env, "async from GABC_ASYNC")
+end)
+scenario("async-provisional", function()
+  local directory = "tmp/spec-sile/cache-async"
+  os.execute("rm -rf " .. directory)
+  local async = require("gabc_async")
+  local queued = { }
+  local real_enqueue = async.enqueue
+  async.enqueue = function(dir, task)
+    queued[#queued + 1] = task
+    return true
+  end
+  local real_execute = os.execute
+  os.execute = function()
+    return 0
+  end
+  render_with_stub({
+    renderer = "sile",
+    cache = directory,
+    async = true
+  }, "(c4) As(y)nc(::)\n")
+  os.execute = real_execute
+  async.enqueue = real_enqueue
+  local index = upvalue_index(I.start_pool, "async_state")
+  debug.setupvalue(I.start_pool, index, nil)
+  assert_equal(1, #queued, "one task queued")
+  assert_match("^%x+$", queued[1].key, "task key")
+  assert_equal(false, queued[1].options.async, "worker stays synchronous")
+  assert_equal("sile", queued[1].options.renderer, "options transmitted")
+  return assert_equal("FreeSerif", queued[1].font.family, "font family transmitted")
+end)
 local SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><path d="M0 0 L1 1"/></svg>'
 scenario("errors-source", function()
   expect_error("empty GABC source", "nil content", function()

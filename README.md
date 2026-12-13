@@ -119,6 +119,8 @@ name: Kyrie III;
 | `initialxoffset` | `0` | décalage horizontal de la lettrine image : nombre nu en interlignes de portée, longueur SILE (`-1cm`) ou pourcentage de sa largeur ; négatif = vers la gauche, en débord dans la marge |
 | `initialyoffset` | `0` | décalage vertical de la lettrine image, mêmes unités ; positif = vers le bas |
 | `cache` | `tmp-gabc` | répertoire de cache ; `none` pour graver à chaque fois |
+| `async` | `false` | grave les pièces absentes du cache dans un pool de workers SILE en tâche de fond (voir « Cache asynchrone ») ; `GABC_ASYNC=1` l'active aussi depuis l'environnement |
+| `jobs` | nombre de cœurs | nombre de workers du pool asynchrone |
 | `textfont` | police du document | famille de police des paroles |
 | `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
 | `orthography` | `1962` | orthographe latine du texte lyrique : `1962` (`cœli` → `cæli`, `numquam` → `nunquam`…) ou `original` (celle du GABC) |
@@ -365,6 +367,27 @@ du sous-module ou du paquet invalide le cache d'elle-même. Les systèmes
 gravés sont conservés dans `tmp-gabc/<clé>-<n>.pdf` avec un manifeste
 `<clé>.manifest` : une seconde compilation identique ne regrave rien et ne
 rappelle ni `rsvg-convert` ni Ghostscript. `tmp-gabc/` est ignoré par git.
+
+### Cache asynchrone
+
+Avec `async=true` (ou `GABC_ASYNC=1` dans l'environnement), une pièce absente
+du cache n'est pas gravée dans le fil du document : elle est déposée dans une
+file de tâches et une boîte provisoire est composée à sa place. Le pool est
+lancé au premier envoi : `jobs` processus SILE (défaut : nombre de cœurs) qui
+exécutent `packages/gabc/async-worker.sil`, prennent les tâches par rename
+atomique et les gravent avec le même `render_gabc` synchrone, en héritant de la
+largeur, des dimensions, des options résolues et des polices du document. À la
+fin de la passe, le paquet attend que la file soit vide, arrête les workers et
+journalise le nombre de pièces et la durée d'attente. La passe 1 remplit donc
+le cache en parallèle ; la passe 2 (async ou non) produit le PDF définitif,
+identique à une gravure synchrone. La boîte provisoire estime grossièrement :
+nombre de systèmes ≈ longueur du source ÷ (largeur ÷ (taille de texte / 2)),
+hauteur ≈ systèmes × 4 × taille de texte ; seule la passe 2 est exacte.
+`async` demande un répertoire de cache (ignoré avec `cache=none`).
+
+Un échec de worker fait échouer le processus principal avec son message ; les
+workers s'arrêtent à la disparition du processus principal, y compris sur
+erreur.
 
 ## Développement
 

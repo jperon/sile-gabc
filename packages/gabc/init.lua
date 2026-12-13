@@ -12,6 +12,7 @@ local dimension_defs = require("exsurge.dimensions").defs
 _G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
 local dropcap_overlay = require("gabc_dropcap_overlay")
 local engine_digest = require("gabc_engine_digest")
+local gabc_async = require("gabc_async")
 local gabc_bars = require("gabc_bars")
 local gabc_util = require("gabc_util")
 local gabc_options = require("gabc_options")
@@ -19,136 +20,156 @@ local VERSION = "sile-gabc/0.1.7"
 local PDF_COMPATIBILITY = "1.4"
 local SVG_PER_PT = gabc_options.SVG_PER_PT
 local SVG_RIGHT_MARGIN = 12
-package.declareSettings = function(self)
-  local declarations = {
-    {
-      "gabc.width",
-      "string or nil",
-      nil,
-      "Engraving width; nil = current frame width"
-    },
-    {
-      "gabc.notescale",
-      "number",
-      1,
-      "Scale factor for the neumes"
-    },
-    {
-      "gabc.textscale",
-      "number",
-      1,
-      "Scale factor for the lyric text"
-    },
-    {
-      "gabc.fontsize",
-      "string",
-      "document",
-      "Score text size: document (font.size), engine (12/18) or a SILE length"
-    },
-    {
-      "gabc.stafflinecolor",
-      "string",
-      "#000000",
-      "Colour of the staff lines"
-    },
-    {
-      "gabc.annotationcolor",
-      "string",
-      "",
-      "Colour of the annotation; empty = engine default"
-    },
-    {
-      "gabc.cache",
-      "string",
-      "tmp-gabc",
-      "Cache directory for engraved systems"
-    },
-    {
-      "gabc.initial",
-      "string or nil",
-      nil,
-      "Drop cap height in lines: auto, none or N"
-    },
-    {
-      "gabc.initialimage",
-      "string or nil",
-      nil,
-      "Drop cap image: PNG path or data"
-    },
-    {
-      "gabc.initialmargin",
-      "number or nil",
-      nil,
-      "Gap after the image ink, in staff intervals"
-    },
-    {
-      "gabc.initialheight",
-      "number or nil",
-      nil,
-      "Drop cap image height in lines; default: initial"
-    },
-    {
-      "gabc.initialthreshold",
-      "number or nil",
-      nil,
-      "Ink threshold (0-255) for the drop cap image mask"
-    },
-    {
-      "gabc.initialopening",
-      "number or nil",
-      nil,
-      "Drop cap mask opening radius, as a fraction of the image height"
-    },
-    {
-      "gabc.initialscale",
-      "string or number or nil",
-      nil,
-      "Scale of the drop cap image, independent of its height in lines"
-    },
-    {
-      "gabc.initialxoffset",
-      "string or number or nil",
-      nil,
-      "Horizontal offset of the drop cap image; negative = left"
-    },
-    {
-      "gabc.initialyoffset",
-      "string or number or nil",
-      nil,
-      "Vertical offset of the drop cap image; positive = down"
-    },
-    {
-      "gabc.textfont",
-      "string",
-      "",
-      "Font family for the lyrics; empty = document font"
-    },
-    {
-      "gabc.renderer",
-      "string",
-      "auto",
-      "auto, rsvg or sile (SVG renderer)"
-    },
-    {
-      "gabc.orthography",
-      "string",
-      "1962",
-      "Latin orthography: 1962 (default) or original"
-    },
-    {
-      "gabc.barbreakpreference",
-      "number",
-      1,
-      "Line break preference after a bar: 0 = historical, 1 = graded by bar weight"
-    },
-    {
-      "gabc.pagebreakpreference",
-      "number",
-      1,
-      "Page break preference after an important bar: 0 = none, 1 = -50 x (weight - 1)"
-    }
+local setting_declarations = {
+  {
+    "gabc.width",
+    "string or nil",
+    nil,
+    "Engraving width; nil = current frame width"
+  },
+  {
+    "gabc.notescale",
+    "number",
+    1,
+    "Scale factor for the neumes"
+  },
+  {
+    "gabc.textscale",
+    "number",
+    1,
+    "Scale factor for the lyric text"
+  },
+  {
+    "gabc.fontsize",
+    "string",
+    "document",
+    "Score text size: document (font.size), engine (12/18) or a SILE length"
+  },
+  {
+    "gabc.stafflinecolor",
+    "string",
+    "#000000",
+    "Colour of the staff lines"
+  },
+  {
+    "gabc.annotationcolor",
+    "string",
+    "",
+    "Colour of the annotation; empty = engine default"
+  },
+  {
+    "gabc.cache",
+    "string",
+    "tmp-gabc",
+    "Cache directory for engraved systems"
+  },
+  {
+    "gabc.initial",
+    "string or nil",
+    nil,
+    "Drop cap height in lines: auto, none or N"
+  },
+  {
+    "gabc.initialimage",
+    "string or nil",
+    nil,
+    "Drop cap image: PNG path or data"
+  },
+  {
+    "gabc.initialmargin",
+    "number or nil",
+    nil,
+    "Gap after the image ink, in staff intervals"
+  },
+  {
+    "gabc.initialheight",
+    "number or nil",
+    nil,
+    "Drop cap image height in lines; default: initial"
+  },
+  {
+    "gabc.initialthreshold",
+    "number or nil",
+    nil,
+    "Ink threshold (0-255) for the drop cap image mask"
+  },
+  {
+    "gabc.initialopening",
+    "number or nil",
+    nil,
+    "Drop cap mask opening radius, as a fraction of the image height"
+  },
+  {
+    "gabc.initialscale",
+    "string or number or nil",
+    nil,
+    "Scale of the drop cap image, independent of its height in lines"
+  },
+  {
+    "gabc.initialxoffset",
+    "string or number or nil",
+    nil,
+    "Horizontal offset of the drop cap image; negative = left"
+  },
+  {
+    "gabc.initialyoffset",
+    "string or number or nil",
+    nil,
+    "Vertical offset of the drop cap image; positive = down"
+  },
+  {
+    "gabc.textfont",
+    "string",
+    "",
+    "Font family for the lyrics; empty = document font"
+  },
+  {
+    "gabc.renderer",
+    "string",
+    "auto",
+    "auto, rsvg or sile (SVG renderer)"
+  },
+  {
+    "gabc.orthography",
+    "string",
+    "1962",
+    "Latin orthography: 1962 (default) or original"
+  },
+  {
+    "gabc.barbreakpreference",
+    "number",
+    1,
+    "Line break preference after a bar: 0 = historical, 1 = graded by bar weight"
+  },
+  {
+    "gabc.pagebreakpreference",
+    "number",
+    1,
+    "Page break preference after an important bar: 0 = none, 1 = -50 x (weight - 1)"
+  },
+  {
+    "gabc.async",
+    "boolean or nil",
+    nil,
+    "Engrave cache misses in a background pool (GABC_ASYNC=1 from the environment)"
+  },
+  {
+    "gabc.jobs",
+    "number or nil",
+    nil,
+    "Async pool workers; nil = number of CPUs"
   }
-  for _, declaration in ipairs(declarations) do
+}
+local setting_names = { }
+for _index_0 = 1, #setting_declarations do
+  local declaration = setting_declarations[_index_0]
+  setting_names[#setting_names + 1] = declaration[1]:match("gabc%.(.+)$")
+end
+for name in pairs(dimension_defs) do
+  setting_names[#setting_names + 1] = name
+end
+package.declareSettings = function(self)
+  for _, declaration in ipairs(setting_declarations) do
     SILE.settings:declare({
       parameter = declaration[1],
       type = declaration[2],
@@ -349,6 +370,24 @@ local scale_option = gabc_options.scale_option
 local offset_option = gabc_options.offset_option
 local dimension_value = gabc_options.dimension_value
 local dimension_options = gabc_options.dimension_options
+local boolean_option
+boolean_option = function(options, name)
+  local value = option(options, name)
+  if value == nil then
+    return nil
+  end
+  if type(value) == "boolean" then
+    return value
+  end
+  local text = tostring(value):lower()
+  if text == "true" or text == "1" or text == "yes" or text == "on" then
+    return true
+  end
+  if text == "false" or text == "0" or text == "no" or text == "off" or text == "" then
+    return false
+  end
+  return SU.error("gabc: invalid boolean value '" .. tostring(value) .. "' for " .. name)
+end
 local dimensions_key = gabc_util.dimensions_key
 local orthography_1962
 orthography_1962 = function(options)
@@ -638,6 +677,18 @@ system_pdf = function(svg, svg_path, pdf_path, renderer)
   os.remove(raw_pdf)
   return pdf_path
 end
+local push_system_break
+push_system_break = function()
+  local stretch = SILE.typesetter.frame:getTargetLength():tonumber() or 0
+  local break_glue = SILE.types.node.vglue("0pt plus " .. tostring(stretch) .. "pt")
+  break_glue.adjustGlue = function()
+    return nil
+  end
+  SILE.typesetter:pushVglue(break_glue)
+  return SILE.call("penalty", {
+    penalty = 0
+  })
+end
 local insert_system
 insert_system = function(path, width, renderer, left, dropcap)
   SILE.typesetter:leaveHmode()
@@ -680,18 +731,158 @@ insert_system = function(path, width, renderer, left, dropcap)
     })
   end
   SILE.typesetter:leaveHmode()
-  local stretch = SILE.typesetter.frame:getTargetLength():tonumber() or 0
-  local break_glue = SILE.types.node.vglue("0pt plus " .. tostring(stretch) .. "pt")
-  break_glue.adjustGlue = function()
-    return nil
-  end
-  SILE.typesetter:pushVglue(break_glue)
-  return SILE.call("penalty", {
-    penalty = 0
+  return push_system_break()
+end
+local insert_provisional
+insert_provisional = function(width, height)
+  SILE.typesetter:leaveHmode()
+  local box = SILE.types.node.vbox({
+    width = SILE.types.length(width),
+    height = SILE.types.length(height),
+    depth = SILE.types.length(0)
   })
+  SILE.typesetter:pushVbox(box)
+  return push_system_break()
+end
+local async_state = nil
+local pool_sequence = 0
+local cpu_count_cache = nil
+local async_enabled
+async_enabled = function(options)
+  local value = boolean_option(options, "async")
+  if value ~= nil then
+    return value
+  end
+  return os.getenv("GABC_ASYNC") == "1"
+end
+local cpu_count
+cpu_count = function()
+  if not (cpu_count_cache) then
+    local handle = io.popen("nproc 2>/dev/null")
+    local value = handle and tonumber(handle:read("*l"))
+    if handle then
+      handle:close()
+    end
+    cpu_count_cache = math.max(1, math.floor(value or 1))
+  end
+  return cpu_count_cache
+end
+local jobs_count
+jobs_count = function(options)
+  local value = number_option(options, "jobs", nil)
+  if value then
+    return math.max(1, math.floor(value))
+  end
+  return cpu_count()
+end
+local snapshot_options
+snapshot_options = function(options)
+  local copy = { }
+  for name, value in pairs(options) do
+    copy[name] = value
+  end
+  for _index_0 = 1, #setting_names do
+    local name = setting_names[_index_0]
+    if copy[name] == nil then
+      local value = SILE.settings:get("gabc." .. name)
+      if value ~= nil then
+        copy[name] = value
+      end
+    end
+  end
+  copy.async = false
+  return copy
+end
+local estimate_height
+estimate_height = function(source, width, options)
+  local text = fontsize_pt(options) or 12
+  local per_system = math.max(1, width / math.max(1, text / 2))
+  local systems = math.max(1, math.ceil(#source / per_system))
+  return systems * text * 4
+end
+local main_pid
+main_pid = function()
+  local handle = io.popen("sh -c 'echo $PPID'")
+  local value = handle and tonumber(handle:read("*l"))
+  if handle then
+    handle:close()
+  end
+  return value
+end
+local start_pool
+start_pool = function(options, directory)
+  if async_state then
+    return async_state
+  end
+  local pid = main_pid()
+  pool_sequence = pool_sequence + 1
+  local run_directory = directory .. "/async-" .. tostring(pid or 0) .. "-" .. os.time() .. "-" .. pool_sequence
+  gabc_async.ensure_directory(run_directory)
+  local jobs = jobs_count(options)
+  async_state = {
+    directory = run_directory,
+    keys = { },
+    sent = 0,
+    jobs = jobs,
+    started = os.time()
+  }
+  if pid then
+    local handle = assert(io.open(run_directory .. "/main.pid", "w"))
+    handle:write(tostring(pid))
+    handle:close()
+  end
+  local executable = (arg and arg[0]) or "sile"
+  local worker_document = root .. "/packages/gabc/async-worker.sil"
+  if not (file_exists(worker_document)) then
+    SU.error("gabc: async worker document not found: " .. worker_document)
+  end
+  for id = 1, jobs do
+    local command = table.concat({
+      "GABC_TASK_DIR=" .. shell_quote(run_directory),
+      "GABC_WORKER_ID=" .. tostring(id),
+      "GABC_ASYNC=0",
+      shell_quote(executable),
+      "-o " .. shell_quote(run_directory .. "/worker-" .. id .. ".pdf"),
+      shell_quote(worker_document),
+      "> " .. shell_quote(run_directory .. "/worker-" .. id .. ".log") .. " 2>&1 &",
+      "echo $! > " .. shell_quote(run_directory .. "/worker-" .. id .. ".pid")
+    }, " ")
+    local ok, status = run(command)
+    if not (ok) then
+      SU.error("gabc: cannot start async worker: " .. tostring(status))
+    end
+  end
+  return async_state
+end
+local queue_task
+queue_task = function(options, directory, task)
+  local state = start_pool(options, directory)
+  if not (state.keys[task.key]) then
+    if gabc_async.enqueue(state.directory, task) then
+      state.keys[task.key] = true
+      state.sent = state.sent + 1
+    end
+  end
+  return true
+end
+local finish_async
+finish_async = function()
+  if not (async_state) then
+    return 
+  end
+  local state = async_state
+  async_state = nil
+  local ok, message = gabc_async.wait_for(state.directory, state.keys)
+  gabc_async.stop_workers(state.directory)
+  local elapsed = os.time() - state.started
+  SU.warn("gabc: async pool: " .. state.sent .. " pieces, " .. state.jobs .. " workers, " .. elapsed .. "s wait")
+  os.execute("rm -rf " .. shell_quote(state.directory))
+  if not (ok) then
+    return SU.error(message)
+  end
 end
 local render_gabc
-render_gabc = function(source, options, self, base_dir)
+render_gabc = function(source, options, self, base_dir, dimensions_override, width_override)
   options = normalize_options(options)
   if not source or source:match("^%s*$") then
     SU.error("gabc: empty GABC source")
@@ -700,8 +891,8 @@ render_gabc = function(source, options, self, base_dir)
   if not source:match("\n$") then
     source = source .. "\n"
   end
-  local width = width_pt(options)
-  local dimensions = dimension_options(options)
+  local width = width_override or width_pt(options)
+  local dimensions = dimensions_override or dimension_options(options)
   local renderer = option(options, "renderer") or "auto"
   local directory = cache_directory(options)
   local use_manifest = directory ~= nil
@@ -799,6 +990,24 @@ render_gabc = function(source, options, self, base_dir)
     else
       systems = { }
     end
+  end
+  if #systems == 0 and use_manifest and async_enabled(options) then
+    queue_task(options, directory, {
+      key = key,
+      source = source,
+      options = snapshot_options(options),
+      width = width,
+      dimensions = dimensions,
+      base_dir = base_dir,
+      font = {
+        family = SILE.settings:get("font.family"),
+        size = tostring(SILE.settings:get("font.size")),
+        weight = SILE.settings:get("font.weight"),
+        style = SILE.settings:get("font.style")
+      }
+    })
+    insert_provisional(width, estimate_height(source, width, options))
+    return 
   end
   if #systems == 0 then
     local slices, left_overflow, image_page, slice_bars = engrave(source, width, options, base_dir, dimensions, renderer)
@@ -898,6 +1107,30 @@ package.registerCommands = function(self)
     local directory = resolved:match("^(.*)/[^/]*$")
     return render_gabc(source, options, self, directory)
   end), "Engraves a GABC file")
+  self:registerCommand("gabcworker", (function(_, _)
+    local directory = os.getenv("GABC_TASK_DIR")
+    local id = os.getenv("GABC_WORKER_ID")
+    return gabc_async.worker(directory, id, function(task)
+      SILE.settings:pushState()
+      local ok, err = pcall(function()
+        SILE.settings:set("font.family", task.font.family)
+        SILE.settings:set("font.size", task.font.size)
+        if task.font.weight then
+          SILE.settings:set("font.weight", task.font.weight)
+        end
+        if task.font.style then
+          SILE.settings:set("font.style", task.font.style)
+        end
+        return render_gabc(task.source, task.options, self, task.base_dir, task.dimensions, task.width)
+      end)
+      SILE.settings:popState()
+      SILE.typesetter.state.outputQueue = { }
+      SILE.typesetter.state.nodes = { }
+      if not (ok) then
+        return error(err)
+      end
+    end)
+  end), "Internal: async engraving worker")
   return self:registerCommand("gabcsetup", (function(options, _)
     options = normalize_options(options)
     local names = {
@@ -908,6 +1141,8 @@ package.registerCommands = function(self)
       stafflinecolor = "stafflinecolor",
       annotationcolor = "annotationcolor",
       cache = "cache",
+      async = "async",
+      jobs = "jobs",
       initial = "initial",
       initialimage = "initialimage",
       initialmargin = "initialmargin",
@@ -950,7 +1185,8 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{initialscale}, \autodoc:parameter{initialxoffset},
 \autodoc:parameter{initialyoffset}, \autodoc:parameter{cache}, \autodoc:parameter{textfont},
 \autodoc:parameter{renderer}, \autodoc:parameter{orthography},
-\autodoc:parameter{barbreakpreference} and \autodoc:parameter{pagebreakpreference}.
+\autodoc:parameter{barbreakpreference}, \autodoc:parameter{pagebreakpreference},
+\autodoc:parameter{async} and \autodoc:parameter{jobs}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
 \autodoc:parameter{interwordspacenotes}, ...; see the README).
@@ -962,6 +1198,18 @@ the drawn image size is accepted too. The wrap follows the drawn image.
 \autodoc:parameter{barbreakpreference} grades line breaks after a bar
 (0 = historical, 1 = by bar importance); \autodoc:parameter{pagebreakpreference}
 grades page breaks the same way (0 = no penalty, 1 = -50 per step).
+\autodoc:parameter{async} engraves cache misses in a background pool
+(\autodoc:parameter{GABC_ASYNC=1} enables it from the environment) and
+\autodoc:parameter{jobs} sets the number of workers (default: CPUs).
 \end{document}
 ]]
+if not (SILE.finish == nil) then
+  local real_finish = SILE.finish
+  local finish_hook
+  finish_hook = function()
+    finish_async()
+    return real_finish()
+  end
+  SILE.finish = finish_hook
+end
 return package
