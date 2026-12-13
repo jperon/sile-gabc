@@ -793,12 +793,19 @@ snapshot_options = function(options)
   copy.async = false
   return copy
 end
+local lyric_length
+lyric_length = function(source)
+  local _, body = split_header(source)
+  local text = body:gsub("%b()", ""):gsub("%b[]", ""):gsub("%b<>", "")
+  text = text:gsub("%s+", "")
+  return #(text:gsub("[\128-\191]", ""))
+end
 local estimate_height
 estimate_height = function(source, width, options)
-  local text = fontsize_pt(options) or 12
+  local text = (fontsize_pt(options) or 12) * number_option(options, "textscale", 1)
   local per_system = math.max(1, width / math.max(1, text / 2))
-  local systems = math.max(1, math.ceil(#source / per_system))
-  return systems * text * 4
+  local systems = math.max(1, math.ceil(lyric_length(source) / per_system))
+  return systems * text * 6
 end
 local main_pid
 main_pid = function()
@@ -823,8 +830,7 @@ start_pool = function(options, directory)
     directory = run_directory,
     keys = { },
     sent = 0,
-    jobs = jobs,
-    started = os.time()
+    jobs = jobs
   }
   if pid then
     local handle = assert(io.open(run_directory .. "/main.pid", "w"))
@@ -872,12 +878,15 @@ finish_async = function()
   end
   local state = async_state
   async_state = nil
+  local wait_started = os.time()
   local ok, message = gabc_async.wait_for(state.directory, state.keys, nil, function(done, total)
     return SU.warn("gabc: async pool: " .. done .. "/" .. total .. " pieces settled")
   end)
+  local waited = os.time() - wait_started
+  local stop_started = os.time()
   gabc_async.stop_workers(state.directory)
-  local elapsed = os.time() - state.started
-  SU.warn("gabc: async pool: " .. state.sent .. " pieces, " .. state.jobs .. " workers, " .. elapsed .. "s wait")
+  local stopped = os.time() - stop_started
+  SU.warn("gabc: async pool: " .. state.sent .. " pieces, " .. state.jobs .. " workers, " .. waited .. "s wait, " .. stopped .. "s stop")
   os.execute("rm -rf " .. shell_quote(state.directory))
   if not (ok) then
     return SU.error(message)

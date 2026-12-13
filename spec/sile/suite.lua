@@ -718,6 +718,7 @@ scenario("async-options", function()
   assert_equal(2, I.jobs_count({
     jobs = 2
   }), "jobs")
+  assert_equal(9, I.lyric_length("(c4) Al(f)le(g)lú(h)ia.(g) (::)\n"), "lyric length")
   local real_getenv = os.getenv
   os.getenv = function(name)
     if name == "GABC_ASYNC" then

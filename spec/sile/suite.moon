@@ -589,6 +589,7 @@ scenario "async-options", ->
    assert_equal true, I.async_enabled({ async: "1" }), "async string"
    assert_equal false, I.async_enabled({ async: false }), "async false"
    assert_equal 2, I.jobs_count({ jobs: 2 }), "jobs"
+   assert_equal 9, I.lyric_length("(c4) Al(f)le(g)lú(h)ia.(g) (::)\n"), "lyric length"
    real_getenv = os.getenv
    os.getenv = (name) -> if name == "GABC_ASYNC" then "1" else real_getenv name
    from_env = I.async_enabled {}

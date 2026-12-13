@@ -381,9 +381,12 @@ fin de la passe, le paquet attend que la file soit vide, arrête les workers et
 journalise le nombre de pièces et la durée d'attente. La passe 1 remplit donc
 le cache en parallèle ; la passe 2 (async ou non) produit le PDF définitif,
 identique à une gravure synchrone. La boîte provisoire estime grossièrement :
-nombre de systèmes ≈ longueur du source ÷ (largeur ÷ (taille de texte / 2)),
-hauteur ≈ systèmes × 4 × taille de texte ; seule la passe 2 est exacte.
-`async` demande un répertoire de cache (ignoré avec `cache=none`).
+nombre de systèmes ≈ caractères de paroles ÷ (largeur ÷ (taille de texte ×
+`textscale` / 2)), hauteur ≈ systèmes × 6 × taille de texte × `textscale` ; les
+paroles se comptent hors en-tête et hors groupes de neumes du source GABC, et
+le facteur de hauteur est calibré sur les exemples (ratio moyen estimé/réel
+~1). Seule la passe 2 est exacte. `async` demande un répertoire de cache
+(ignoré avec `cache=none`).
 
 Un échec de worker fait échouer le processus principal avec son message ; les
 workers s'arrêtent à la disparition du processus principal, y compris sur

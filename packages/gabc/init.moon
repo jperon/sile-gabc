@@ -691,14 +691,26 @@ snapshot_options = (options) ->
    copy.async = false
    copy
 
--- Rough height of a score still being engraved: at half an em per lyric
--- character, the source length gives an estimated system count, and a system
--- is about four text lines (staff, lyrics, spacing). Only a placeholder.
+-- Lyric length of a GABC source: the header and the note groups (which hold
+-- the neumes) are dropped, so only the syllables and their punctuation
+-- remain. Counting the whole source would be dominated by the neume code.
+lyric_length = (source) ->
+   _, body = split_header source
+   text = body\gsub("%b()", "")\gsub("%b[]", "")\gsub("%b<>", "")
+   text = text\gsub "%s+", ""
+   -- Count UTF-8 characters: the byte length would count accented lyrics twice.
+   #(text\gsub "[\128-\191]", "")
+
+-- Rough height of a score still being engraved: the lyric size the engine
+-- uses is the text size times textscale, a lyric character is about half an
+-- em wide, and a system is about six text lines tall (staff, lyrics, spacing,
+-- annotations; calibrated on the examples, mean estimated/real ~1). Only a
+-- placeholder for the async pass: the next pass is exact.
 estimate_height = (source, width, options) ->
-   text = fontsize_pt(options) or 12
+   text = (fontsize_pt(options) or 12) * number_option(options, "textscale", 1)
    per_system = math.max 1, width / math.max(1, text / 2)
-   systems = math.max 1, math.ceil(#source / per_system)
-   systems * text * 4
+   systems = math.max 1, math.ceil(lyric_length(source) / per_system)
+   systems * text * 6
 
 main_pid = ->
    handle = io.popen "sh -c 'echo $PPID'"
@@ -721,7 +733,6 @@ start_pool = (options, directory) ->
       keys: {}
       sent: 0
       jobs: jobs
-      started: os.time!
    }
    if pid
       handle = assert io.open run_directory .. "/main.pid", "w"
@@ -762,12 +773,15 @@ finish_async = ->
    return unless async_state
    state = async_state
    async_state = nil
+   wait_started = os.time!
    ok, message = gabc_async.wait_for state.directory, state.keys, nil, (done, total) ->
       SU.warn "gabc: async pool: " .. done .. "/" .. total .. " pieces settled"
+   waited = os.time! - wait_started
+   stop_started = os.time!
    gabc_async.stop_workers state.directory
-   elapsed = os.time! - state.started
+   stopped = os.time! - stop_started
    SU.warn "gabc: async pool: " .. state.sent .. " pieces, " ..
-      state.jobs .. " workers, " .. elapsed .. "s wait"
+      state.jobs .. " workers, " .. waited .. "s wait, " .. stopped .. "s stop"
    os.execute "rm -rf " .. shell_quote(state.directory)
    SU.error message unless ok
 
