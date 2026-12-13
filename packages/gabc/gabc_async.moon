@@ -15,8 +15,11 @@ gabc_util = require "gabc_util"
 POLL = 0.1
 -- Give up when the main process is gone and nothing happens for this long.
 IDLE_TIMEOUT = 600
--- The pool wait: 12 pieces take seconds; this only guards a wedged worker.
+-- The pool wait fails after this long without a settled piece, not from the
+-- start: a long book (hundreds of pieces) keeps making progress for minutes.
 WAIT_TIMEOUT = 600
+-- Minimum span between two progress reports.
+PROGRESS_INTERVAL = 30
 
 sleep = do
    ok, ffi = pcall require, "ffi"
@@ -179,26 +182,42 @@ worker_pids = (directory) ->
    pids
 
 -- Wait until every sent key is settled. False plus a message on a worker
--- error, a timeout, or every worker gone with tasks unfinished.
-wait_for = (directory, keys, timeout = WAIT_TIMEOUT) ->
+-- error, when no piece was settled for `timeout` seconds, or when every
+-- worker is gone with tasks unfinished. `report(done, total)` is called at
+-- most every `interval` seconds.
+wait_for = (directory, keys, timeout = WAIT_TIMEOUT, report = nil, interval = PROGRESS_INTERVAL) ->
    started = os.time!
+   last_progress = started
+   last_report = started
+   settled_count = 0
+   total = 0
+   for _ in pairs keys
+      total += 1
    while true
       failed = errors directory
       if #failed > 0
          return false, failed[1].message
-      unsettled = 0
+      count = 0
       for key in pairs keys
-         unsettled += 1 unless settled directory, key
-      return true if unsettled == 0
-      if os.time! - started >= timeout
+         count += 1 if settled directory, key
+      if count > settled_count
+         settled_count = count
+         last_progress = os.time!
+      return true if settled_count == total
+      now = os.time!
+      if report and now - last_report >= interval
+         report settled_count, total
+         last_report = now
+      if now - last_progress >= timeout
          return false, "gabc: async pool timed out after " .. timeout ..
-            "s (" .. unsettled .. " pieces unfinished)"
+            "s without progress (" .. settled_count .. "/" .. total ..
+            " pieces settled)"
       alive = false
       for pid in *worker_pids directory
          alive = true if process_alive pid
-      if not alive and os.time! - started > 10
-         return false, "gabc: async workers exited with " .. unsettled ..
-            " pieces unfinished"
+      if not alive and now - started > 10
+         return false, "gabc: async workers exited with " ..
+            (total - settled_count) .. " pieces unfinished"
       sleep POLL
 
 -- Ask the workers to stop (empty queue) and wait for them, then kill the

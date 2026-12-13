@@ -762,7 +762,8 @@ finish_async = ->
    return unless async_state
    state = async_state
    async_state = nil
-   ok, message = gabc_async.wait_for state.directory, state.keys
+   ok, message = gabc_async.wait_for state.directory, state.keys, nil, (done, total) ->
+      SU.warn "gabc: async pool: " .. done .. "/" .. total .. " pieces settled"
    gabc_async.stop_workers state.directory
    elapsed = os.time! - state.started
    SU.warn "gabc: async pool: " .. state.sent .. " pieces, " ..

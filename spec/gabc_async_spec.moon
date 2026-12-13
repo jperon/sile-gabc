@@ -75,6 +75,28 @@ describe "gabc_async", ->
          async.complete path, true
       assert.is_true async.wait_for directory, { a: true, b: true }, 1
 
+   it "keeps waiting while slow progress continues", ->
+      keys = {}
+      for key in *{ "a", "b", "c", "d", "e" }
+         keys[key] = true
+      -- A fake worker settles one piece every 0.4 s.
+      os.execute "for k in a b c d e; do echo > " .. directory ..
+         "/$k.done; sleep 0.4; done &"
+      reports = {}
+      report = (done, total) -> reports[#reports + 1] = { done, total }
+      ok = async.wait_for directory, keys, 2, report, 0
+      assert.is_true ok
+      assert.is_true #reports > 0
+      assert.are.equal 5, reports[#reports][2]
+
+   it "fails after the inactivity timeout without progress", ->
+      started = os.time!
+      ok, message = async.wait_for directory, { a: true }, 1
+      elapsed = os.time! - started
+      assert.is_false ok
+      assert.is_true message\match("without progress") != nil
+      assert.is_true elapsed >= 1
+
    it "stops waiting on a worker error", ->
       async.enqueue directory, task "a"
       _, path = async.take directory, 1

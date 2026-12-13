@@ -3,6 +3,7 @@ local gabc_util = require("gabc_util")
 local POLL = 0.1
 local IDLE_TIMEOUT = 600
 local WAIT_TIMEOUT = 600
+local PROGRESS_INTERVAL = 30
 local sleep
 do
   local ok, ffi = pcall(require, "ffi")
@@ -235,27 +236,49 @@ worker_pids = function(directory)
   return pids
 end
 local wait_for
-wait_for = function(directory, keys, timeout)
+wait_for = function(directory, keys, timeout, report, interval)
   if timeout == nil then
     timeout = WAIT_TIMEOUT
   end
+  if report == nil then
+    report = nil
+  end
+  if interval == nil then
+    interval = PROGRESS_INTERVAL
+  end
   local started = os.time()
+  local last_progress = started
+  local last_report = started
+  local settled_count = 0
+  local total = 0
+  for _ in pairs(keys) do
+    total = total + 1
+  end
   while true do
     local failed = errors(directory)
     if #failed > 0 then
       return false, failed[1].message
     end
-    local unsettled = 0
+    local count = 0
     for key in pairs(keys) do
-      if not (settled(directory, key)) then
-        unsettled = unsettled + 1
+      if settled(directory, key) then
+        count = count + 1
       end
     end
-    if unsettled == 0 then
+    if count > settled_count then
+      settled_count = count
+      last_progress = os.time()
+    end
+    if settled_count == total then
       return true
     end
-    if os.time() - started >= timeout then
-      return false, "gabc: async pool timed out after " .. timeout .. "s (" .. unsettled .. " pieces unfinished)"
+    local now = os.time()
+    if report and now - last_report >= interval then
+      report(settled_count, total)
+      last_report = now
+    end
+    if now - last_progress >= timeout then
+      return false, "gabc: async pool timed out after " .. timeout .. "s without progress (" .. settled_count .. "/" .. total .. " pieces settled)"
     end
     local alive = false
     local _list_0 = worker_pids(directory)
@@ -265,8 +288,8 @@ wait_for = function(directory, keys, timeout)
         alive = true
       end
     end
-    if not alive and os.time() - started > 10 then
-      return false, "gabc: async workers exited with " .. unsettled .. " pieces unfinished"
+    if not alive and now - started > 10 then
+      return false, "gabc: async workers exited with " .. (total - settled_count) .. " pieces unfinished"
     end
     sleep(POLL)
   end

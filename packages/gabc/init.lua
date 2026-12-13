@@ -872,7 +872,9 @@ finish_async = function()
   end
   local state = async_state
   async_state = nil
-  local ok, message = gabc_async.wait_for(state.directory, state.keys)
+  local ok, message = gabc_async.wait_for(state.directory, state.keys, nil, function(done, total)
+    return SU.warn("gabc: async pool: " .. done .. "/" .. total .. " pieces settled")
+  end)
   gabc_async.stop_workers(state.directory)
   local elapsed = os.time() - state.started
   SU.warn("gabc: async pool: " .. state.sent .. " pieces, " .. state.jobs .. " workers, " .. elapsed .. "s wait")

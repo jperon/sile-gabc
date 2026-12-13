@@ -97,6 +97,43 @@ return describe("gabc_async", function()
       b = true
     }, 1))
   end)
+  it("keeps waiting while slow progress continues", function()
+    local keys = { }
+    local _list_0 = {
+      "a",
+      "b",
+      "c",
+      "d",
+      "e"
+    }
+    for _index_0 = 1, #_list_0 do
+      local key = _list_0[_index_0]
+      keys[key] = true
+    end
+    os.execute("for k in a b c d e; do echo > " .. directory .. "/$k.done; sleep 0.4; done &")
+    local reports = { }
+    local report
+    report = function(done, total)
+      reports[#reports + 1] = {
+        done,
+        total
+      }
+    end
+    local ok = async.wait_for(directory, keys, 2, report, 0)
+    assert.is_true(ok)
+    assert.is_true(#reports > 0)
+    return assert.are.equal(5, reports[#reports][2])
+  end)
+  it("fails after the inactivity timeout without progress", function()
+    local started = os.time()
+    local ok, message = async.wait_for(directory, {
+      a = true
+    }, 1)
+    local elapsed = os.time() - started
+    assert.is_false(ok)
+    assert.is_true(message:match("without progress") ~= nil)
+    return assert.is_true(elapsed >= 1)
+  end)
   it("stops waiting on a worker error", function()
     async.enqueue(directory, task("a"))
     local _, path = async.take(directory, 1)
