@@ -33,6 +33,10 @@ assert_close = (expected, actual, label) ->
    if not actual or math.abs(expected - actual) > 1e-9
       fail "#{label}: expected #{tostring expected}, got #{tostring actual}"
 
+assert_near = (expected, actual, tolerance, label) ->
+   if not actual or math.abs(expected - actual) > tolerance
+      fail "#{label}: expected #{tostring expected} ± #{tolerance}, got #{tostring actual}"
+
 assert_match = (pattern, text, label) ->
    if not tostring(text)\match pattern
       fail "#{label}: #{tostring text} does not match #{pattern}"
@@ -769,6 +773,86 @@ scenario "special-chars", ->
    assert_truthy svg\find("font-family: 'FreeSerif'", 1, true), "text family kept"
    assert_truthy (not svg\find("Exsurge Characters", 1, true)), "Exsurge family dropped"
    assert_truthy svg\find("fill: #d00", 1, true), "rubric colour kept"
+
+-- Advance of `text` shaped in `family` at `size`, as init.moon measures it.
+text_advance = (family, size, text) ->
+   options = SILE.font.loadDefaults { family: family, size: size, weight: 400, style: "normal" }
+   options.family = family
+   options.filename = nil
+   width = 0
+   for item in *SILE.shaper\shapeToken text, options
+      width += item.width
+   width
+
+-- The versicle/response span is laid out as "V."/"R." under the engine's own
+-- sign family but drawn as ℣/℟ in the family fontconfig picks: the advance
+-- reserved for it must be the advance of what is drawn, or the next syllable
+-- (spaced from the reserved width) overlaps the sign.
+scenario "special-chars-measure", ->
+   directory = "tmp/spec-sile/cache-special-measure"
+   os.execute "rm -rf " .. directory
+   render_with_engine { renderer: "sile", cache: directory, textfont: "FreeMono", width: "240pt" },
+      "(c4) <sp>V/</sp>. Ut(d) <sp>R/</sp>. Ut(d) (::)\n"
+   svg = nil
+   for entry in require("lfs").dir directory
+      if entry\match "%-1%.svg$"
+         svg = read_file directory .. "/" .. entry
+   assert_truthy svg, "cached slice"
+   checked = 0
+   previous_end = nil
+   -- Walk the tags in order to know the translate of the notation group that
+   -- holds each text element: the x attributes are relative to it.
+   offsets = {}
+   pos = 1
+   while true
+      start, stop, closing, tag = svg\find "<(/?)(%a+)[^>]*>", pos
+      break unless start
+      next_pos = stop + 1
+      if tag == "g"
+         if closing == "/"
+            table.remove offsets
+         else
+            x = svg\sub(start, stop)\match 'transform="translate%(([^,]+),'
+            offsets[#offsets + 1] = tonumber(x) or 0
+      elseif tag == "text" and closing != "/"
+         close_start = assert svg\find("</text>", stop + 1, true)
+         attrs = svg\sub start, stop
+         body = svg\sub stop + 1, close_start - 1
+         next_pos = close_start + 7
+         relative_x = tonumber attrs\match ' x="([^"]+)"'
+         offset = 0
+         for value in *offsets
+            offset += value
+         text_x = offset + relative_x
+         size = tonumber attrs\match 'font%-size="([^"]+)"'
+         text_family = attrs\match 'font%-family="([^"]+)"'
+         sign = body\match "([℣℟])%."
+         if sign
+            first_attrs, first_text = body\match "<tspan([^>]*)>(.-)</tspan>"
+            next_attrs = body\match "<tspan[^>]*>.-</tspan><tspan([^>]*)>"
+            next_x = next_attrs and tonumber next_attrs\match ' x="([^"]+)"'
+            drawn_family = first_attrs\match "font%-family: '([^']+)'"
+            assert_truthy next_x, "explicit x after #{sign}"
+            assert_truthy drawn_family, "drawn family of #{sign}"
+            -- Reserved: sign + the leading space of the next span, measured
+            -- in its own (text) family. Drawn: the same, recomposed.
+            reserved = next_x - relative_x
+            drawn = text_advance(drawn_family, size, first_text) +
+               text_advance(text_family, size, " ")
+            assert_near drawn, reserved, 0.01, "reserved advance of #{sign}"
+            assert_truthy next_x >= relative_x + text_advance(drawn_family, size, first_text) - 0.01,
+               "text after #{sign} does not overlap it"
+            if previous_end
+               assert_truthy text_x >= previous_end - 0.01,
+                  "#{sign} starts after the previous lyric"
+            checked += 1
+         -- End of this text element, in absolute coordinates, for the next.
+         previous_end = text_x
+         for span_attrs, span_text in body\gmatch "<tspan([^>]*)>(.-)</tspan>" do
+            family = span_attrs\match "font%-family: '([^']+)'" or text_family
+            previous_end += text_advance family, size, span_text
+      pos = next_pos
+   assert_equal 2, checked, "both signs checked"
 
 scenario "helpers-font", ->
    font = I.sile_font "FreeSerif"

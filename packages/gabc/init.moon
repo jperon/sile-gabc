@@ -146,31 +146,6 @@ resolved_family = (family, weight, style) ->
    face = SILE.font.cache options, SILE.shaper.getFace
    face and face.family or family
 
-font_cache = {}
-
-sile_font = (requested) ->
-   family = requested
-   if not family or family == ""
-      family = SILE.settings\get "gabc.textfont"
-   if not family or family == ""
-      family = SILE.settings\get "font.family"
-   actual = resolved_family family, 400, "normal"
-   return font_cache[actual] if font_cache[actual]
-   variants = {
-      Regular: { 400, "normal" }
-      Italic: { 400, "italic" }
-      Bold: { 700, "normal" }
-      BoldItalic: { 700, "italic" }
-   }
-   dictionary = {}
-   for name, variant in pairs variants
-      dictionary[name] = sile_measure actual, variant[1], variant[2]
-      -- exsurge replaces "{}" in the family by the style name.
-      dictionary[actual .. name] = dictionary[name]
-   font = { family: actual .. "{}", dictionary: dictionary }
-   font_cache[actual] = font
-   font
-
 -- The engine draws the versicle/response signs (℣/℟) with its own
 -- ExsurgeChar.otf, which we do not ship. They are recomposed in the text font
 -- when the face fontconfig resolves for it has both signs, else in the first
@@ -220,6 +195,53 @@ special_char_family = (family) ->
    chosen = gabc_util.choose_special_family family, data.families, data.faces, family_face
    special_char_family_cache[family] = chosen
    chosen
+
+-- The engine lays out the versicle/response span under the family name
+-- 'Exsurge Characters' as "V."/"R." (specialCharText); after engraving,
+-- rewrite_special_chars draws ℣/℟ in the family special_char_family picks.
+-- Measuring that span in the text font would reserve another advance than the
+-- one drawn, and the engine spaces the next syllable from it. Give the
+-- 'Exsurge Characters' entries a measure that maps the sign like the rewrite
+-- and shapes it in the family it will be drawn in.
+special_measure = (family, weight, style) ->
+   measures = {}
+   layout = (text) ->
+      mapped = text\gsub "[vVrR]", (char) -> gabc_util.SPECIAL_CHARS[char]
+      target = if mapped != text then special_char_family(family) else family
+      measures[target] or= sile_measure target, weight, style
+      measures[target].layout mapped
+   { unitsPerEm: 1000, layout: layout }
+
+font_cache = {}
+
+sile_font = (requested) ->
+   family = requested
+   if not family or family == ""
+      family = SILE.settings\get "gabc.textfont"
+   if not family or family == ""
+      family = SILE.settings\get "font.family"
+   actual = resolved_family family, 400, "normal"
+   return font_cache[actual] if font_cache[actual]
+   variants = {
+      Regular: { 400, "normal" }
+      Italic: { 400, "italic" }
+      Bold: { 700, "normal" }
+      BoldItalic: { 700, "italic" }
+   }
+   dictionary = {}
+   for name, variant in pairs variants
+      dictionary[name] = sile_measure actual, variant[1], variant[2]
+      -- exsurge replaces "{}" in the family by the style name.
+      dictionary[actual .. name] = dictionary[name]
+   -- The engine asks for its own sign font by family name, quoted as in the
+   -- SVG style; map both spellings and the "{}"-expanded keys.
+   for key in *{ "'Exsurge Characters'", "Exsurge Characters" }
+      for name, variant in pairs variants
+         dictionary[key .. name] = special_measure actual, variant[1], variant[2]
+      dictionary[key] = dictionary[key .. "Regular"]
+   font = { family: actual .. "{}", dictionary: dictionary }
+   font_cache[actual] = font
+   font
 
 -- Defined with the drop cap image helpers below; provider closes over it.
 image_loader = nil

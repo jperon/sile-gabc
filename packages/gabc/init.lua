@@ -230,50 +230,6 @@ resolved_family = function(family, weight, style)
   local face = SILE.font.cache(options, SILE.shaper.getFace)
   return face and face.family or family
 end
-local font_cache = { }
-local sile_font
-sile_font = function(requested)
-  local family = requested
-  if not family or family == "" then
-    family = SILE.settings:get("gabc.textfont")
-  end
-  if not family or family == "" then
-    family = SILE.settings:get("font.family")
-  end
-  local actual = resolved_family(family, 400, "normal")
-  if font_cache[actual] then
-    return font_cache[actual]
-  end
-  local variants = {
-    Regular = {
-      400,
-      "normal"
-    },
-    Italic = {
-      400,
-      "italic"
-    },
-    Bold = {
-      700,
-      "normal"
-    },
-    BoldItalic = {
-      700,
-      "italic"
-    }
-  }
-  local dictionary = { }
-  for name, variant in pairs(variants) do
-    dictionary[name] = sile_measure(actual, variant[1], variant[2])
-    dictionary[actual .. name] = dictionary[name]
-  end
-  local font = {
-    family = actual .. "{}",
-    dictionary = dictionary
-  }
-  font_cache[actual] = font
-  return font
-end
 local sign_data = nil
 local family_face_cache = { }
 local special_char_family_cache = { }
@@ -330,6 +286,84 @@ special_char_family = function(family)
   local chosen = gabc_util.choose_special_family(family, data.families, data.faces, family_face)
   special_char_family_cache[family] = chosen
   return chosen
+end
+local special_measure
+special_measure = function(family, weight, style)
+  local measures = { }
+  local layout
+  layout = function(text)
+    local mapped = text:gsub("[vVrR]", function(char)
+      return gabc_util.SPECIAL_CHARS[char]
+    end)
+    local target
+    if mapped ~= text then
+      target = special_char_family(family)
+    else
+      target = family
+    end
+    local _update_0 = target
+    measures[_update_0] = measures[_update_0] or sile_measure(target, weight, style)
+    return measures[target].layout(mapped)
+  end
+  return {
+    unitsPerEm = 1000,
+    layout = layout
+  }
+end
+local font_cache = { }
+local sile_font
+sile_font = function(requested)
+  local family = requested
+  if not family or family == "" then
+    family = SILE.settings:get("gabc.textfont")
+  end
+  if not family or family == "" then
+    family = SILE.settings:get("font.family")
+  end
+  local actual = resolved_family(family, 400, "normal")
+  if font_cache[actual] then
+    return font_cache[actual]
+  end
+  local variants = {
+    Regular = {
+      400,
+      "normal"
+    },
+    Italic = {
+      400,
+      "italic"
+    },
+    Bold = {
+      700,
+      "normal"
+    },
+    BoldItalic = {
+      700,
+      "italic"
+    }
+  }
+  local dictionary = { }
+  for name, variant in pairs(variants) do
+    dictionary[name] = sile_measure(actual, variant[1], variant[2])
+    dictionary[actual .. name] = dictionary[name]
+  end
+  local _list_0 = {
+    "'Exsurge Characters'",
+    "Exsurge Characters"
+  }
+  for _index_0 = 1, #_list_0 do
+    local key = _list_0[_index_0]
+    for name, variant in pairs(variants) do
+      dictionary[key .. name] = special_measure(actual, variant[1], variant[2])
+    end
+    dictionary[key] = dictionary[key .. "Regular"]
+  end
+  local font = {
+    family = actual .. "{}",
+    dictionary = dictionary
+  }
+  font_cache[actual] = font
+  return font
 end
 local image_loader = nil
 local provider

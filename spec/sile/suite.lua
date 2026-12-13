@@ -17,6 +17,12 @@ assert_close = function(expected, actual, label)
     return fail(tostring(label) .. ": expected " .. tostring(tostring(expected)) .. ", got " .. tostring(tostring(actual)))
   end
 end
+local assert_near
+assert_near = function(expected, actual, tolerance, label)
+  if not actual or math.abs(expected - actual) > tolerance then
+    return fail(tostring(label) .. ": expected " .. tostring(tostring(expected)) .. " ± " .. tostring(tolerance) .. ", got " .. tostring(tostring(actual)))
+  end
+end
 local assert_match
 assert_match = function(pattern, text, label)
   if not tostring(text):match(pattern) then
@@ -946,6 +952,98 @@ scenario("special-chars", function()
   assert_truthy(svg:find("font-family: 'FreeSerif'", 1, true), "text family kept")
   assert_truthy((not svg:find("Exsurge Characters", 1, true)), "Exsurge family dropped")
   return assert_truthy(svg:find("fill: #d00", 1, true), "rubric colour kept")
+end)
+local text_advance
+text_advance = function(family, size, text)
+  local options = SILE.font.loadDefaults({
+    family = family,
+    size = size,
+    weight = 400,
+    style = "normal"
+  })
+  options.family = family
+  options.filename = nil
+  local width = 0
+  local _list_0 = SILE.shaper:shapeToken(text, options)
+  for _index_0 = 1, #_list_0 do
+    local item = _list_0[_index_0]
+    width = width + item.width
+  end
+  return width
+end
+scenario("special-chars-measure", function()
+  local directory = "tmp/spec-sile/cache-special-measure"
+  os.execute("rm -rf " .. directory)
+  render_with_engine({
+    renderer = "sile",
+    cache = directory,
+    textfont = "FreeMono",
+    width = "240pt"
+  }, "(c4) <sp>V/</sp>. Ut(d) <sp>R/</sp>. Ut(d) (::)\n")
+  local svg = nil
+  for entry in require("lfs").dir(directory) do
+    if entry:match("%-1%.svg$") then
+      svg = read_file(directory .. "/" .. entry)
+    end
+  end
+  assert_truthy(svg, "cached slice")
+  local checked = 0
+  local previous_end = nil
+  local offsets = { }
+  local pos = 1
+  while true do
+    local start, stop, closing, tag = svg:find("<(/?)(%a+)[^>]*>", pos)
+    if not (start) then
+      break
+    end
+    local next_pos = stop + 1
+    if tag == "g" then
+      if closing == "/" then
+        table.remove(offsets)
+      else
+        local x = svg:sub(start, stop):match('transform="translate%(([^,]+),')
+        offsets[#offsets + 1] = tonumber(x) or 0
+      end
+    elseif tag == "text" and closing ~= "/" then
+      local close_start = assert(svg:find("</text>", stop + 1, true))
+      local attrs = svg:sub(start, stop)
+      local body = svg:sub(stop + 1, close_start - 1)
+      next_pos = close_start + 7
+      local relative_x = tonumber(attrs:match(' x="([^"]+)"'))
+      local offset = 0
+      for _index_0 = 1, #offsets do
+        local value = offsets[_index_0]
+        offset = offset + value
+      end
+      local text_x = offset + relative_x
+      local size = tonumber(attrs:match('font%-size="([^"]+)"'))
+      local text_family = attrs:match('font%-family="([^"]+)"')
+      local sign = body:match("([℣℟])%.")
+      if sign then
+        local first_attrs, first_text = body:match("<tspan([^>]*)>(.-)</tspan>")
+        local next_attrs = body:match("<tspan[^>]*>.-</tspan><tspan([^>]*)>")
+        local next_x = next_attrs and tonumber(next_attrs:match(' x="([^"]+)"'))
+        local drawn_family = first_attrs:match("font%-family: '([^']+)'")
+        assert_truthy(next_x, "explicit x after " .. tostring(sign))
+        assert_truthy(drawn_family, "drawn family of " .. tostring(sign))
+        local reserved = next_x - relative_x
+        local drawn = text_advance(drawn_family, size, first_text) + text_advance(text_family, size, " ")
+        assert_near(drawn, reserved, 0.01, "reserved advance of " .. tostring(sign))
+        assert_truthy(next_x >= relative_x + text_advance(drawn_family, size, first_text) - 0.01, "text after " .. tostring(sign) .. " does not overlap it")
+        if previous_end then
+          assert_truthy(text_x >= previous_end - 0.01, tostring(sign) .. " starts after the previous lyric")
+        end
+        checked = checked + 1
+      end
+      previous_end = text_x
+      for span_attrs, span_text in body:gmatch("<tspan([^>]*)>(.-)</tspan>") do
+        local family = span_attrs:match("font%-family: '([^']+)'" or text_family)
+        previous_end = previous_end + text_advance(family, size, span_text)
+      end
+    end
+    pos = next_pos
+  end
+  return assert_equal(2, checked, "both signs checked")
 end)
 scenario("helpers-font", function()
   local font = I.sile_font("FreeSerif")
