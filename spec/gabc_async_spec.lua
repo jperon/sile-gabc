@@ -1,0 +1,123 @@
+local async = require("gabc_async")
+local lfs = require("lfs")
+local directory = "tmp/spec-async"
+local reset
+reset = function()
+  os.execute("rm -rf " .. directory)
+  return async.ensure_directory(directory)
+end
+local task
+task = function(key, extra)
+  if extra == nil then
+    extra = { }
+  end
+  local value = {
+    key = key,
+    source = "(c4) A(f) (::)\n",
+    width = 123.5,
+    options = {
+      notescale = 1
+    }
+  }
+  for name, item in pairs(extra) do
+    value[name] = item
+  end
+  return value
+end
+return describe("gabc_async", function()
+  before_each(reset)
+  after_each(function()
+    return os.execute("rm -rf " .. directory)
+  end)
+  it("round-trips a nested task table", function()
+    local value = task("a", {
+      dimensions = {
+        staffsize = 0.9
+      },
+      flag = true
+    })
+    return assert.are.same(value, async.decode(async.encode(value)))
+  end)
+  it("queues a key once", function()
+    assert.is_true(async.enqueue(directory, task("a")))
+    assert.is_false(async.enqueue(directory, task("a")))
+    return assert.are.equal(1, async.pending(directory))
+  end)
+  it("takes a task atomically: the second take finds nothing", function()
+    async.enqueue(directory, task("a"))
+    local first = async.take(directory, 1)
+    local second = async.take(directory, 2)
+    assert.are.equal("a", first.key)
+    assert.is_nil(second)
+    return assert.are.equal(0, async.pending(directory))
+  end)
+  it("gives distinct tasks to distinct workers", function()
+    async.enqueue(directory, task("a"))
+    async.enqueue(directory, task("b"))
+    local first = async.take(directory, 1)
+    local second = async.take(directory, 2)
+    assert.are.equal("a", first.key)
+    return assert.are.equal("b", second.key)
+  end)
+  it("settles a completed task", function()
+    async.enqueue(directory, task("a"))
+    local _, path = async.take(directory, 1)
+    async.complete(path, true)
+    assert.is_true(async.settled(directory, "a"))
+    return assert.are.equal(0, #async.errors(directory))
+  end)
+  it("reports a failed task with its message", function()
+    async.enqueue(directory, task("a"))
+    local _, path = async.take(directory, 1)
+    async.complete(path, false, "boom")
+    assert.is_true(async.settled(directory, "a"))
+    local failed = async.errors(directory)
+    assert.are.equal(1, #failed)
+    return assert.are.equal("boom", failed[1].message)
+  end)
+  it("marks and reads the stop file", function()
+    assert.is_false(async.stopped(directory))
+    async.mark_stop(directory)
+    return assert.is_true(async.stopped(directory))
+  end)
+  it("waits for every sent key", function()
+    async.enqueue(directory, task("a"))
+    async.enqueue(directory, task("b"))
+    local _list_0 = {
+      "a",
+      "b"
+    }
+    for _index_0 = 1, #_list_0 do
+      local key = _list_0[_index_0]
+      local _, path = async.take(directory, 1)
+      async.complete(path, true)
+    end
+    return assert.is_true(async.wait_for(directory, {
+      a = true,
+      b = true
+    }, 1))
+  end)
+  it("stops waiting on a worker error", function()
+    async.enqueue(directory, task("a"))
+    local _, path = async.take(directory, 1)
+    async.complete(path, false, "bad gabc")
+    local ok, message = async.wait_for(directory, {
+      a = true
+    }, 1)
+    assert.is_false(ok)
+    return assert.are.equal("bad gabc", message)
+  end)
+  return it("runs a worker over the queue and stops at end of queue", function()
+    local rendered = { }
+    async.enqueue(directory, task("a"))
+    async.enqueue(directory, task("b"))
+    async.mark_stop(directory)
+    async.worker(directory, 1, function(item)
+      rendered[#rendered + 1] = item.key
+    end)
+    table.sort(rendered)
+    assert.are.equal("a,b", table.concat(rendered, ","))
+    assert.is_true(async.settled(directory, "a"))
+    return assert.is_true(async.settled(directory, "b"))
+  end)
+end)

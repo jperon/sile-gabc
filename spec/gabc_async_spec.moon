@@ -1,0 +1,96 @@
+-- gabc_async: the task queue of the async engraving pool. Bare LuaJIT, no
+-- SILE: tasks live under tmp/spec-async.
+
+async = require "gabc_async"
+lfs = require "lfs"
+
+directory = "tmp/spec-async"
+
+reset = ->
+   os.execute "rm -rf " .. directory
+   async.ensure_directory directory
+
+task = (key, extra = {}) ->
+   value = { key: key, source: "(c4) A(f) (::)\n", width: 123.5, options: { notescale: 1 } }
+   for name, item in pairs extra
+      value[name] = item
+   value
+
+describe "gabc_async", ->
+   before_each reset
+   after_each ->
+      os.execute "rm -rf " .. directory
+
+   it "round-trips a nested task table", ->
+      value = task "a", { dimensions: { staffsize: 0.9 }, flag: true }
+      assert.are.same value, async.decode async.encode value
+
+   it "queues a key once", ->
+      assert.is_true async.enqueue directory, task "a"
+      assert.is_false async.enqueue directory, task "a"
+      assert.are.equal 1, async.pending directory
+
+   it "takes a task atomically: the second take finds nothing", ->
+      async.enqueue directory, task "a"
+      first = async.take directory, 1
+      second = async.take directory, 2
+      assert.are.equal "a", first.key
+      assert.is_nil second
+      assert.are.equal 0, async.pending directory
+
+   it "gives distinct tasks to distinct workers", ->
+      async.enqueue directory, task "a"
+      async.enqueue directory, task "b"
+      first = async.take directory, 1
+      second = async.take directory, 2
+      assert.are.equal "a", first.key
+      assert.are.equal "b", second.key
+
+   it "settles a completed task", ->
+      async.enqueue directory, task "a"
+      _, path = async.take directory, 1
+      async.complete path, true
+      assert.is_true async.settled directory, "a"
+      assert.are.equal 0, #async.errors directory
+
+   it "reports a failed task with its message", ->
+      async.enqueue directory, task "a"
+      _, path = async.take directory, 1
+      async.complete path, false, "boom"
+      assert.is_true async.settled directory, "a"
+      failed = async.errors directory
+      assert.are.equal 1, #failed
+      assert.are.equal "boom", failed[1].message
+
+   it "marks and reads the stop file", ->
+      assert.is_false async.stopped directory
+      async.mark_stop directory
+      assert.is_true async.stopped directory
+
+   it "waits for every sent key", ->
+      async.enqueue directory, task "a"
+      async.enqueue directory, task "b"
+      for key in *{ "a", "b" }
+         _, path = async.take directory, 1
+         async.complete path, true
+      assert.is_true async.wait_for directory, { a: true, b: true }, 1
+
+   it "stops waiting on a worker error", ->
+      async.enqueue directory, task "a"
+      _, path = async.take directory, 1
+      async.complete path, false, "bad gabc"
+      ok, message = async.wait_for directory, { a: true }, 1
+      assert.is_false ok
+      assert.are.equal "bad gabc", message
+
+   it "runs a worker over the queue and stops at end of queue", ->
+      rendered = {}
+      async.enqueue directory, task "a"
+      async.enqueue directory, task "b"
+      async.mark_stop directory
+      async.worker directory, 1, (item) ->
+         rendered[#rendered + 1] = item.key
+      table.sort rendered
+      assert.are.equal "a,b", table.concat rendered, ","
+      assert.is_true async.settled directory, "a"
+      assert.is_true async.settled directory, "b"
