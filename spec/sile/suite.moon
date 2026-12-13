@@ -854,6 +854,68 @@ scenario "special-chars-measure", ->
       pos = next_pos
    assert_equal 2, checked, "both signs checked"
 
+-- Ligne réelle de l'Introït Gaudete : « co, » et « gau » sont séparés par une
+-- barre sans parole. keepWithinStaffRight reprenait l'espace de cette barre et
+-- soudait les deux mots dans le vrai rendu SILE, alors que l'espace mesurée
+-- par le moteur était correcte. On lit les positions dans le SVG gravé et on
+-- mesure l'écart avec la police réelle.
+scenario "lyric-word-gap", ->
+   directory = "tmp/spec-sile/cache-word-gap"
+   os.execute "rm -rf " .. directory
+   render_with_engine {
+      cache: directory
+      width: "300pt"
+      fontsize: "engine"
+      staffsize: 0.643
+      textscale: 0.857
+      spacelinestext: 1.6
+      spacebetweensystems: 0.4
+      orthography: "1962"
+      textfont: "FreeSerif"
+   }, read_file "spec/sile/gaudete-1225-11.gabc"
+   svg = nil
+   for entry in require("lfs").dir directory
+      if entry\match "%.svg$"
+         slice = read_file directory .. "/" .. entry
+         if slice\find(">co,<", 1, true) and slice\find(">gau<", 1, true)
+            svg = slice
+   assert_truthy svg, "système contenant « co, » et « gau »"
+   positions = {}
+   offsets = {}
+   pos = 1
+   while true
+      start, stop, closing, tag = svg\find "<(/?)(%a+)[^>]*>", pos
+      break unless start
+      next_pos = stop + 1
+      if tag == "g"
+         if closing == "/"
+            table.remove offsets
+         else
+            x = svg\sub(start, stop)\match 'transform="translate%(([^,]+),'
+            offsets[#offsets + 1] = tonumber(x) or 0
+      elseif tag == "text" and closing != "/"
+         close_start = assert svg\find("</text>", stop + 1, true)
+         attrs = svg\sub start, stop
+         body = svg\sub stop + 1, close_start - 1
+         next_pos = close_start + 7
+         relative_x = tonumber attrs\match ' x="([^"]+)"'
+         offset = 0
+         for value in *offsets
+            offset += value
+         family = attrs\match 'font%-family="([^"]+)"'
+         size = tonumber attrs\match 'font%-size="([^"]+)"'
+         first = body\match "<tspan[^>]*>(.-)</tspan>"
+         if first == "co," or first == "gau"
+            positions[first] = { x: offset + relative_x, size: size, family: family }
+      pos = next_pos
+   assert_truthy positions["co,"], "« co, » introuvable"
+   assert_truthy positions["gau"], "« gau » introuvable"
+   co = positions["co,"]
+   gau = positions["gau"]
+   space = text_advance gau.family, gau.size, " "
+   gap = gau.x - co.x - text_advance(co.family, co.size, "co,")
+   assert_truthy gap + 0.01 >= space, "mots soudés : écart #{gap} < espace #{space}"
+
 scenario "helpers-font", ->
    font = I.sile_font "FreeSerif"
    assert_match "FreeSerif", font.family, "font family"

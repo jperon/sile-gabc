@@ -1045,6 +1045,78 @@ scenario("special-chars-measure", function()
   end
   return assert_equal(2, checked, "both signs checked")
 end)
+scenario("lyric-word-gap", function()
+  local directory = "tmp/spec-sile/cache-word-gap"
+  os.execute("rm -rf " .. directory)
+  render_with_engine({
+    cache = directory,
+    width = "300pt",
+    fontsize = "engine",
+    staffsize = 0.643,
+    textscale = 0.857,
+    spacelinestext = 1.6,
+    spacebetweensystems = 0.4,
+    orthography = "1962",
+    textfont = "FreeSerif"
+  }, read_file("spec/sile/gaudete-1225-11.gabc"))
+  local svg = nil
+  for entry in require("lfs").dir(directory) do
+    if entry:match("%.svg$") then
+      local slice = read_file(directory .. "/" .. entry)
+      if slice:find(">co,<", 1, true) and slice:find(">gau<", 1, true) then
+        svg = slice
+      end
+    end
+  end
+  assert_truthy(svg, "système contenant « co, » et « gau »")
+  local positions = { }
+  local offsets = { }
+  local pos = 1
+  while true do
+    local start, stop, closing, tag = svg:find("<(/?)(%a+)[^>]*>", pos)
+    if not (start) then
+      break
+    end
+    local next_pos = stop + 1
+    if tag == "g" then
+      if closing == "/" then
+        table.remove(offsets)
+      else
+        local x = svg:sub(start, stop):match('transform="translate%(([^,]+),')
+        offsets[#offsets + 1] = tonumber(x) or 0
+      end
+    elseif tag == "text" and closing ~= "/" then
+      local close_start = assert(svg:find("</text>", stop + 1, true))
+      local attrs = svg:sub(start, stop)
+      local body = svg:sub(stop + 1, close_start - 1)
+      next_pos = close_start + 7
+      local relative_x = tonumber(attrs:match(' x="([^"]+)"'))
+      local offset = 0
+      for _index_0 = 1, #offsets do
+        local value = offsets[_index_0]
+        offset = offset + value
+      end
+      local family = attrs:match('font%-family="([^"]+)"')
+      local size = tonumber(attrs:match('font%-size="([^"]+)"'))
+      local first = body:match("<tspan[^>]*>(.-)</tspan>")
+      if first == "co," or first == "gau" then
+        positions[first] = {
+          x = offset + relative_x,
+          size = size,
+          family = family
+        }
+      end
+    end
+    pos = next_pos
+  end
+  assert_truthy(positions["co,"], "« co, » introuvable")
+  assert_truthy(positions["gau"], "« gau » introuvable")
+  local co = positions["co,"]
+  local gau = positions["gau"]
+  local space = text_advance(gau.family, gau.size, " ")
+  local gap = gau.x - co.x - text_advance(co.family, co.size, "co,")
+  return assert_truthy(gap + 0.01 >= space, "mots soudés : écart " .. tostring(gap) .. " < espace " .. tostring(space))
+end)
 scenario("helpers-font", function()
   local font = I.sile_font("FreeSerif")
   assert_match("FreeSerif", font.family, "font family")
