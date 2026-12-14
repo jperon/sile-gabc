@@ -526,6 +526,8 @@ file_exists = function(path)
   return false
 end
 local shell_quote = gabc_util.shell_quote
+local atomic_write = gabc_util.atomic_write
+local temporary_path = gabc_util.temporary_path
 local run
 run = function(command)
   local result = os.execute(command)
@@ -757,13 +759,17 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
 end
 local system_pdf
 system_pdf = function(svg, svg_path, pdf_path, renderer)
-  local handle = assert(io.open(svg_path, "wb"))
-  handle:write(svg)
-  handle:close()
+  assert(atomic_write(svg_path, svg))
   if renderer == "sile" then
     return svg_path
   end
-  local raw_pdf = pdf_path:gsub("%.pdf$", ".rsvg.pdf")
+  local raw_pdf = temporary_path((pdf_path:gsub("%.pdf$", ".rsvg.pdf")))
+  local pdf_temporary = temporary_path(pdf_path)
+  local cleanup
+  cleanup = function()
+    os.remove(raw_pdf)
+    return os.remove(pdf_temporary)
+  end
   local ok, status = have_rsvg()
   if not ok then
     SU.error("gabc: rsvg-convert not found; run SILE inside `nix-shell -p librsvg` " .. "or install librsvg")
@@ -771,14 +777,20 @@ system_pdf = function(svg, svg_path, pdf_path, renderer)
   local command = "rsvg-convert -f pdf -o " .. shell_quote(raw_pdf) .. " " .. shell_quote(svg_path)
   ok, status = run(command)
   if not ok then
+    cleanup()
     SU.error("gabc: rsvg-convert failed (" .. tostring(status) .. ") for " .. svg_path)
   end
-  command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=" .. PDF_COMPATIBILITY .. " -sOutputFile=" .. shell_quote(pdf_path) .. " " .. shell_quote(raw_pdf)
+  command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=" .. PDF_COMPATIBILITY .. " -sOutputFile=" .. shell_quote(pdf_temporary) .. " " .. shell_quote(raw_pdf)
   ok, status = run(command)
+  os.remove(raw_pdf)
   if not ok then
+    os.remove(pdf_temporary)
     SU.error("gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. raw_pdf)
   end
-  os.remove(raw_pdf)
+  if not (os.rename(pdf_temporary, pdf_path)) then
+    os.remove(pdf_temporary)
+    SU.error("gabc: cannot rename " .. pdf_temporary .. " to " .. pdf_path)
+  end
   return pdf_path
 end
 local push_system_break
@@ -937,9 +949,7 @@ start_pool = function(options, directory)
     jobs = jobs
   }
   if pid then
-    local handle = assert(io.open(run_directory .. "/main.pid", "w"))
-    handle:write(tostring(pid))
-    handle:close()
+    assert(atomic_write(run_directory .. "/main.pid", tostring(pid)))
   end
   local executable = (arg and arg[0]) or "sile"
   local worker_document = root .. "/packages/gabc/async-worker.sil"
@@ -1056,9 +1066,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     local data = read_image_source(initial_image, base_dir)
     if data then
       dropcap_png = directory .. "/" .. key .. "-dropcap.png"
-      local handle = assert(io.open(dropcap_png, "wb"))
-      handle:write(data)
-      handle:close()
+      assert(atomic_write(dropcap_png, data))
     end
   end
   local manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
@@ -1068,8 +1076,10 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   local bars = { }
   if manifest and file_exists(manifest) then
     local handle = io.open(manifest, "r")
-    local content = handle:read("*a")
-    handle:close()
+    local content = handle and handle:read("*a" or "")
+    if handle then
+      handle:close()
+    end
     local fields = { }
     for field in content:gmatch("%S+") do
       fields[#fields + 1] = field
@@ -1147,7 +1157,6 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     end
     image_pages[1] = image_page
     if manifest then
-      local handle = assert(io.open(manifest, "w"))
       local values = {
         tostring(#systems),
         string.format("%.6f", left)
@@ -1167,8 +1176,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
         local name = bars[index]
         values[#values + 1] = (name and name ~= "") and name or "-"
       end
-      handle:write(table.concat(values, " "))
-      handle:close()
+      assert(atomic_write(manifest, table.concat(values, " ")))
     end
   end
   if dropcap_png and image_pages[1] then

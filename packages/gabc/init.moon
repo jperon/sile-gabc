@@ -375,6 +375,8 @@ file_exists = (path) ->
    false
 
 shell_quote = gabc_util.shell_quote
+atomic_write = gabc_util.atomic_write
+temporary_path = gabc_util.temporary_path
 
 run = (command) ->
    result = os.execute command
@@ -622,12 +624,17 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
 -- image with alpha stays a small image + SMask instead of flattening the
 -- whole page.
 system_pdf = (svg, svg_path, pdf_path, renderer) ->
-   handle = assert io.open svg_path, "wb"
-   handle\write svg
-   handle\close!
+   -- Both files are cache entries other profiles read while engraving: write
+   -- them under unique temporary names and rename once complete, so a reader
+   -- never embeds a truncated SVG or PDF (see gabc_util.atomic_write).
+   assert atomic_write svg_path, svg
    if renderer == "sile"
       return svg_path
-   raw_pdf = pdf_path\gsub "%.pdf$", ".rsvg.pdf"
+   raw_pdf = temporary_path (pdf_path\gsub "%.pdf$", ".rsvg.pdf")
+   pdf_temporary = temporary_path pdf_path
+   cleanup = ->
+      os.remove raw_pdf
+      os.remove pdf_temporary
    ok, status = have_rsvg!
    if not ok
       SU.error "gabc: rsvg-convert not found; run SILE inside `nix-shell -p librsvg` " ..
@@ -635,14 +642,19 @@ system_pdf = (svg, svg_path, pdf_path, renderer) ->
    command = "rsvg-convert -f pdf -o " .. shell_quote(raw_pdf) .. " " .. shell_quote(svg_path)
    ok, status = run command
    if not ok
+      cleanup!
       SU.error "gabc: rsvg-convert failed (" .. tostring(status) .. ") for " .. svg_path
    command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=" ..
-      PDF_COMPATIBILITY .. " -sOutputFile=" .. shell_quote(pdf_path) .. " " ..
+      PDF_COMPATIBILITY .. " -sOutputFile=" .. shell_quote(pdf_temporary) .. " " ..
       shell_quote(raw_pdf)
    ok, status = run command
-   if not ok
-      SU.error "gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. raw_pdf
    os.remove raw_pdf
+   if not ok
+      os.remove pdf_temporary
+      SU.error "gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. raw_pdf
+   unless os.rename pdf_temporary, pdf_path
+      os.remove pdf_temporary
+      SU.error "gabc: cannot rename " .. pdf_temporary .. " to " .. pdf_path
    pdf_path
 
 -- Glue and penalty after a system. The page builder rates a break by
@@ -811,9 +823,7 @@ start_pool = (options, directory) ->
       jobs: jobs
    }
    if pid
-      handle = assert io.open run_directory .. "/main.pid", "w"
-      handle\write tostring pid
-      handle\close!
+      assert atomic_write run_directory .. "/main.pid", tostring pid
    executable = (arg and arg[0]) or "sile"
    worker_document = root .. "/packages/gabc/async-worker.sil"
    unless file_exists worker_document
@@ -926,9 +936,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       data = read_image_source initial_image, base_dir
       if data
          dropcap_png = directory .. "/" .. key .. "-dropcap.png"
-         handle = assert io.open dropcap_png, "wb"
-         handle\write data
-         handle\close!
+         assert atomic_write dropcap_png, data
 
    -- Cache hit: the manifest stores the number of systems, the left
    -- overflow (points) of the first one, and for renderer=sile the geometry
@@ -942,8 +950,11 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    bars = {}
    if manifest and file_exists manifest
       handle = io.open manifest, "r"
-      content = handle\read "*a"
-      handle\close!
+      -- A manifest may disappear between the check and the open (cache
+      -- cleanup, concurrent writer): treat it as a miss, never a fatal error.
+      content = handle and handle\read "*a" or ""
+      if handle
+         handle\close!
       fields = {}
       for field in content\gmatch "%S+"
          fields[#fields + 1] = field
@@ -1016,7 +1027,6 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          left_offsets[index] = index == 1 and left or 0
       image_pages[1] = image_page
       if manifest
-         handle = assert io.open manifest, "w"
          values = { tostring(#systems), string.format("%.6f", left) }
          if image_page
             for _, name in ipairs { "system_height", "x", "y", "width", "height" }
@@ -1024,8 +1034,9 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          for index = 1, #systems
             name = bars[index]
             values[#values + 1] = (name and name != "") and name or "-"
-         handle\write table.concat values, " "
-         handle\close!
+         -- Written last and atomically: the systems are already in place
+         -- when the manifest appears, and a reader never parses a partial one.
+         assert atomic_write manifest, table.concat values, " "
    if dropcap_png and image_pages[1]
       image_pages[1].path = dropcap_png
 

@@ -96,6 +96,53 @@ shell_quote = (text) ->
    "'" .. tostring(text)\gsub("'", "'\\''") .. "'"
 
 -- ---------------------------------------------------------------------------
+-- Atomic file writes
+-- ---------------------------------------------------------------------------
+-- The cache directory (gabc.cache, tmp-gabc by default) is shared by every
+-- profile engraved at the same time, and the per-profile lock does not cover
+-- it: a cache entry or its manifest must never be visible half-written. The
+-- bytes go to a unique temporary file in the same directory, then os.rename
+-- puts it in place. rename is atomic on POSIX and within one filesystem, so a
+-- concurrent reader sees either the previous file or the complete new one.
+
+atomic_sequence = 0
+
+-- The pid keeps two processes writing the same path apart; /proc/self/stat
+-- starts with it, which needs no extra module.
+process_id = ->
+   handle = io.open "/proc/self/stat", "r"
+   if handle
+      line = handle\read "*l"
+      handle\close!
+      value = line and tonumber line\match "^%d+"
+      return value if value
+   nil
+
+-- Unique temporary name next to `path` (same directory, so rename stays on
+-- one filesystem). Exposed for writers that need the name before the bytes
+-- (rsvg-convert, Ghostscript).
+temporary_path = (path) ->
+   atomic_sequence += 1
+   path .. ".tmp-" .. tostring(process_id! or 0) .. "-" .. tostring atomic_sequence
+
+-- Write `data` to `path` atomically. Returns true, or nil plus an error
+-- message; the temporary file is removed in every failure case.
+atomic_write = (path, data) ->
+   temporary = temporary_path path
+   handle, open_err = io.open temporary, "wb"
+   unless handle
+      return nil, open_err or ("cannot write " .. temporary)
+   written, write_err = handle\write data
+   handle\close!
+   unless written
+      os.remove temporary
+      return nil, write_err or ("cannot write " .. temporary)
+   unless os.rename temporary, path
+      os.remove temporary
+      return nil, "cannot rename " .. temporary .. " to " .. path
+   true
+
+-- ---------------------------------------------------------------------------
 -- Drop cap images
 -- ---------------------------------------------------------------------------
 -- gabc_env.load_image(source) -> { width, height, rows, href }: rows is the
@@ -462,6 +509,9 @@ M.normalize_options = normalize_options
 M.force_initial = force_initial
 M.dimensions_key = dimensions_key
 M.shell_quote = shell_quote
+M.atomic_write = atomic_write
+M.temporary_path = temporary_path
+M.process_id = process_id
 M.PNG_SIGNATURE = PNG_SIGNATURE
 M.u32 = u32
 M.png_chunks = png_chunks

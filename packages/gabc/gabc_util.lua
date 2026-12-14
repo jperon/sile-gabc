@@ -91,6 +91,44 @@ local shell_quote
 shell_quote = function(text)
   return "'" .. tostring(text):gsub("'", "'\\''") .. "'"
 end
+local atomic_sequence = 0
+local process_id
+process_id = function()
+  local handle = io.open("/proc/self/stat", "r")
+  if handle then
+    local line = handle:read("*l")
+    handle:close()
+    local value = line and tonumber(line:match("^%d+"))
+    if value then
+      return value
+    end
+  end
+  return nil
+end
+local temporary_path
+temporary_path = function(path)
+  atomic_sequence = atomic_sequence + 1
+  return path .. ".tmp-" .. tostring(process_id() or 0) .. "-" .. tostring(atomic_sequence)
+end
+local atomic_write
+atomic_write = function(path, data)
+  local temporary = temporary_path(path)
+  local handle, open_err = io.open(temporary, "wb")
+  if not (handle) then
+    return nil, open_err or ("cannot write " .. temporary)
+  end
+  local written, write_err = handle:write(data)
+  handle:close()
+  if not (written) then
+    os.remove(temporary)
+    return nil, write_err or ("cannot write " .. temporary)
+  end
+  if not (os.rename(temporary, path)) then
+    os.remove(temporary)
+    return nil, "cannot rename " .. temporary .. " to " .. path
+  end
+  return true
+end
 local PNG_SIGNATURE = "\137PNG\r\n\26\n"
 local u32
 u32 = function(data, position)
@@ -497,6 +535,9 @@ M.normalize_options = normalize_options
 M.force_initial = force_initial
 M.dimensions_key = dimensions_key
 M.shell_quote = shell_quote
+M.atomic_write = atomic_write
+M.temporary_path = temporary_path
+M.process_id = process_id
 M.PNG_SIGNATURE = PNG_SIGNATURE
 M.u32 = u32
 M.png_chunks = png_chunks
