@@ -142,6 +142,18 @@ local setting_declarations = {
     "Line break preference after a bar: 0 = historical, 1 = graded by bar weight"
   },
   {
+    "gabc.rubricitalics",
+    "boolean",
+    true,
+    "Colour the implicit rubrics (Ps., T. P., ij.) like <c> at engraving time"
+  },
+  {
+    "gabc.justifywithinwords",
+    "boolean",
+    false,
+    "Justify at intra-word hyphen breaks, each gap capped by maxextraspace"
+  },
+  {
     "gabc.pagebreakpreference",
     "number",
     1,
@@ -647,6 +659,14 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     dimensions = dimensions,
     bar_break_preference = number_option(options, "barbreakpreference", 1)
   }
+  local rubric_italics = boolean_option(options, "rubricitalics")
+  if rubric_italics ~= nil then
+    render_options.rubric_italics = rubric_italics
+  end
+  local justify_within_words = boolean_option(options, "justifywithinwords")
+  if justify_within_words ~= nil then
+    render_options.justify_within_words = justify_within_words
+  end
   if color and color ~= "" and color ~= "#000" and color ~= "#000000" then
     render_options.staff_line_color = color
   end
@@ -1005,6 +1025,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     renderer,
     tostring(orthography_1962(options)),
     tostring(number_option(options, "barbreakpreference", 1)),
+    tostring(boolean_option(options, "rubricitalics") ~= false),
+    tostring(boolean_option(options, "justifywithinwords") == true),
     dimensions_key(dimensions),
     tostring(SVG_RIGHT_MARGIN),
     PDF_COMPATIBILITY
@@ -1237,6 +1259,8 @@ package.registerCommands = function(self)
       renderer = "renderer",
       orthography = "orthography",
       barbreakpreference = "barbreakpreference",
+      rubricitalics = "rubricitalics",
+      justifywithinwords = "justifywithinwords",
       pagebreakpreference = "pagebreakpreference"
     }
     for name in pairs(dimension_defs) do
@@ -1267,6 +1291,7 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{initialyoffset}, \autodoc:parameter{cache}, \autodoc:parameter{textfont},
 \autodoc:parameter{renderer}, \autodoc:parameter{orthography},
 \autodoc:parameter{barbreakpreference}, \autodoc:parameter{pagebreakpreference},
+\autodoc:parameter{rubricitalics}, \autodoc:parameter{justifywithinwords},
 \autodoc:parameter{async} and \autodoc:parameter{jobs}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
@@ -1279,6 +1304,12 @@ the drawn image size is accepted too. The wrap follows the drawn image.
 \autodoc:parameter{barbreakpreference} grades line breaks after a bar
 (0 = historical, 1 = by bar importance); \autodoc:parameter{pagebreakpreference}
 grades page breaks the same way (0 = no penalty, 1 = -50 per step).
+\autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
+source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
+time without rewriting it (default true; false leaves them black).
+\autodoc:parameter{justifywithinwords} justifies at intra-word hyphen breaks,
+each gap capped by \autodoc:parameter{maxextraspace} (default false; avoid it
+with optimal line breaking).
 \autodoc:parameter{async} engraves cache misses in a background pool
 (\autodoc:parameter{GABC_ASYNC=1} enables it from the environment) and
 \autodoc:parameter{jobs} sets the number of workers (default: CPUs).
