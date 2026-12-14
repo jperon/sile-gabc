@@ -142,6 +142,18 @@ local setting_declarations = {
     "Line break preference after a bar: 0 = historical, 1 = graded by bar weight"
   },
   {
+    "gabc.linebreaking",
+    "string",
+    "greedy",
+    "Line breaking mode: greedy (default) or optimal"
+  },
+  {
+    "gabc.greedystretchlimit",
+    "boolean",
+    true,
+    "Greedy mode: refuse a break leaving justification stretch above maxextraspace"
+  },
+  {
     "gabc.rubricitalics",
     "boolean",
     true,
@@ -679,11 +691,16 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     text_font = option(options, "textfont"),
     orthography_1962 = orthography_1962(options),
     dimensions = dimensions,
-    bar_break_preference = number_option(options, "barbreakpreference", 1)
+    bar_break_preference = number_option(options, "barbreakpreference", 1),
+    line_breaking = option(options, "linebreaking") or "greedy"
   }
   local rubric_italics = boolean_option(options, "rubricitalics")
   if rubric_italics ~= nil then
     render_options.rubric_italics = rubric_italics
+  end
+  local greedy_stretch = boolean_option(options, "greedystretchlimit")
+  if greedy_stretch ~= nil then
+    render_options.greedy_stretch_limit = greedy_stretch
   end
   local between_syllables = justify_between_syllables(options)
   if between_syllables ~= nil then
@@ -1059,6 +1076,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     renderer,
     tostring(orthography_1962(options)),
     tostring(number_option(options, "barbreakpreference", 1)),
+    tostring(option(options, "linebreaking") or "greedy"),
+    tostring(boolean_option(options, "greedystretchlimit") ~= false),
     tostring(boolean_option(options, "rubricitalics") ~= false),
     tostring(justify_between_syllables(options) == true),
     tostring(boolean_option(options, "hyphenatewithinsyllables") == true),
@@ -1292,6 +1311,8 @@ package.registerCommands = function(self)
       renderer = "renderer",
       orthography = "orthography",
       barbreakpreference = "barbreakpreference",
+      linebreaking = "linebreaking",
+      greedystretchlimit = "greedystretchlimit",
       rubricitalics = "rubricitalics",
       justifybetweensyllables = "justifybetweensyllables",
       justifywithinwords = "justifywithinwords",
@@ -1325,7 +1346,8 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{initialscale}, \autodoc:parameter{initialxoffset},
 \autodoc:parameter{initialyoffset}, \autodoc:parameter{cache}, \autodoc:parameter{textfont},
 \autodoc:parameter{renderer}, \autodoc:parameter{orthography},
-\autodoc:parameter{barbreakpreference}, \autodoc:parameter{pagebreakpreference},
+\autodoc:parameter{barbreakpreference}, \autodoc:parameter{linebreaking},
+\autodoc:parameter{greedystretchlimit}, \autodoc:parameter{pagebreakpreference},
 \autodoc:parameter{rubricitalics}, \autodoc:parameter{justifybetweensyllables},
 \autodoc:parameter{hyphenatewithinsyllables},
 \autodoc:parameter{async} and \autodoc:parameter{jobs}.
@@ -1340,6 +1362,11 @@ the drawn image size is accepted too. The wrap follows the drawn image.
 \autodoc:parameter{barbreakpreference} grades line breaks after a bar
 (0 = historical, 1 = by bar importance); \autodoc:parameter{pagebreakpreference}
 grades page breaks the same way (0 = no penalty, 1 = -50 per step).
+\autodoc:parameter{linebreaking} selects the line breaker: \verb|greedy|
+(default) or \verb|optimal|. \autodoc:parameter{greedystretchlimit} (default
+true) refuses, in greedy mode, a break that would leave the line stretched
+beyond \autodoc:parameter{maxextraspace} per justification point, stepping
+back to an earlier break that stays under the limit.
 \autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
 source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).

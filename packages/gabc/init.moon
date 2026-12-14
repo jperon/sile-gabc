@@ -76,6 +76,8 @@ setting_declarations = {
    { "gabc.renderer", "string", "auto", "auto, rsvg or sile (SVG renderer)" }
    { "gabc.orthography", "string", "1962", "Latin orthography: 1962 (default) or original" }
    { "gabc.barbreakpreference", "number", 1, "Line break preference after a bar: 0 = historical, 1 = graded by bar weight" }
+   { "gabc.linebreaking", "string", "greedy", "Line breaking mode: greedy (default) or optimal" }
+   { "gabc.greedystretchlimit", "boolean", true, "Greedy mode: refuse a break leaving justification stretch above maxextraspace" }
    { "gabc.rubricitalics", "boolean", true, "Colour the implicit rubrics (Ps., T. P., ij.) like <c> at engraving time" }
    { "gabc.justifybetweensyllables", "boolean", false, "Justify at every gap between the syllables of a word, each gap capped by maxextraspace" }
    { "gabc.justifywithinwords", "boolean or nil", nil, "Deprecated alias of gabc.justifybetweensyllables" }
@@ -523,11 +525,14 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       -- Render options are snake_case; the engine reads this one as
       -- barBreakPreference (0 = historical breaks, 1 = graded by bar).
       bar_break_preference: number_option(options, "barbreakpreference", 1)
+      line_breaking: option(options, "linebreaking") or "greedy"
    }
    -- Implicit rubrics ("Ps.", "T. P.", "ij."...): the engine colours them
    -- like <c> by default, so only an explicit value is forwarded.
    rubric_italics = boolean_option options, "rubricitalics"
    render_options.rubric_italics = rubric_italics if rubric_italics != nil
+   greedy_stretch = boolean_option options, "greedystretchlimit"
+   render_options.greedy_stretch_limit = greedy_stretch if greedy_stretch != nil
    -- Justification between syllables: off in the engine, so an explicit true
    -- only (the deprecated justifywithinwords alias resolves to the same).
    between_syllables = justify_between_syllables options
@@ -919,6 +924,8 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       renderer
       tostring(orthography_1962(options))
       tostring(number_option(options, "barbreakpreference", 1))
+      tostring(option(options, "linebreaking") or "greedy")
+      tostring(boolean_option(options, "greedystretchlimit") != false)
       -- Two boolean render options: normalised defaults keep old keys stable
       -- only per value, so a stale SVG is never reused across a flip.
       tostring(boolean_option(options, "rubricitalics") != false)
@@ -1144,6 +1151,8 @@ package.registerCommands = (self) ->
          renderer: "renderer"
          orthography: "orthography"
          barbreakpreference: "barbreakpreference"
+         linebreaking: "linebreaking"
+         greedystretchlimit: "greedystretchlimit"
          rubricitalics: "rubricitalics"
          justifybetweensyllables: "justifybetweensyllables"
          justifywithinwords: "justifywithinwords"
@@ -1175,7 +1184,8 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{initialscale}, \autodoc:parameter{initialxoffset},
 \autodoc:parameter{initialyoffset}, \autodoc:parameter{cache}, \autodoc:parameter{textfont},
 \autodoc:parameter{renderer}, \autodoc:parameter{orthography},
-\autodoc:parameter{barbreakpreference}, \autodoc:parameter{pagebreakpreference},
+\autodoc:parameter{barbreakpreference}, \autodoc:parameter{linebreaking},
+\autodoc:parameter{greedystretchlimit}, \autodoc:parameter{pagebreakpreference},
 \autodoc:parameter{rubricitalics}, \autodoc:parameter{justifybetweensyllables},
 \autodoc:parameter{hyphenatewithinsyllables},
 \autodoc:parameter{async} and \autodoc:parameter{jobs}.
@@ -1190,6 +1200,11 @@ the drawn image size is accepted too. The wrap follows the drawn image.
 \autodoc:parameter{barbreakpreference} grades line breaks after a bar
 (0 = historical, 1 = by bar importance); \autodoc:parameter{pagebreakpreference}
 grades page breaks the same way (0 = no penalty, 1 = -50 per step).
+\autodoc:parameter{linebreaking} selects the line breaker: \verb|greedy|
+(default) or \verb|optimal|. \autodoc:parameter{greedystretchlimit} (default
+true) refuses, in greedy mode, a break that would leave the line stretched
+beyond \autodoc:parameter{maxextraspace} per justification point, stepping
+back to an earlier break that stays under the limit.
 \autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
 source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).
