@@ -77,7 +77,8 @@ setting_declarations = {
    { "gabc.orthography", "string", "1962", "Latin orthography: 1962 (default) or original" }
    { "gabc.barbreakpreference", "number", 1, "Line break preference after a bar: 0 = historical, 1 = graded by bar weight" }
    { "gabc.rubricitalics", "boolean", true, "Colour the implicit rubrics (Ps., T. P., ij.) like <c> at engraving time" }
-   { "gabc.justifywithinwords", "boolean", false, "Justify at intra-word hyphen breaks, each gap capped by maxextraspace" }
+   { "gabc.justifybetweensyllables", "boolean", false, "Justify at every gap between the syllables of a word, each gap capped by maxextraspace" }
+   { "gabc.justifywithinwords", "boolean or nil", nil, "Deprecated alias of gabc.justifybetweensyllables" }
    { "gabc.pagebreakpreference", "number", 1, "Page break preference after an important bar: 0 = none, 1 = -50 x (weight - 1)" }
    { "gabc.async", "boolean or nil", nil, "Engrave cache misses in a background pool (GABC_ASYNC=1 from the environment)" }
    { "gabc.jobs", "number or nil", nil, "Async pool workers; nil = number of CPUs" }
@@ -327,6 +328,15 @@ boolean_option = (options, name) ->
    return false if text == "false" or text == "0" or text == "no" or text == "off" or text == ""
    SU.error "gabc: invalid boolean value '" .. tostring(value) .. "' for " .. name
 
+-- Justification between syllables: every gap between the syllables of a word
+-- becomes elastic, each capped by maxextraspace. The canonical name is
+-- justifybetweensyllables; justifywithinwords stays accepted as the
+-- deprecated former name of the same render option.
+justify_between_syllables = (options) ->
+   value = boolean_option options, "justifybetweensyllables"
+   value = boolean_option options, "justifywithinwords" if value == nil
+   value
+
 dimensions_key = gabc_util.dimensions_key
 
 -- The engine applies the 1962 orthography (cœli -> cæli, numquam ->
@@ -515,9 +525,10 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    -- like <c> by default, so only an explicit value is forwarded.
    rubric_italics = boolean_option options, "rubricitalics"
    render_options.rubric_italics = rubric_italics if rubric_italics != nil
-   -- Intra-word justification: off in the engine, so an explicit true only.
-   justify_within_words = boolean_option options, "justifywithinwords"
-   render_options.justify_within_words = justify_within_words if justify_within_words != nil
+   -- Justification between syllables: off in the engine, so an explicit true
+   -- only (the deprecated justifywithinwords alias resolves to the same).
+   between_syllables = justify_between_syllables options
+   render_options.justify_between_syllables = between_syllables if between_syllables != nil
    -- The engine's default is already black lines with rubric accents; only
    -- forward an explicit non-black colour so the red accents survive.
    if color and color != "" and color != "#000" and color != "#000000"
@@ -897,7 +908,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       -- Two boolean render options: normalised defaults keep old keys stable
       -- only per value, so a stale SVG is never reused across a flip.
       tostring(boolean_option(options, "rubricitalics") != false)
-      tostring(boolean_option(options, "justifywithinwords") == true)
+      tostring(justify_between_syllables(options) == true)
       dimensions_key(dimensions)
       tostring(SVG_RIGHT_MARGIN)
       PDF_COMPATIBILITY
@@ -1118,6 +1129,7 @@ package.registerCommands = (self) ->
          orthography: "orthography"
          barbreakpreference: "barbreakpreference"
          rubricitalics: "rubricitalics"
+         justifybetweensyllables: "justifybetweensyllables"
          justifywithinwords: "justifywithinwords"
          pagebreakpreference: "pagebreakpreference"
       }
@@ -1147,7 +1159,7 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{initialyoffset}, \autodoc:parameter{cache}, \autodoc:parameter{textfont},
 \autodoc:parameter{renderer}, \autodoc:parameter{orthography},
 \autodoc:parameter{barbreakpreference}, \autodoc:parameter{pagebreakpreference},
-\autodoc:parameter{rubricitalics}, \autodoc:parameter{justifywithinwords},
+\autodoc:parameter{rubricitalics}, \autodoc:parameter{justifybetweensyllables},
 \autodoc:parameter{async} and \autodoc:parameter{jobs}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
@@ -1163,9 +1175,12 @@ grades page breaks the same way (0 = no penalty, 1 = -50 per step).
 \autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
 source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).
-\autodoc:parameter{justifywithinwords} justifies at intra-word hyphen breaks,
-each gap capped by \autodoc:parameter{maxextraspace} (default false; avoid it
-with optimal line breaking).
+\autodoc:parameter{justifybetweensyllables} justifies at every gap between
+the syllables of a word, each gap capped by \autodoc:parameter{maxextraspace}
+(default false; a single oversized gap is spread over all the syllable gaps
+instead of being absorbed by one inter-word space).
+\autodoc:parameter{justifywithinwords} is the deprecated former name of
+\autodoc:parameter{justifybetweensyllables}, still accepted.
 \autodoc:parameter{async} engraves cache misses in a background pool
 (\autodoc:parameter{GABC_ASYNC=1} enables it from the environment) and
 \autodoc:parameter{jobs} sets the number of workers (default: CPUs).
