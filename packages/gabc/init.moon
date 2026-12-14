@@ -114,6 +114,25 @@ package.declareSettings = (self) ->
 -- use, so measuring with it keeps note/lyric spacing exact. We shape at
 -- 1000 pt and claim unitsPerEm = 1000: a width in points is then numerically
 -- the width in font units.
+--
+-- Descender (profondeur sous la ligne de base) du fichier, en fraction de
+-- l'em, lu dans hhea : le moteur en a besoin pour que la frontière de système
+-- passe sous les jambages de la dernière ligne de paroles (Q, g, q, virgule).
+-- Les métriques verticales de la mesure restent celles de la police factice.
+font_descender = (options) ->
+   face = SILE.font.cache options, SILE.shaper.getFace
+   return 0 unless face and face.font and face.font.head
+   hb = require "justenoughharfbuzz"
+   ok, hhea = pcall hb.get_table, face, "hhea"
+   return 0 unless ok and hhea and #hhea >= 8
+   descender = hhea\byte(7) * 256 + hhea\byte(8)
+   descender -= 65536 if descender > 32767
+   upem = face.font.head.unitsPerEm
+   if upem and upem > 0 and descender < 0
+      -descender / upem
+   else
+      0
+
 sile_measure = (family, weight, style) ->
    options = SILE.font.loadDefaults {
       family: family
@@ -132,7 +151,7 @@ sile_measure = (family, weight, style) ->
       -- Vertical extents only guide lyric collision spacing; keep the values
       -- of the fake font the engine was designed around.
       { advanceWidth: width, bbox: { minX: 0, maxY: 700, height: 900 } }
-   { unitsPerEm: 1000, layout: layout }
+   { unitsPerEm: 1000, layout: layout, descender: font_descender(options) }
 
 resolved_family = (family, weight, style) ->
    options = SILE.font.loadDefaults {

@@ -186,6 +186,28 @@ package.declareSettings = function(self)
     })
   end
 end
+local font_descender
+font_descender = function(options)
+  local face = SILE.font.cache(options, SILE.shaper.getFace)
+  if not (face and face.font and face.font.head) then
+    return 0
+  end
+  local hb = require("justenoughharfbuzz")
+  local ok, hhea = pcall(hb.get_table, face, "hhea")
+  if not (ok and hhea and #hhea >= 8) then
+    return 0
+  end
+  local descender = hhea:byte(7) * 256 + hhea:byte(8)
+  if descender > 32767 then
+    descender = descender - 65536
+  end
+  local upem = face.font.head.unitsPerEm
+  if upem and upem > 0 and descender < 0 then
+    return -descender / upem
+  else
+    return 0
+  end
+end
 local sile_measure
 sile_measure = function(family, weight, style)
   local options = SILE.font.loadDefaults({
@@ -214,7 +236,8 @@ sile_measure = function(family, weight, style)
   end
   return {
     unitsPerEm = 1000,
-    layout = layout
+    layout = layout,
+    descender = font_descender(options)
   }
 end
 local resolved_family
