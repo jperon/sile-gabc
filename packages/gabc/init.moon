@@ -79,6 +79,7 @@ setting_declarations = {
    { "gabc.rubricitalics", "boolean", true, "Colour the implicit rubrics (Ps., T. P., ij.) like <c> at engraving time" }
    { "gabc.justifybetweensyllables", "boolean", false, "Justify at every gap between the syllables of a word, each gap capped by maxextraspace" }
    { "gabc.justifywithinwords", "boolean or nil", nil, "Deprecated alias of gabc.justifybetweensyllables" }
+   { "gabc.hyphenatewithinsyllables", "boolean", false, "Hyphenate inside a syllable when breaking a line: the neume stays with the right part of the word" }
    { "gabc.pagebreakpreference", "number", 1, "Page break preference after an important bar: 0 = none, 1 = -50 x (weight - 1)" }
    { "gabc.async", "boolean or nil", nil, "Engrave cache misses in a background pool (GABC_ASYNC=1 from the environment)" }
    { "gabc.jobs", "number or nil", nil, "Async pool workers; nil = number of CPUs" }
@@ -531,6 +532,9 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    -- only (the deprecated justifywithinwords alias resolves to the same).
    between_syllables = justify_between_syllables options
    render_options.justify_between_syllables = between_syllables if between_syllables != nil
+   -- Césure intra-syllabe: off in the engine, so an explicit value only.
+   hyphenate_within = boolean_option options, "hyphenatewithinsyllables"
+   render_options.hyphenate_within_syllables = hyphenate_within if hyphenate_within != nil
    -- The engine's default is already black lines with rubric accents; only
    -- forward an explicit non-black colour so the red accents survive.
    if color and color != "" and color != "#000" and color != "#000000"
@@ -919,6 +923,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       -- only per value, so a stale SVG is never reused across a flip.
       tostring(boolean_option(options, "rubricitalics") != false)
       tostring(justify_between_syllables(options) == true)
+      tostring(boolean_option(options, "hyphenatewithinsyllables") == true)
       dimensions_key(dimensions)
       tostring(SVG_RIGHT_MARGIN)
       PDF_COMPATIBILITY
@@ -1142,6 +1147,7 @@ package.registerCommands = (self) ->
          rubricitalics: "rubricitalics"
          justifybetweensyllables: "justifybetweensyllables"
          justifywithinwords: "justifywithinwords"
+         hyphenatewithinsyllables: "hyphenatewithinsyllables"
          pagebreakpreference: "pagebreakpreference"
       }
       for name in pairs dimension_defs
@@ -1171,6 +1177,7 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{renderer}, \autodoc:parameter{orthography},
 \autodoc:parameter{barbreakpreference}, \autodoc:parameter{pagebreakpreference},
 \autodoc:parameter{rubricitalics}, \autodoc:parameter{justifybetweensyllables},
+\autodoc:parameter{hyphenatewithinsyllables},
 \autodoc:parameter{async} and \autodoc:parameter{jobs}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
@@ -1192,6 +1199,9 @@ the syllables of a word, each gap capped by \autodoc:parameter{maxextraspace}
 instead of being absorbed by one inter-word space).
 \autodoc:parameter{justifywithinwords} is the deprecated former name of
 \autodoc:parameter{justifybetweensyllables}, still accepted.
+\autodoc:parameter{hyphenatewithinsyllables} allows a line break inside a
+syllable, with a hyphen, the neume staying with the right part of the word
+(default false).
 \autodoc:parameter{async} engraves cache misses in a background pool
 (\autodoc:parameter{GABC_ASYNC=1} enables it from the environment) and
 \autodoc:parameter{jobs} sets the number of workers (default: CPUs).

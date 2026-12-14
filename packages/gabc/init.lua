@@ -160,6 +160,12 @@ local setting_declarations = {
     "Deprecated alias of gabc.justifybetweensyllables"
   },
   {
+    "gabc.hyphenatewithinsyllables",
+    "boolean",
+    false,
+    "Hyphenate inside a syllable when breaking a line: the neume stays with the right part of the word"
+  },
+  {
     "gabc.pagebreakpreference",
     "number",
     1,
@@ -683,6 +689,10 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
   if between_syllables ~= nil then
     render_options.justify_between_syllables = between_syllables
   end
+  local hyphenate_within = boolean_option(options, "hyphenatewithinsyllables")
+  if hyphenate_within ~= nil then
+    render_options.hyphenate_within_syllables = hyphenate_within
+  end
   if color and color ~= "" and color ~= "#000" and color ~= "#000000" then
     render_options.staff_line_color = color
   end
@@ -1051,6 +1061,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     tostring(number_option(options, "barbreakpreference", 1)),
     tostring(boolean_option(options, "rubricitalics") ~= false),
     tostring(justify_between_syllables(options) == true),
+    tostring(boolean_option(options, "hyphenatewithinsyllables") == true),
     dimensions_key(dimensions),
     tostring(SVG_RIGHT_MARGIN),
     PDF_COMPATIBILITY
@@ -1284,6 +1295,7 @@ package.registerCommands = function(self)
       rubricitalics = "rubricitalics",
       justifybetweensyllables = "justifybetweensyllables",
       justifywithinwords = "justifywithinwords",
+      hyphenatewithinsyllables = "hyphenatewithinsyllables",
       pagebreakpreference = "pagebreakpreference"
     }
     for name in pairs(dimension_defs) do
@@ -1315,6 +1327,7 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{renderer}, \autodoc:parameter{orthography},
 \autodoc:parameter{barbreakpreference}, \autodoc:parameter{pagebreakpreference},
 \autodoc:parameter{rubricitalics}, \autodoc:parameter{justifybetweensyllables},
+\autodoc:parameter{hyphenatewithinsyllables},
 \autodoc:parameter{async} and \autodoc:parameter{jobs}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
@@ -1336,6 +1349,9 @@ the syllables of a word, each gap capped by \autodoc:parameter{maxextraspace}
 instead of being absorbed by one inter-word space).
 \autodoc:parameter{justifywithinwords} is the deprecated former name of
 \autodoc:parameter{justifybetweensyllables}, still accepted.
+\autodoc:parameter{hyphenatewithinsyllables} allows a line break inside a
+syllable, with a hyphen, the neume staying with the right part of the word
+(default false).
 \autodoc:parameter{async} engraves cache misses in a background pool
 (\autodoc:parameter{GABC_ASYNC=1} enables it from the environment) and
 \autodoc:parameter{jobs} sets the number of workers (default: CPUs).
