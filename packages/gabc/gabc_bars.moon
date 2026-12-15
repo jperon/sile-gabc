@@ -27,7 +27,8 @@ classes = {
 -- spaceName of the bar ending each system ("" when it ends otherwise). The
 -- engine returns only the vertical extents of its ChantLines, so the bar is
 -- read from the SVG: each system is a chantLine group, and its notations are
--- emitted in order, the last bar being the one that ends it.
+-- emitted in order. Only a terminal bar counts: the last notation, or the one
+-- followed by the sole Custos. Any other notation after a bar forgets it.
 M.ending_bars = (svg) ->
    svg = svg or ""
    bars = {}
@@ -45,6 +46,9 @@ M.ending_bars = (svg) ->
          name = classes[bar_class]
          if name and index > 0
             bars[index] = name
+         elseif bar_class != "Custos" and index > 0
+            -- Notation after the bar: it does not end the system.
+            bars[index] = ""
          position = bar_stop + 1
    bars
 
