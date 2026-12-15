@@ -163,7 +163,7 @@ local setting_declarations = {
     "gabc.justifybetweensyllables",
     "boolean",
     false,
-    "Justify at every gap between the syllables of a word, each gap capped by maxextraspace"
+    "Justify at every syllable gap and around bars, spreading the whole line space"
   },
   {
     "gabc.justifywithinwords",
@@ -1371,9 +1371,10 @@ back to an earlier break that stays under the limit.
 source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).
 \autodoc:parameter{justifybetweensyllables} justifies at every gap between
-the syllables of a word, each gap capped by \autodoc:parameter{maxextraspace}
-(default false; a single oversized gap is spread over all the syllable gaps
-instead of being absorbed by one inter-word space).
+the syllables of a word and around bars, spreading the whole line space over
+all usable gaps (each intra-word gap gets enough room for its hyphen;
+default false). \autodoc:parameter{maxextraspace} still bounds the average
+stretch used by \autodoc:parameter{greedystretchlimit}.
 \autodoc:parameter{justifywithinwords} is the deprecated former name of
 \autodoc:parameter{justifybetweensyllables}, still accepted.
 \autodoc:parameter{hyphenatewithinsyllables} allows a line break inside a
