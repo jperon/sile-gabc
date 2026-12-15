@@ -33,6 +33,8 @@ M.ending_bars = function(svg)
       local name = classes[bar_class]
       if name and index > 0 then
         bars[index] = name
+      elseif bar_class ~= "Custos" and index > 0 then
+        bars[index] = ""
       end
       position = bar_stop + 1
     end

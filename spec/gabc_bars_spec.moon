@@ -14,6 +14,26 @@ describe "gabc_bars.ending_bars", ->
          '<g class="chantLine"><g class="ChantNotationElement QuarterBar"></g></g>'
       assert.are.same { "bar@maior", "bar@minima" }, bars.ending_bars svg
 
+   it "ignores an inner bar followed by other notation", ->
+      svg = '<g class="chantLine">' ..
+         '<g class="ChantNotationElement HalfBar"></g>' ..
+         '<g class="ChantNotationElement Punctum"></g>' ..
+         '<g class="ChantNotationElement Clivis"></g>' ..
+         '<g class="ChantNotationElement Custos"></g></g>'
+      assert.are.same { "" }, bars.ending_bars svg
+
+   it "keeps a bar followed only by the Custos", ->
+      svg = '<g class="chantLine">' ..
+         '<g class="ChantNotationElement HalfBar"></g>' ..
+         '<g class="ChantNotationElement Custos"></g></g>'
+      assert.are.same { "bar@minor" }, bars.ending_bars svg
+
+   it "keeps a bar that ends the system", ->
+      svg = '<g class="chantLine">' ..
+         '<g class="ChantNotationElement Punctum"></g>' ..
+         '<g class="ChantNotationElement DoubleBar"></g></g>'
+      assert.are.same { "bar@finalis" }, bars.ending_bars svg
+
    it "keeps an empty entry for a group without a bar", ->
       assert.are.same { "" }, bars.ending_bars '<g class="chantLine"></g>'
 

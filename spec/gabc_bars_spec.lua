@@ -11,6 +11,24 @@ describe("gabc_bars.ending_bars", function()
       "bar@minima"
     }, bars.ending_bars(svg))
   end)
+  it("ignores an inner bar followed by other notation", function()
+    local svg = '<g class="chantLine">' .. '<g class="ChantNotationElement HalfBar"></g>' .. '<g class="ChantNotationElement Punctum"></g>' .. '<g class="ChantNotationElement Clivis"></g>' .. '<g class="ChantNotationElement Custos"></g></g>'
+    return assert.are.same({
+      ""
+    }, bars.ending_bars(svg))
+  end)
+  it("keeps a bar followed only by the Custos", function()
+    local svg = '<g class="chantLine">' .. '<g class="ChantNotationElement HalfBar"></g>' .. '<g class="ChantNotationElement Custos"></g></g>'
+    return assert.are.same({
+      "bar@minor"
+    }, bars.ending_bars(svg))
+  end)
+  it("keeps a bar that ends the system", function()
+    local svg = '<g class="chantLine">' .. '<g class="ChantNotationElement Punctum"></g>' .. '<g class="ChantNotationElement DoubleBar"></g></g>'
+    return assert.are.same({
+      "bar@finalis"
+    }, bars.ending_bars(svg))
+  end)
   it("keeps an empty entry for a group without a bar", function()
     return assert.are.same({
       ""
