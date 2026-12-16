@@ -108,6 +108,7 @@ name: Kyrie III;
 | `textscale` | `1` | échelle du texte lyrique (facteur du moteur) |
 | `lyricwidthscale` | `1` | condensation horizontale des glyphes des paroles, bornée à `0.95`–`1.05` : la largeur change, pas le corps ni la ligne de base (voir « Rendu ») |
 | `lyricletterspacing` | `0` | interlettrage des paroles, en fraction de leur corps, borné à ±`0.02` (`0.01` ajoute 1 % du corps après chaque caractère) |
+| `annotationscale` | `1` | facteur de taille de l'annotation au-dessus de la lettrine (les deux lignes), centrage inchangé |
 | `fontsize` | `document` | taille de la partition : `document` suit `font.size` du document, `engine` garde les tailles du moteur (12/18), ou une longueur SILE explicite (`12pt`) ; les facteurs `textscale`, `notescale`, `staffsize` s'appliquent ensuite |
 | `stafflinecolor` | `#000000` | couleur des lignes de portée (et des accents qui les suivent) ; le noir par défaut n'est pas transmis au moteur, qui garde ses accents de rubrique |
 | `annotationcolor` | | couleur de l'annotation seule (numéro de mode, « Intr. ») ; vide = couleur du moteur (noir, ou celle de `stafflinecolor` si elle est transmise) |

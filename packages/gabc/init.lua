@@ -53,6 +53,12 @@ local setting_declarations = {
     "Letter spacing of the lyrics, as a fraction of their size (max 0.02)"
   },
   {
+    "gabc.annotationscale",
+    "number",
+    1,
+    "Scale factor of the annotation above the drop cap"
+  },
+  {
     "gabc.fontsize",
     "string",
     "document",
@@ -693,6 +699,7 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
   local text_scale = number_option(options, "textscale", 1)
   local lyric_width_scale = number_option(options, "lyricwidthscale", 1)
   local lyric_letter_spacing = number_option(options, "lyricletterspacing", 0)
+  local annotation_scale = number_option(options, "annotationscale", 1)
   gabc_engine.set_sizes(note_scale, text_scale)
   local text_size = fontsize_pt(options)
   if text_size then
@@ -709,7 +716,8 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     bar_break_preference = number_option(options, "barbreakpreference", 1),
     line_breaking = option(options, "linebreaking") or "greedy",
     lyricWidthScale = lyric_width_scale,
-    lyricLetterSpacing = lyric_letter_spacing
+    lyricLetterSpacing = lyric_letter_spacing,
+    annotationScale = annotation_scale
   }
   local rubric_italics = boolean_option(options, "rubricitalics")
   if rubric_italics ~= nil then
@@ -1117,6 +1125,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     tostring(number_option(options, "textscale", 1)),
     tostring(number_option(options, "lyricwidthscale", 1)),
     tostring(number_option(options, "lyricletterspacing", 0)),
+    tostring(number_option(options, "annotationscale", 1)),
     tostring(fontsize_pt(options) or "engine"),
     tostring(option(options, "stafflinecolor")),
     tostring(option(options, "annotationcolor")),
@@ -1361,6 +1370,7 @@ package.registerCommands = function(self)
       textscale = "textscale",
       lyricwidthscale = "lyricwidthscale",
       lyricletterspacing = "lyricletterspacing",
+      annotationscale = "annotationscale",
       fontsize = "fontsize",
       stafflinecolor = "stafflinecolor",
       annotationcolor = "annotationcolor",
@@ -1407,7 +1417,8 @@ The \autodoc:package{gabc} package engraves Gregorian chant written in GABC:
 \autodoc:command{\gabcfile[options]{path.gabc}}.
 Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{textscale}, \autodoc:parameter{lyricwidthscale},
-\autodoc:parameter{lyricletterspacing}, \autodoc:parameter{fontsize},
+\autodoc:parameter{lyricletterspacing}, \autodoc:parameter{annotationscale},
+\autodoc:parameter{fontsize},
 \autodoc:parameter{stafflinecolor},
 \autodoc:parameter{annotationcolor},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
@@ -1441,6 +1452,9 @@ back to an earlier break that stays under the limit.
 (default 1, bounded to 0.95-1.05: width changes, not the size or the
 baseline); \autodoc:parameter{lyricletterspacing} spaces them, as a fraction
 of their size (default 0, bounded to ±0.02).
+\autodoc:parameter{annotationscale} scales the annotation above the drop cap
+(default 1): it multiplies the font size of both lines without moving their
+centring over the drop cap.
 \autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
 source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).
