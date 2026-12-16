@@ -289,6 +289,9 @@ scenario "commands", ->
    assert_equal 0.95, SILE.settings\get("gabc.notescale"), "gabcsetup notescale"
    SILE.call "gabcsetup", { staffsize: 0.9 }, nil
    assert_equal 0.9, SILE.settings\get("gabc.staffsize"), "gabcsetup staffsize"
+   SILE.call "gabcsetup", { lyricwidthscale: 0.96, lyricletterspacing: 0.01 }, nil
+   assert_equal 0.96, SILE.settings\get("gabc.lyricwidthscale"), "gabcsetup lyricwidthscale"
+   assert_equal 0.01, SILE.settings\get("gabc.lyricletterspacing"), "gabcsetup lyricletterspacing"
    SILE.settings\popState!
 
    -- Unknown option.
@@ -376,6 +379,8 @@ scenario "options-engrave", ->
    options = {
       notescale: 0.9
       textscale: 1.1
+      lyricwidthscale: 0.96
+      lyricletterspacing: 0.01
       stafflinecolor: "#e5352c"
       annotationcolor: "#0055aa"
       initial: "3"
@@ -392,6 +397,8 @@ scenario "options-engrave", ->
    assert_equal false, render.orthography_1962, "original orthography"
    assert_equal 0, render.bar_break_preference, "bar break preference"
    assert_equal "FreeSerif", render.text_font, "text font"
+   assert_equal 0.96, render.lyricWidthScale, "lyric width scale"
+   assert_equal 0.01, render.lyricLetterSpacing, "lyric letter spacing"
    assert_truthy render.dimensions, "dimensions"
    assert_truthy render.dimensions.staffsize, "staffsize dimension"
    -- Black and empty colours are not forwarded; defaults stay.
@@ -401,6 +408,8 @@ scenario "options-engrave", ->
    assert_equal nil, render.annotation_color, "empty annotation not forwarded"
    assert_equal true, render.orthography_1962, "1962 orthography"
    assert_equal 1, render.bar_break_preference, "default bar preference"
+   assert_equal 1, render.lyricWidthScale, "default lyric width scale"
+   assert_equal 0, render.lyricLetterSpacing, "default lyric letter spacing"
    calls = engrave_with_stub { stafflinecolor: "#000" }, "sile"
    assert_equal nil, calls[1].options.staff_line_color, "short black not forwarded"
    -- Image options reach the engine.
@@ -414,6 +423,39 @@ scenario "options-engrave", ->
    assert_truthy render.dropCapImage, "drop cap image"
    assert_equal 3, render.dropCapImageHeight, "drop cap height"
    assert_equal 1, render.dropCapMargin, "drop cap margin"
+
+scenario "lyric-width", ->
+   -- The engine gets the scale and emits textLength/lengthAdjust on the lyric
+   -- tspans (its own spec covers the geometry); the PDF rewrite is tested in
+   -- spec/gabc_pdf_spec. Renderer=sile keeps the SVG readable and cheap.
+   directory = "tmp/spec-sile/cache-lyric"
+   os.execute "rm -rf " .. directory
+   render_with_engine {
+      renderer: "sile"
+      cache: directory
+      width: "240pt"
+      lyricwidthscale: 0.96
+      lyricletterspacing: 0.01
+   }, "(c4) Ký(f)ri(g)e. (::)\n"
+   svg = nil
+   for entry in require("lfs").dir directory
+      if entry\match "%-1%.svg$"
+         svg = read_file directory .. "/" .. entry
+   assert_truthy svg, "cached slice"
+   assert_truthy svg\find('textLength=', 1, true), "textLength emitted"
+   assert_truthy svg\find('lengthAdjust="spacingAndGlyphs"', 1, true), "lengthAdjust emitted"
+   assert_truthy svg\find('letter-spacing=', 1, true), "letter-spacing emitted"
+   -- At the defaults the engine emits neither attribute.
+   directory = "tmp/spec-sile/cache-lyric-default"
+   os.execute "rm -rf " .. directory
+   render_with_engine { renderer: "sile", cache: directory, width: "240pt" }, "(c4) Ký(f)ri(g)e. (::)\n"
+   svg = nil
+   for entry in require("lfs").dir directory
+      if entry\match "%-1%.svg$"
+         svg = read_file directory .. "/" .. entry
+   assert_truthy svg, "default cached slice"
+   assert_equal nil, svg\find('textLength=', 1, true), "no textLength at the default"
+   assert_equal nil, svg\find('letter-spacing=', 1, true), "no letter-spacing at the default"
 
 scenario "fontsize", ->
    engine = require "gabc_engine"
@@ -514,6 +556,25 @@ scenario "cache-hit", ->
    os.execute "rm -rf " .. directory
    render_with_stub { renderer: "sile", cache: directory }, "(c4) X(c) (::)\n"
    render_with_stub { renderer: "sile", cache: directory }, "(c4) X(c) (::)\n"
+
+scenario "cache-lyric-key", ->
+   directory = "tmp/spec-sile/cache-lyric-key"
+   os.execute "rm -rf " .. directory
+   count = ->
+      total = 0
+      for entry in require("lfs").dir directory
+         total += 1 if entry\match "%.manifest$"
+      total
+   options = { renderer: "sile", cache: directory }
+   render_with_stub options, "(c4) Ak(q) (::)\n"
+   render_with_stub options, "(c4) Ak(q) (::)\n"
+   assert_equal 1, count!, "same options, cache hit"
+   options.lyricwidthscale = 0.96
+   render_with_stub options, "(c4) Ak(q) (::)\n"
+   assert_equal 2, count!, "lyric width scale in the key"
+   options.lyricletterspacing = 0.01
+   render_with_stub options, "(c4) Ak(q) (::)\n"
+   assert_equal 3, count!, "lyric letter spacing in the key"
 
 scenario "cache-engine-digest", ->   -- The engine/package fingerprint is part of the key: the same digest
    -- hits the cache, a different one misses it.

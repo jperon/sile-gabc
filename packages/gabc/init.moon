@@ -34,10 +34,11 @@ dropcap_overlay = require "gabc_dropcap_overlay"
 engine_digest = require "gabc_engine_digest"
 gabc_async = require "gabc_async"
 gabc_bars = require "gabc_bars"
+gabc_pdf = require "gabc_pdf"
 gabc_util = require "gabc_util"
 gabc_options = require "gabc_options"
 
-VERSION = "sile-gabc/0.1.7"
+VERSION = "sile-gabc/0.1.8"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
 -- transparency and flattens a page containing an image with alpha (the drop
 -- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
@@ -59,6 +60,8 @@ setting_declarations = {
    { "gabc.width", "string or nil", nil, "Engraving width; nil = current frame width" }
    { "gabc.notescale", "number", 1, "Scale factor for the neumes" }
    { "gabc.textscale", "number", 1, "Scale factor for the lyric text" }
+   { "gabc.lyricwidthscale", "number", 1, "Horizontal condensation of the lyric glyphs (0.95-1.05)" }
+   { "gabc.lyricletterspacing", "number", 0, "Letter spacing of the lyrics, as a fraction of their size (max 0.02)" }
    { "gabc.fontsize", "string", "document", "Score text size: document (font.size), engine (12/18) or a SILE length" }
    { "gabc.stafflinecolor", "string", "#000000", "Colour of the staff lines" }
    { "gabc.annotationcolor", "string", "", "Colour of the annotation; empty = engine default" }
@@ -509,6 +512,8 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    gabc_env.set(provider(base_dir, options))
    note_scale = number_option options, "notescale", 1
    text_scale = number_option options, "textscale", 1
+   lyric_width_scale = number_option options, "lyricwidthscale", 1
+   lyric_letter_spacing = number_option options, "lyricletterspacing", 0
    gabc_engine.set_sizes note_scale, text_scale
    -- Base sizes are SVG user units (1 pt = 4/3 unit): convert the text size,
    -- then keep the engine's staff/text ratio (12/18).
@@ -527,6 +532,11 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       -- barBreakPreference (0 = historical breaks, 1 = graded by bar).
       bar_break_preference: number_option(options, "barbreakpreference", 1)
       line_breaking: option(options, "linebreaking") or "greedy"
+      -- Lyric width: horizontal condensation of the lyric glyphs and letter
+      -- spacing. The engine clamps them to 0.95-1.05 and ±0.02, and emits no
+      -- SVG attribute at the defaults. See its docs/agents/lyric-width.md.
+      lyricWidthScale: lyric_width_scale
+      lyricLetterSpacing: lyric_letter_spacing
    }
    -- Implicit rubrics ("Ps.", "T. P.", "ij."...): the engine colours them
    -- like <c> by default, so only an explicit value is forwarded.
@@ -633,7 +643,18 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
 -- libtexpdf's imagebbox, PDF 1.4 is accepted). 1.4 keeps transparency, so an
 -- image with alpha stays a small image + SMask instead of flattening the
 -- whole page.
-system_pdf = (svg, svg_path, pdf_path, renderer) ->
+-- One Ghostscript rewrite of a PDF into the flavour libtexpdf can embed.
+-- `compress` false keeps the content streams plain, for condense_lyrics.
+ghostscript_pdf = (input, output, compress) ->
+   command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=" ..
+      PDF_COMPATIBILITY
+   unless compress
+      command = command .. " -dCompressStreams=false -dCompressPages=false"
+   command = command .. " -sOutputFile=" .. shell_quote(output) .. " " ..
+      shell_quote(input)
+   run command
+
+system_pdf = (svg, svg_path, pdf_path, renderer, lyric) ->
    -- Both files are cache entries other profiles read while engraving: write
    -- them under unique temporary names and rename once complete, so a reader
    -- never embeds a truncated SVG or PDF (see gabc_util.atomic_write).
@@ -642,8 +663,14 @@ system_pdf = (svg, svg_path, pdf_path, renderer) ->
       return svg_path
    raw_pdf = temporary_path (pdf_path\gsub "%.pdf$", ".rsvg.pdf")
    pdf_temporary = temporary_path pdf_path
+   -- With a lyric scale, the first Ghostscript pass keeps the streams plain
+   -- so condense_lyrics can rewrite the text matrices in place; a second one
+   -- compresses the result. Without it, one pass, compressed.
+   condense = lyric and lyric.scale and lyric.scale != 1
+   intermediate = condense and temporary_path(pdf_path\gsub "%.pdf$", ".gs.pdf") or pdf_temporary
    cleanup = ->
       os.remove raw_pdf
+      os.remove intermediate if condense
       os.remove pdf_temporary
    ok, status = have_rsvg!
    if not ok
@@ -654,14 +681,30 @@ system_pdf = (svg, svg_path, pdf_path, renderer) ->
    if not ok
       cleanup!
       SU.error "gabc: rsvg-convert failed (" .. tostring(status) .. ") for " .. svg_path
-   command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=" ..
-      PDF_COMPATIBILITY .. " -sOutputFile=" .. shell_quote(pdf_temporary) .. " " ..
-      shell_quote(raw_pdf)
-   ok, status = run command
+   ok, status = ghostscript_pdf raw_pdf, intermediate, not condense
    os.remove raw_pdf
    if not ok
-      os.remove pdf_temporary
-      SU.error "gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. raw_pdf
+      cleanup!
+      SU.error "gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. svg_path
+   if condense
+      handle = io.open intermediate, "rb"
+      data = handle and handle\read "*a"
+      handle\close! if handle
+      unless data
+         cleanup!
+         SU.error "gabc: cannot read " .. intermediate
+      rewritten = gabc_pdf.condense_lyrics data, lyric.scale, lyric.sentinel
+      handle = io.open intermediate, "wb"
+      unless handle
+         cleanup!
+         SU.error "gabc: cannot write " .. intermediate
+      handle\write rewritten
+      handle\close!
+      ok, status = ghostscript_pdf intermediate, pdf_temporary, true
+      os.remove intermediate
+      if not ok
+         os.remove pdf_temporary
+         SU.error "gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. svg_path
    unless os.rename pdf_temporary, pdf_path
       os.remove pdf_temporary
       SU.error "gabc: cannot rename " .. pdf_temporary .. " to " .. pdf_path
@@ -909,6 +952,8 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       string.format("%.6f", width)
       tostring(number_option(options, "notescale", 1))
       tostring(number_option(options, "textscale", 1))
+      tostring(number_option(options, "lyricwidthscale", 1))
+      tostring(number_option(options, "lyricletterspacing", 0))
       tostring(fontsize_pt(options) or "engine")
       tostring(option(options, "stafflinecolor"))
       tostring(option(options, "annotationcolor"))
@@ -1028,6 +1073,11 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       bars = slice_bars or {}
       left = (left_overflow or 0) / SVG_PER_PT
       text_family = font_family\gsub "{}", ""
+      -- The engine condenses the lyrics with textLength, which librsvg
+      -- ignores: mark them here and condense the text matrices of the PDF.
+      -- The engine clamps the scale (0.95-1.05), so the rewrite uses the same
+      -- bounds; letter spacing alone needs nothing (librsvg honours it).
+      lyric_scale = math.max 0.95, math.min 1.05, number_option(options, "lyricwidthscale", 1)
       for index, slice in ipairs slices
          -- Strip exsurge's "{}" style template from the CSS family names.
          slice = slice\gsub 'font%-family="([^"]*)"', (value) ->
@@ -1035,8 +1085,13 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          -- ℣/℟ are drawn with exsurge's own font, which we do not ship.
          if slice\find "Exsurge Characters", 1, true
             slice = gabc_util.rewrite_special_chars slice, special_char_family text_family
+         lyric = nil
+         if lyric_scale != 1 and renderer != "sile"
+            sentinel = nil
+            slice, sentinel = gabc_pdf.mark_lyrics slice
+            lyric = { scale: lyric_scale, sentinel: sentinel }
          slice_base = directory .. "/" .. key .. "-" .. index
-         systems[index] = system_pdf slice, slice_base .. ".svg", slice_base .. extension, renderer
+         systems[index] = system_pdf slice, slice_base .. ".svg", slice_base .. extension, renderer, lyric
          left_offsets[index] = index == 1 and left or 0
       image_pages[1] = image_page
       if manifest
@@ -1133,6 +1188,8 @@ package.registerCommands = (self) ->
          width: "width"
          notescale: "notescale"
          textscale: "textscale"
+         lyricwidthscale: "lyricwidthscale"
+         lyricletterspacing: "lyricletterspacing"
          fontsize: "fontsize"
          stafflinecolor: "stafflinecolor"
          annotationcolor: "annotationcolor"
@@ -1176,7 +1233,8 @@ The \autodoc:package{gabc} package engraves Gregorian chant written in GABC:
 \autodoc:command{\begin[options]{gabc} ... \end{gabc}} and
 \autodoc:command{\gabcfile[options]{path.gabc}}.
 Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
-\autodoc:parameter{textscale}, \autodoc:parameter{fontsize},
+\autodoc:parameter{textscale}, \autodoc:parameter{lyricwidthscale},
+\autodoc:parameter{lyricletterspacing}, \autodoc:parameter{fontsize},
 \autodoc:parameter{stafflinecolor},
 \autodoc:parameter{annotationcolor},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
@@ -1206,6 +1264,10 @@ grades page breaks the same way (0 = no penalty, 1 = -50 per step).
 true) refuses, in greedy mode, a break that would leave the line stretched
 beyond \autodoc:parameter{maxextraspace} per justification point, stepping
 back to an earlier break that stays under the limit.
+\autodoc:parameter{lyricwidthscale} condenses the lyric glyphs horizontally
+(default 1, bounded to 0.95-1.05: width changes, not the size or the
+baseline); \autodoc:parameter{lyricletterspacing} spaces them, as a fraction
+of their size (default 0, bounded to ±0.02).
 \autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
 source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).

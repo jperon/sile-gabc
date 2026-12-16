@@ -14,9 +14,10 @@ local dropcap_overlay = require("gabc_dropcap_overlay")
 local engine_digest = require("gabc_engine_digest")
 local gabc_async = require("gabc_async")
 local gabc_bars = require("gabc_bars")
+local gabc_pdf = require("gabc_pdf")
 local gabc_util = require("gabc_util")
 local gabc_options = require("gabc_options")
-local VERSION = "sile-gabc/0.1.7"
+local VERSION = "sile-gabc/0.1.8"
 local PDF_COMPATIBILITY = "1.4"
 local SVG_PER_PT = gabc_options.SVG_PER_PT
 local SVG_RIGHT_MARGIN = 12
@@ -38,6 +39,18 @@ local setting_declarations = {
     "number",
     1,
     "Scale factor for the lyric text"
+  },
+  {
+    "gabc.lyricwidthscale",
+    "number",
+    1,
+    "Horizontal condensation of the lyric glyphs (0.95-1.05)"
+  },
+  {
+    "gabc.lyricletterspacing",
+    "number",
+    0,
+    "Letter spacing of the lyrics, as a fraction of their size (max 0.02)"
   },
   {
     "gabc.fontsize",
@@ -678,6 +691,8 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
   gabc_env.set(provider(base_dir, options))
   local note_scale = number_option(options, "notescale", 1)
   local text_scale = number_option(options, "textscale", 1)
+  local lyric_width_scale = number_option(options, "lyricwidthscale", 1)
+  local lyric_letter_spacing = number_option(options, "lyricletterspacing", 0)
   gabc_engine.set_sizes(note_scale, text_scale)
   local text_size = fontsize_pt(options)
   if text_size then
@@ -692,7 +707,9 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     orthography_1962 = orthography_1962(options),
     dimensions = dimensions,
     bar_break_preference = number_option(options, "barbreakpreference", 1),
-    line_breaking = option(options, "linebreaking") or "greedy"
+    line_breaking = option(options, "linebreaking") or "greedy",
+    lyricWidthScale = lyric_width_scale,
+    lyricLetterSpacing = lyric_letter_spacing
   }
   local rubric_italics = boolean_option(options, "rubricitalics")
   if rubric_italics ~= nil then
@@ -784,17 +801,31 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
   end
   return slices, left_overflow, image_page, slice_bars
 end
+local ghostscript_pdf
+ghostscript_pdf = function(input, output, compress)
+  local command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=" .. PDF_COMPATIBILITY
+  if not (compress) then
+    command = command .. " -dCompressStreams=false -dCompressPages=false"
+  end
+  command = command .. " -sOutputFile=" .. shell_quote(output) .. " " .. shell_quote(input)
+  return run(command)
+end
 local system_pdf
-system_pdf = function(svg, svg_path, pdf_path, renderer)
+system_pdf = function(svg, svg_path, pdf_path, renderer, lyric)
   assert(atomic_write(svg_path, svg))
   if renderer == "sile" then
     return svg_path
   end
   local raw_pdf = temporary_path((pdf_path:gsub("%.pdf$", ".rsvg.pdf")))
   local pdf_temporary = temporary_path(pdf_path)
+  local condense = lyric and lyric.scale and lyric.scale ~= 1
+  local intermediate = condense and temporary_path(pdf_path:gsub("%.pdf$", ".gs.pdf")) or pdf_temporary
   local cleanup
   cleanup = function()
     os.remove(raw_pdf)
+    if condense then
+      os.remove(intermediate)
+    end
     return os.remove(pdf_temporary)
   end
   local ok, status = have_rsvg()
@@ -807,12 +838,36 @@ system_pdf = function(svg, svg_path, pdf_path, renderer)
     cleanup()
     SU.error("gabc: rsvg-convert failed (" .. tostring(status) .. ") for " .. svg_path)
   end
-  command = "gs -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=" .. PDF_COMPATIBILITY .. " -sOutputFile=" .. shell_quote(pdf_temporary) .. " " .. shell_quote(raw_pdf)
-  ok, status = run(command)
+  ok, status = ghostscript_pdf(raw_pdf, intermediate, not condense)
   os.remove(raw_pdf)
   if not ok then
-    os.remove(pdf_temporary)
-    SU.error("gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. raw_pdf)
+    cleanup()
+    SU.error("gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. svg_path)
+  end
+  if condense then
+    local handle = io.open(intermediate, "rb")
+    local data = handle and handle:read("*a")
+    if handle then
+      handle:close()
+    end
+    if not (data) then
+      cleanup()
+      SU.error("gabc: cannot read " .. intermediate)
+    end
+    local rewritten = gabc_pdf.condense_lyrics(data, lyric.scale, lyric.sentinel)
+    handle = io.open(intermediate, "wb")
+    if not (handle) then
+      cleanup()
+      SU.error("gabc: cannot write " .. intermediate)
+    end
+    handle:write(rewritten)
+    handle:close()
+    ok, status = ghostscript_pdf(intermediate, pdf_temporary, true)
+    os.remove(intermediate)
+    if not ok then
+      os.remove(pdf_temporary)
+      SU.error("gabc: Ghostscript failed (" .. tostring(status) .. ") for " .. svg_path)
+    end
   end
   if not (os.rename(pdf_temporary, pdf_path)) then
     os.remove(pdf_temporary)
@@ -1060,6 +1115,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     string.format("%.6f", width),
     tostring(number_option(options, "notescale", 1)),
     tostring(number_option(options, "textscale", 1)),
+    tostring(number_option(options, "lyricwidthscale", 1)),
+    tostring(number_option(options, "lyricletterspacing", 0)),
     tostring(fontsize_pt(options) or "engine"),
     tostring(option(options, "stafflinecolor")),
     tostring(option(options, "annotationcolor")),
@@ -1174,6 +1231,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     bars = slice_bars or { }
     local left = (left_overflow or 0) / SVG_PER_PT
     local text_family = font_family:gsub("{}", "")
+    local lyric_scale = math.max(0.95, math.min(1.05, number_option(options, "lyricwidthscale", 1)))
     for index, slice in ipairs(slices) do
       slice = slice:gsub('font%-family="([^"]*)"', function(value)
         return 'font-family="' .. value:gsub("{}", "") .. '"'
@@ -1181,8 +1239,17 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
       if slice:find("Exsurge Characters", 1, true) then
         slice = gabc_util.rewrite_special_chars(slice, special_char_family(text_family))
       end
+      local lyric = nil
+      if lyric_scale ~= 1 and renderer ~= "sile" then
+        local sentinel = nil
+        slice, sentinel = gabc_pdf.mark_lyrics(slice)
+        lyric = {
+          scale = lyric_scale,
+          sentinel = sentinel
+        }
+      end
       local slice_base = directory .. "/" .. key .. "-" .. index
-      systems[index] = system_pdf(slice, slice_base .. ".svg", slice_base .. extension, renderer)
+      systems[index] = system_pdf(slice, slice_base .. ".svg", slice_base .. extension, renderer, lyric)
       left_offsets[index] = index == 1 and left or 0
     end
     image_pages[1] = image_page
@@ -1292,6 +1359,8 @@ package.registerCommands = function(self)
       width = "width",
       notescale = "notescale",
       textscale = "textscale",
+      lyricwidthscale = "lyricwidthscale",
+      lyricletterspacing = "lyricletterspacing",
       fontsize = "fontsize",
       stafflinecolor = "stafflinecolor",
       annotationcolor = "annotationcolor",
@@ -1337,7 +1406,8 @@ The \autodoc:package{gabc} package engraves Gregorian chant written in GABC:
 \autodoc:command{\begin[options]{gabc} ... \end{gabc}} and
 \autodoc:command{\gabcfile[options]{path.gabc}}.
 Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
-\autodoc:parameter{textscale}, \autodoc:parameter{fontsize},
+\autodoc:parameter{textscale}, \autodoc:parameter{lyricwidthscale},
+\autodoc:parameter{lyricletterspacing}, \autodoc:parameter{fontsize},
 \autodoc:parameter{stafflinecolor},
 \autodoc:parameter{annotationcolor},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
@@ -1367,6 +1437,10 @@ grades page breaks the same way (0 = no penalty, 1 = -50 per step).
 true) refuses, in greedy mode, a break that would leave the line stretched
 beyond \autodoc:parameter{maxextraspace} per justification point, stepping
 back to an earlier break that stays under the limit.
+\autodoc:parameter{lyricwidthscale} condenses the lyric glyphs horizontally
+(default 1, bounded to 0.95-1.05: width changes, not the size or the
+baseline); \autodoc:parameter{lyricletterspacing} spaces them, as a fraction
+of their size (default 0, bounded to ±0.02).
 \autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
 source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).

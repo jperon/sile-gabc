@@ -14,6 +14,9 @@ TeX. Ce dépôt ne contient que l'intégration SILE ; le graveur est le sous-mod
   - `gabc_bars.moon`, `gabc_engine_digest.moon`,
     `gabc_dropcap_overlay.moon` : barres des systèmes, empreinte du moteur,
     habillage de la lettrine image.
+  - `gabc_pdf.moon` : condensation PDF des paroles (`lyricwidthscale`) :
+    marquage des tspan lyriques dans le SVG, mise à l'échelle des matrices de
+    texte dans le PDF de Ghostscript, à longueur de flux constante.
   - `gabc_options.moon` : helpers d'options SILE (settings, nombres,
     échelles, décalages, dimensions du moteur), SILE/SU lus à l'appel.
   - `gabc_async.moon` : file de tâches du pool de gravure asynchrone (prise
