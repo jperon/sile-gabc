@@ -106,6 +106,8 @@ name: Kyrie III;
 | `width` | largeur du cadre | largeur de gravure ; mesure SILE (`300pt`, `8cm`) ou pourcentage (`60%`, `60%fw`) |
 | `notescale` | `1` | échelle des neumes (facteur du moteur) |
 | `textscale` | `1` | échelle du texte lyrique (facteur du moteur) |
+| `lyricwidthscale` | `1` | condensation horizontale des glyphes des paroles, bornée à `0.95`–`1.05` : la largeur change, pas le corps ni la ligne de base (voir « Rendu ») |
+| `lyricletterspacing` | `0` | interlettrage des paroles, en fraction de leur corps, borné à ±`0.02` (`0.01` ajoute 1 % du corps après chaque caractère) |
 | `fontsize` | `document` | taille de la partition : `document` suit `font.size` du document, `engine` garde les tailles du moteur (12/18), ou une longueur SILE explicite (`12pt`) ; les facteurs `textscale`, `notescale`, `staffsize` s'appliquent ensuite |
 | `stafflinecolor` | `#000000` | couleur des lignes de portée (et des accents qui les suivent) ; le noir par défaut n'est pas transmis au moteur, qui garde ses accents de rubrique |
 | `annotationcolor` | | couleur de l'annotation seule (numéro de mode, « Intr. ») ; vide = couleur du moteur (noir, ou celle de `stafflinecolor` si elle est transmise) |
@@ -355,6 +357,17 @@ tombent entre deux systèmes sans jamais couper une portée.
 `renderer=sile` force la voie 1 (utile pour un SVG qui n'aurait ni texte, ni
 `<use>`, ni transformation) ; `renderer=rsvg` force la voie 3. Dans la voie 1,
 la lettrine image est dessinée séparément par SILE (voir « Lettrines »).
+
+La condensation des paroles (`lyricwidthscale`) demande une étape de plus :
+librsvg ignore `textLength`/`lengthAdjust`, que le moteur pose sur les tspan
+lyriques. Le paquet marque donc les paroles d'une couleur-repère dans le SVG,
+puis, dans le PDF que Ghostscript vient d'écrire avec des flux non compressés,
+met à l'échelle horizontale les matrices de texte des passages marqués (la
+couleur redevient noire) ; un second passage de Ghostscript compresse le
+résultat. Seuls les glyphes des paroles sont condensés : hauteur, corps et
+ligne de base ne changent pas, et les notes gardent leurs positions. Le
+cache (clé et SVG) est propre à chaque valeur. `lyricletterspacing` n'a pas
+besoin de cette étape : librsvg honore `letter-spacing`.
 
 ### Cache
 
