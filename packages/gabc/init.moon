@@ -63,6 +63,9 @@ setting_declarations = {
    { "gabc.lyricwidthscale", "number", 1, "Horizontal condensation of the lyric glyphs (0.95-1.05)" }
    { "gabc.lyricletterspacing", "number", 0, "Letter spacing of the lyrics, as a fraction of their size (max 0.02)" }
    { "gabc.annotationscale", "number", 1, "Scale factor of the annotation above the drop cap" }
+   { "gabc.targetlines", "string", "", "Target number of systems: N, a list N1,N2 (preferred first) or -1 (one fewer than the natural count); empty = off" }
+   { "gabc.targetlinesminscale", "number", 0.96, "Narrowest lyric condensation allowed by targetlines" }
+   { "gabc.targetlinesmaxscale", "number", 1, "Widest lyric condensation allowed by targetlines" }
    { "gabc.fontsize", "string", "document", "Score text size: document (font.size), engine (12/18) or a SILE length" }
    { "gabc.stafflinecolor", "string", "#000000", "Colour of the staff lines" }
    { "gabc.annotationcolor", "string", "", "Colour of the annotation; empty = engine default" }
@@ -583,6 +586,30 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       y: offset_option(options, "initialyoffset")
    }
    svg, lines, err = gabc_engine.render source, engrave_svg, render_options
+   -- targetlines: the engine condenses the lyrics only, within the bounds,
+   -- to reach the preferred system count. "-1" asks for one system fewer
+   -- than the natural rendering, kept only when reached.
+   lyric_scale_used = nil
+   target = tostring(option(options, "targetlines") or "")
+   if svg and target != ""
+      targets = {}
+      if target == "-1"
+         count = #(lines or {})
+         targets[1] = count - 1 if count > 1
+      else
+         for n in target\gmatch "%d+"
+            targets[#targets + 1] = tonumber n
+      if #targets > 0
+         render_options.targetlines = targets
+         render_options.targetlines_min_scale = number_option options, "targetlinesminscale", 0.96
+         render_options.targetlines_max_scale = number_option options, "targetlinesmaxscale", 1
+         t_svg, t_lines, t_err = gabc_engine.render source, engrave_svg, render_options
+         render_options.targetlines = nil
+         if t_svg and gabc_engine.targetlines_achieved
+            svg, lines, err = t_svg, t_lines, t_err
+            lyric_scale_used = gabc_engine.lyric_width_scale
+         else
+            svg, lines, err = gabc_engine.render source, engrave_svg, render_options
    left_overflow = dropcap_overlay.left_overflow!
    dropcap_svg = dropcap_overlay.image_geometry!
    dropcap_overlay.reset!
@@ -639,7 +666,7 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       slices[#slices + 1] = slice
       slice_bars[#slice_bars + 1] = bars[last] or ""
       index = last + 1
-   slices, left_overflow, image_page, slice_bars
+   slices, left_overflow, image_page, slice_bars, lyric_scale_used
 
 -- Write one system as a PDF 1.4 file: rsvg-convert renders the SVG
 -- (text, <use>, transforms, colours) and Ghostscript rewrites its PDF in a
@@ -959,6 +986,9 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       tostring(number_option(options, "lyricwidthscale", 1))
       tostring(number_option(options, "lyricletterspacing", 0))
       tostring(number_option(options, "annotationscale", 1))
+      tostring(option(options, "targetlines") or "")
+      tostring(number_option(options, "targetlinesminscale", 0.96))
+      tostring(number_option(options, "targetlinesmaxscale", 1))
       tostring(fontsize_pt(options) or "engine")
       tostring(option(options, "stafflinecolor"))
       tostring(option(options, "annotationcolor"))
@@ -1071,7 +1101,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       return
 
    if #systems == 0
-      slices, left_overflow, image_page, slice_bars = engrave(
+      slices, left_overflow, image_page, slice_bars, lyric_scale_used = engrave(
          source, width, options, base_dir, dimensions, renderer)
       if not slices
          SU.error tostring(left_overflow)
@@ -1082,7 +1112,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       -- ignores: mark them here and condense the text matrices of the PDF.
       -- The engine clamps the scale (0.95-1.05), so the rewrite uses the same
       -- bounds; letter spacing alone needs nothing (librsvg honours it).
-      lyric_scale = math.max 0.95, math.min 1.05, number_option(options, "lyricwidthscale", 1)
+      lyric_scale = lyric_scale_used or math.max 0.95, math.min 1.05, number_option(options, "lyricwidthscale", 1)
       for index, slice in ipairs slices
          -- Strip exsurge's "{}" style template from the CSS family names.
          slice = slice\gsub 'font%-family="([^"]*)"', (value) ->
@@ -1196,6 +1226,9 @@ package.registerCommands = (self) ->
          lyricwidthscale: "lyricwidthscale"
          lyricletterspacing: "lyricletterspacing"
          annotationscale: "annotationscale"
+         targetlines: "targetlines"
+         targetlinesminscale: "targetlinesminscale"
+         targetlinesmaxscale: "targetlinesmaxscale"
          fontsize: "fontsize"
          stafflinecolor: "stafflinecolor"
          annotationcolor: "annotationcolor"
