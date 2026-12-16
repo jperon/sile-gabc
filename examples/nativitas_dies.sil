@@ -1,0 +1,13 @@
+\begin[papersize=a3]{document}
+\use[module=packages.gabc]
+\font[family=Libertinus Serif, size=43pt]
+
+% réglage global : lignes de portée rouge gregoriotex
+\gabcsetup[stafflinecolor=#e5352c]
+
+% lettrine image : le P enluminé, haut de trois lignes (habillage adaptatif).
+% L'ouverture du masque reste à 0 : chaque encre visible du P compte.
+% Le P déborde à gauche dans la marge (initialxoffset négatif).
+\gabcfile[staffsize=.7, initial=3, initialopening=0, initialthreshold=128, initialxoffset=-2, initialimage=examples/lettrine-puer-natus.png]{examples/puer-natus.gabc}
+
+\end{document}
