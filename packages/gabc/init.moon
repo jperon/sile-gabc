@@ -62,6 +62,7 @@ setting_declarations = {
    { "gabc.textscale", "number", 1, "Scale factor for the lyric text" }
    { "gabc.lyricwidthscale", "number", 1, "Horizontal condensation of the lyric glyphs (0.95-1.05)" }
    { "gabc.lyricletterspacing", "number", 0, "Letter spacing of the lyrics, as a fraction of their size (max 0.02)" }
+   { "gabc.annotationscale", "number", 1, "Scale factor of the annotation above the drop cap" }
    { "gabc.fontsize", "string", "document", "Score text size: document (font.size), engine (12/18) or a SILE length" }
    { "gabc.stafflinecolor", "string", "#000000", "Colour of the staff lines" }
    { "gabc.annotationcolor", "string", "", "Colour of the annotation; empty = engine default" }
@@ -514,6 +515,7 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    text_scale = number_option options, "textscale", 1
    lyric_width_scale = number_option options, "lyricwidthscale", 1
    lyric_letter_spacing = number_option options, "lyricletterspacing", 0
+   annotation_scale = number_option options, "annotationscale", 1
    gabc_engine.set_sizes note_scale, text_scale
    -- Base sizes are SVG user units (1 pt = 4/3 unit): convert the text size,
    -- then keep the engine's staff/text ratio (12/18).
@@ -537,6 +539,8 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       -- SVG attribute at the defaults. See its docs/agents/lyric-width.md.
       lyricWidthScale: lyric_width_scale
       lyricLetterSpacing: lyric_letter_spacing
+      -- Annotation above the drop cap: font-size factor (default 1).
+      annotationScale: annotation_scale
    }
    -- Implicit rubrics ("Ps.", "T. P.", "ij."...): the engine colours them
    -- like <c> by default, so only an explicit value is forwarded.
@@ -954,6 +958,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       tostring(number_option(options, "textscale", 1))
       tostring(number_option(options, "lyricwidthscale", 1))
       tostring(number_option(options, "lyricletterspacing", 0))
+      tostring(number_option(options, "annotationscale", 1))
       tostring(fontsize_pt(options) or "engine")
       tostring(option(options, "stafflinecolor"))
       tostring(option(options, "annotationcolor"))
@@ -1190,6 +1195,7 @@ package.registerCommands = (self) ->
          textscale: "textscale"
          lyricwidthscale: "lyricwidthscale"
          lyricletterspacing: "lyricletterspacing"
+         annotationscale: "annotationscale"
          fontsize: "fontsize"
          stafflinecolor: "stafflinecolor"
          annotationcolor: "annotationcolor"
@@ -1234,7 +1240,8 @@ The \autodoc:package{gabc} package engraves Gregorian chant written in GABC:
 \autodoc:command{\gabcfile[options]{path.gabc}}.
 Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{textscale}, \autodoc:parameter{lyricwidthscale},
-\autodoc:parameter{lyricletterspacing}, \autodoc:parameter{fontsize},
+\autodoc:parameter{lyricletterspacing}, \autodoc:parameter{annotationscale},
+\autodoc:parameter{fontsize},
 \autodoc:parameter{stafflinecolor},
 \autodoc:parameter{annotationcolor},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
@@ -1268,6 +1275,9 @@ back to an earlier break that stays under the limit.
 (default 1, bounded to 0.95-1.05: width changes, not the size or the
 baseline); \autodoc:parameter{lyricletterspacing} spaces them, as a fraction
 of their size (default 0, bounded to ±0.02).
+\autodoc:parameter{annotationscale} scales the annotation above the drop cap
+(default 1): it multiplies the font size of both lines without moving their
+centring over the drop cap.
 \autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
 source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).
