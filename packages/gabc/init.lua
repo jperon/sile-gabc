@@ -194,7 +194,7 @@ local setting_declarations = {
     "gabc.rubricitalics",
     "boolean",
     true,
-    "Colour the implicit rubrics (Ps., T. P., ij.) like <c> at engraving time"
+    "Colour the rubrics (Ps., ij., Non repetitur.…) like <c> at engraving time"
   },
   {
     "gabc.justifybetweensyllables",
@@ -1507,8 +1507,8 @@ of their size (default 0, bounded to ±0.02).
 \autodoc:parameter{annotationscale} scales the annotation above the drop cap
 (default 1): it multiplies the font size of both lines without moving their
 centring over the drop cap.
-\autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
-source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
+\autodoc:parameter{rubricitalics} colours the rubrics of the GABC source
+(\emph{Ps.}, \emph{ij.}, \emph{Non repetitur.}…) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).
 \autodoc:parameter{justifybetweensyllables} justifies at every gap between
 the syllables of a word and around bars, spreading the whole line space over

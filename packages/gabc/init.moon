@@ -85,7 +85,7 @@ setting_declarations = {
    { "gabc.barbreakpreference", "number", 1, "Line break preference after a bar: 0 = historical, 1 = graded by bar weight" }
    { "gabc.linebreaking", "string", "greedy", "Line breaking mode: greedy (default) or optimal" }
    { "gabc.greedystretchlimit", "boolean", true, "Greedy mode: refuse a break leaving justification stretch above maxextraspace" }
-   { "gabc.rubricitalics", "boolean", true, "Colour the implicit rubrics (Ps., T. P., ij.) like <c> at engraving time" }
+   { "gabc.rubricitalics", "boolean", true, "Colour the rubrics (Ps., ij., Non repetitur.…) like <c> at engraving time" }
    { "gabc.justifybetweensyllables", "boolean", false, "Justify at every syllable gap and around bars, spreading the whole line space" }
    { "gabc.justifywithinwords", "boolean or nil", nil, "Deprecated alias of gabc.justifybetweensyllables" }
    { "gabc.hyphenatewithinsyllables", "boolean", false, "Hyphenate inside a syllable when breaking a line: the neume stays with the right part of the word" }
@@ -1311,8 +1311,8 @@ of their size (default 0, bounded to ±0.02).
 \autodoc:parameter{annotationscale} scales the annotation above the drop cap
 (default 1): it multiplies the font size of both lines without moving their
 centring over the drop cap.
-\autodoc:parameter{rubricitalics} colours the implicit rubrics of the GABC
-source (\emph{Ps.}, \emph{T.\ P.}, \emph{ij.}) like \verb|<c>| at engraving
+\autodoc:parameter{rubricitalics} colours the rubrics of the GABC source
+(\emph{Ps.}, \emph{ij.}, \emph{Non repetitur.}…) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).
 \autodoc:parameter{justifybetweensyllables} justifies at every gap between
 the syllables of a word and around bars, spreading the whole line space over
