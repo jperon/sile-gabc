@@ -86,6 +86,7 @@ setting_declarations = {
    { "gabc.linebreaking", "string", "greedy", "Line breaking mode: greedy (default) or optimal" }
    { "gabc.greedystretchlimit", "boolean", true, "Greedy mode: refuse a break leaving justification stretch above maxextraspace" }
    { "gabc.rubricitalics", "boolean", true, "Colour the rubrics (Ps., ij., Non repetitur.…) like <c> at engraving time" }
+   { "gabc.rubricaltscale", "number or nil", nil, "Size of the above-staff annotations (<alt>) as a multiple of the lyric size; nil = unchanged" }
    { "gabc.justifybetweensyllables", "boolean", false, "Justify at every syllable gap and around bars, spreading the whole line space" }
    { "gabc.justifywithinwords", "boolean or nil", nil, "Deprecated alias of gabc.justifybetweensyllables" }
    { "gabc.hyphenatewithinsyllables", "boolean", false, "Hyphenate inside a syllable when breaking a line: the neume stays with the right part of the word" }
@@ -549,6 +550,9 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    -- like <c> by default, so only an explicit value is forwarded.
    rubric_italics = boolean_option options, "rubricitalics"
    render_options.rubric_italics = rubric_italics if rubric_italics != nil
+   -- Above-staff annotations (<alt>): size as a multiple of the lyric size.
+   rubric_alt_scale = number_option options, "rubricaltscale", nil
+   render_options.rubric_alt_scale = rubric_alt_scale if rubric_alt_scale != nil
    greedy_stretch = boolean_option options, "greedystretchlimit"
    render_options.greedy_stretch_limit = greedy_stretch if greedy_stretch != nil
    -- Justification between syllables: off in the engine, so an explicit true
@@ -1010,6 +1014,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       -- Two boolean render options: normalised defaults keep old keys stable
       -- only per value, so a stale SVG is never reused across a flip.
       tostring(boolean_option(options, "rubricitalics") != false)
+      tostring(number_option(options, "rubricaltscale", 1))
       tostring(justify_between_syllables(options) == true)
       tostring(boolean_option(options, "hyphenatewithinsyllables") == true)
       dimensions_key(dimensions)
@@ -1251,6 +1256,7 @@ package.registerCommands = (self) ->
          linebreaking: "linebreaking"
          greedystretchlimit: "greedystretchlimit"
          rubricitalics: "rubricitalics"
+         rubricaltscale: "rubricaltscale"
          justifybetweensyllables: "justifybetweensyllables"
          justifywithinwords: "justifywithinwords"
          hyphenatewithinsyllables: "hyphenatewithinsyllables"
@@ -1314,6 +1320,10 @@ centring over the drop cap.
 \autodoc:parameter{rubricitalics} colours the rubrics of the GABC source
 (\emph{Ps.}, \emph{ij.}, \emph{Non repetitur.}…) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).
+\autodoc:parameter{rubricaltscale} scales the annotations printed above the
+staff (\verb|<alt>|: \emph{Hic genuflectitur.}, \emph{Flexa.}…) as a
+multiple of the lyric size (default nil: unchanged; e.g. 0.8 matches the
+Graduale Romanum 1961).
 \autodoc:parameter{justifybetweensyllables} justifies at every gap between
 the syllables of a word and around bars, spreading the whole line space over
 all usable gaps (each intra-word gap gets enough room for its hyphen;
