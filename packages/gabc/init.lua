@@ -197,6 +197,12 @@ local setting_declarations = {
     "Colour the rubrics (Ps., ij., Non repetitur.…) like <c> at engraving time"
   },
   {
+    "gabc.rubricaltscale",
+    "number or nil",
+    nil,
+    "Size of the above-staff annotations (<alt>) as a multiple of the lyric size; nil = unchanged"
+  },
+  {
     "gabc.justifybetweensyllables",
     "boolean",
     false,
@@ -741,6 +747,10 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
   if rubric_italics ~= nil then
     render_options.rubric_italics = rubric_italics
   end
+  local rubric_alt_scale = number_option(options, "rubricaltscale", nil)
+  if rubric_alt_scale ~= nil then
+    render_options.rubric_alt_scale = rubric_alt_scale
+  end
   local greedy_stretch = boolean_option(options, "greedystretchlimit")
   if greedy_stretch ~= nil then
     render_options.greedy_stretch_limit = greedy_stretch
@@ -1194,6 +1204,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     tostring(option(options, "linebreaking") or "greedy"),
     tostring(boolean_option(options, "greedystretchlimit") ~= false),
     tostring(boolean_option(options, "rubricitalics") ~= false),
+    tostring(number_option(options, "rubricaltscale", 1)),
     tostring(justify_between_syllables(options) == true),
     tostring(boolean_option(options, "hyphenatewithinsyllables") == true),
     dimensions_key(dimensions),
@@ -1445,6 +1456,7 @@ package.registerCommands = function(self)
       linebreaking = "linebreaking",
       greedystretchlimit = "greedystretchlimit",
       rubricitalics = "rubricitalics",
+      rubricaltscale = "rubricaltscale",
       justifybetweensyllables = "justifybetweensyllables",
       justifywithinwords = "justifywithinwords",
       hyphenatewithinsyllables = "hyphenatewithinsyllables",
@@ -1510,6 +1522,10 @@ centring over the drop cap.
 \autodoc:parameter{rubricitalics} colours the rubrics of the GABC source
 (\emph{Ps.}, \emph{ij.}, \emph{Non repetitur.}…) like \verb|<c>| at engraving
 time without rewriting it (default true; false leaves them black).
+\autodoc:parameter{rubricaltscale} scales the annotations printed above the
+staff (\verb|<alt>|: \emph{Hic genuflectitur.}, \emph{Flexa.}…) as a
+multiple of the lyric size (default nil: unchanged; e.g. 0.8 matches the
+Graduale Romanum 1961).
 \autodoc:parameter{justifybetweensyllables} justifies at every gap between
 the syllables of a word and around bars, spreading the whole line space over
 all usable gaps (each intra-word gap gets enough room for its hyphen;
