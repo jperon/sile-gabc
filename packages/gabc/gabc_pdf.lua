@@ -38,9 +38,22 @@ M.sentinel_for = function(svg)
   end
   return SENTINELS[1]
 end
+local is_lyric_class
+is_lyric_class = function(classes)
+  for token in (classes or ""):gmatch("%S+") do
+    if token == "lyric" then
+      return true
+    end
+  end
+  return false
+end
 M.mark_lyrics = function(svg, sentinel)
   sentinel = sentinel or M.sentinel_for(svg)
-  local marked = svg:gsub('(<text[^>]-class="lyric"[^>]-)>', function(tag)
+  local marked = svg:gsub('(<text[^>]-)>', function(tag)
+    local classes = tag:match('class="([^"]*)"')
+    if not (is_lyric_class(classes)) then
+      return tag .. ">"
+    end
     if tag:find('style="', 1, true) then
       local replaced = tag:gsub('style="([^"]*)"', function(style)
         if style == "" then
@@ -134,6 +147,10 @@ trim_tm = function(line)
   end
   return nil
 end
+local scale_text
+scale_text = function(scale)
+  return format_number(scale * 100) .. " Tz"
+end
 local condense_stream
 condense_stream = function(content, scale, target)
   local lines = { }
@@ -149,6 +166,7 @@ condense_stream = function(content, scale, target)
     end
   end
   local sentinel = false
+  local pending = false
   local scopes = { }
   local delta = 0
   local color_line = nil
@@ -161,13 +179,18 @@ condense_stream = function(content, scale, target)
       if rgb then
         if is_target(rgb, target) then
           local replacement = "0 0 0 rg"
+          local scope = scopes[#scopes]
+          if scope then
+            replacement = replacement .. " " .. scale_text(scale)
+            scope.lyric = true
+            scope.scaled = true
+          else
+            pending = true
+          end
+          sentinel = true
           delta = delta + #replacement - #line
           lines[index] = replacement
           color_line = color_line or index
-          sentinel = true
-          if scopes[#scopes] then
-            scopes[#scopes].lyric = true
-          end
           changed = true
         else
           sentinel = false
@@ -178,10 +201,20 @@ condense_stream = function(content, scale, target)
       local trimmed = line:match("^%s*(.-)%s*$")
       if trimmed == "q" then
         local outer = scopes[#scopes]
-        scopes[#scopes + 1] = {
+        local lyric = pending or sentinel or (outer and outer.lyric) or false
+        local scope = {
           sentinel = sentinel,
-          lyric = sentinel or (outer and outer.lyric) or false
+          lyric = lyric,
+          scaled = false
         }
+        scopes[#scopes + 1] = scope
+        if pending then
+          local insertion = " " .. scale_text(scale)
+          lines[index] = line .. insertion
+          delta = delta + #insertion
+          scope.scaled = true
+          pending = false
+        end
       elseif trimmed == "Q" then
         local scope = table.remove(scopes)
         if scope then
@@ -189,7 +222,14 @@ condense_stream = function(content, scale, target)
         end
       else
         local values = parse_tm(line)
-        if values and (sentinel or (scopes[#scopes] and scopes[#scopes].lyric)) then
+        local scaled_scope = false
+        for _index_0 = 1, #scopes do
+          local scope = scopes[_index_0]
+          if scope.scaled then
+            scaled_scope = true
+          end
+        end
+        if values and not scaled_scope and (pending or sentinel or (scopes[#scopes] and scopes[#scopes].lyric)) then
           local replacement = scale_tm(values, scale)
           delta = delta + #replacement - #line
           lines[index] = replacement

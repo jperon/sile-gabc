@@ -1,4 +1,4 @@
--- gabc_pdf: lyric marking and PDF text condensation.
+-- gabc_pdf: lyric marking and PDF text scaling.
 -- Pure Lua, runs under bare LuaJIT (no SILE).
 
 pdf = require "gabc_pdf"
@@ -39,6 +39,11 @@ describe "gabc_pdf.mark_lyrics", ->
       assert.are.equal "#010203", sentinel
       assert.are.equal '<text class="lyric" style="fill:#010203">A</text>', marked
 
+   it "marks a combined lyric class (directive lyric)", ->
+      marked = pdf.mark_lyrics '<text class="directive lyric" x="1">ij.</text>', "#010203"
+      assert.are.equal '<text class="directive lyric" x="1" style="fill:#010203">ij.</text>',
+         marked
+
    it "appends to an existing style and leaves other text alone", ->
       svg = '<text class="annotation" style="fill:#d00">x</text>' ..
          '<text class="lyric" style="font-style:italic">A</text>'
@@ -56,21 +61,30 @@ describe "gabc_pdf.condense_lyrics", ->
       assert.are.equal data, pdf.condense_lyrics data, 1, "#010203"
       assert.are.equal data, pdf.condense_lyrics data, 0.96, nil
 
-   it "scales the text matrix of a marked run and keeps the stream length", ->
+   it "scales the text of a marked run with Tz and keeps the stream length", ->
       data = "stream\n" .. stream("0.00392151 0.00784302 0.0117798 rg", "1 0 0 1 10 20") ..
          "endstream"
       rewritten = pdf.condense_lyrics data, 0.96, "#010203"
       assert.are.equal #data, #rewritten
       content = first_stream rewritten
-      assert.truthy content\find "0.96 0 0 1 10 20 Tm", 1, true
+      assert.truthy content\find "q 96 Tz", 1, true
+      assert.truthy content\find "1 0 0 1 10 20 Tm", 1, true
       assert.truthy content\find "0 0 0 rg", 1, true
       assert.falsy content\find "0.00392151", 1, true
+
+   it "expands the scale too (1.08)", ->
+      data = "stream\n" .. stream("0.00392151 0.00784302 0.0117798 rg", "1 0 0 1 10 20") ..
+         "endstream"
+      rewritten = pdf.condense_lyrics data, 1.08, "#010203"
+      assert.are.equal #data, #rewritten
+      assert.truthy first_stream(rewritten)\find "q 108 Tz", 1, true
+      assert.truthy first_stream(rewritten)\find "1 0 0 1 10 20 Tm", 1, true
 
    it "leaves unmarked text untouched", ->
       data = "stream\n" .. stream("0 0 0 rg", "1 0 0 1 10 20") .. "endstream"
       assert.are.equal data, pdf.condense_lyrics data, 0.96, "#010203"
 
-   it "keeps condensing inside a marked q/Q scope after a colour change", ->
+   it "keeps scaling inside a marked q/Q scope after a colour change", ->
       -- A rubric tspan of the same lyric line: its own colour, same scope.
       content = "q\n10 0 0 10 0 0 cm BT\n" ..
          "0.00392151 0.00784302 0.0117798 rg\n" ..
@@ -81,8 +95,9 @@ describe "gabc_pdf.condense_lyrics", ->
       data = "stream\n" .. content .. "endstream"
       rewritten = pdf.condense_lyrics data, 0.96, "#010203"
       body = first_stream rewritten
-      assert.truthy body\find "0.96 0 0 1 10 20 Tm", 1, true
-      assert.truthy body\find "0.96 0 0 1 30 20 Tm", 1, true
+      assert.truthy body\find "0 0 0 rg 96 Tz", 1, true
+      assert.truthy body\find "1 0 0 1 10 20 Tm", 1, true
+      assert.truthy body\find "1 0 0 1 30 20 Tm", 1, true
       assert.are.equal #data, #rewritten
 
    it "does not scale text outside the marked scope", ->
@@ -92,19 +107,18 @@ describe "gabc_pdf.condense_lyrics", ->
       data = "stream\n" .. content .. "endstream"
       body = first_stream pdf.condense_lyrics(data, 0.96, "#010203")
       assert.truthy body\find "1 0 0 1 5 5 Tm", 1, true
-      assert.truthy body\find "0.96 0 0 1 10 20 Tm", 1, true
+      assert.truthy body\find "q 96 Tz", 1, true
+      assert.truthy body\find "1 0 0 1 10 20 Tm", 1, true
+      -- One Tz only: the unmarked run got none.
+      _, count = body\gsub "96 Tz", ""
+      assert.are.equal 1, count
 
-   it "expands the scale too (1.05)", ->
-      data = "stream\n" .. stream("0.00392151 0.00784302 0.0117798 rg", "1 0 0 1 10 20") ..
-         "endstream"
-      rewritten = pdf.condense_lyrics data, 1.05, "#010203"
-      assert.truthy first_stream(rewritten)\find "1.05 0 0 1 10 20 Tm", 1, true
-      assert.are.equal #data, #rewritten
-
-   it "drops matrix fraction digits when the colour line saves too few", ->
-      -- The colour replacement has the same length, the scale is longer:
-      -- the matrix keeps the stream at its length by rounding y.
-      data = "stream\n" .. stream("1 0 1 rg", "1 0 0 1 10.5 20.25") .. "endstream"
+   it "falls back to the text matrix without a q/Q scope", ->
+      -- The colour line saves one character, the scale costs three: the
+      -- matrix keeps the stream at its length by rounding y.
+      content = "1 0 1 rg\n" ..
+         "BT\n1 0 0 1 10.5 20.25 Tm\n(A)Tj\nET\n"
+      data = "stream\n" .. content .. "endstream"
       rewritten = pdf.condense_lyrics data, 1.05, "#ff00ff"
       assert.are.equal #data, #rewritten
       assert.truthy first_stream(rewritten)\find "1.05 0 0 1 10.5 20 Tm", 1, true
@@ -115,7 +129,7 @@ describe "gabc_pdf.condense_lyrics", ->
       plain = "stream\n" .. stream("0 0 0 rg", "1 0 0 1 5 5") .. "endstream\n"
       data = marked .. plain .. marked
       rewritten = pdf.condense_lyrics data, 0.96, "#010203"
-      _, count = rewritten\gsub "0.96 0 0 1", ""
+      _, count = rewritten\gsub "q 96 Tz", ""
       assert.are.equal 2, count
       assert.truthy rewritten\find "1 0 0 1 5 5 Tm", 1, true
       assert.are.equal #data, #rewritten

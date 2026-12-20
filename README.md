@@ -106,7 +106,7 @@ name: Kyrie III;
 | `width` | largeur du cadre | largeur de gravure ; mesure SILE (`300pt`, `8cm`) ou pourcentage (`60%`, `60%fw`) |
 | `notescale` | `1` | échelle des neumes (facteur du moteur) |
 | `textscale` | `1` | échelle du texte lyrique (facteur du moteur) |
-| `lyricwidthscale` | `1` | condensation horizontale des glyphes des paroles, bornée à `0.95`–`1.05` : la largeur change, pas le corps ni la ligne de base (voir « Rendu ») |
+| `lyricwidthscale` | `1` | mise à l'échelle horizontale des glyphes des paroles, bornée à `0.9`–`1.1` : `< 1` condense, `> 1` dilate ; la largeur change, pas le corps ni la ligne de base (voir « Rendu ») |
 | `lyricletterspacing` | `0` | interlettrage des paroles, en fraction de leur corps, borné à ±`0.02` (`0.01` ajoute 1 % du corps après chaque caractère) |
 | `annotationscale` | `1` | facteur de taille de l'annotation au-dessus de la lettrine (les deux lignes), centrage inchangé |
 | `fontsize` | `document` | taille de la partition : `document` suit `font.size` du document, `engine` garde les tailles du moteur (12/18), ou une longueur SILE explicite (`12pt`) ; les facteurs `textscale`, `notescale`, `staffsize` s'appliquent ensuite |
@@ -359,16 +359,20 @@ tombent entre deux systèmes sans jamais couper une portée.
 `<use>`, ni transformation) ; `renderer=rsvg` force la voie 3. Dans la voie 1,
 la lettrine image est dessinée séparément par SILE (voir « Lettrines »).
 
-La condensation des paroles (`lyricwidthscale`) demande une étape de plus :
-librsvg ignore `textLength`/`lengthAdjust`, que le moteur pose sur les tspan
-lyriques. Le paquet marque donc les paroles d'une couleur-repère dans le SVG,
-puis, dans le PDF que Ghostscript vient d'écrire avec des flux non compressés,
-met à l'échelle horizontale les matrices de texte des passages marqués (la
-couleur redevient noire) ; un second passage de Ghostscript compresse le
-résultat. Seuls les glyphes des paroles sont condensés : hauteur, corps et
-ligne de base ne changent pas, et les notes gardent leurs positions. Le
-cache (clé et SVG) est propre à chaque valeur. `lyricletterspacing` n'a pas
-besoin de cette étape : librsvg honore `letter-spacing`.
+La mise à l'échelle des paroles (`lyricwidthscale`) demande une étape de
+plus : librsvg ignore `textLength`/`lengthAdjust`, que le moteur pose sur les
+tspan lyriques. Le paquet marque donc toutes les paroles (classes `lyric`,
+`directive lyric` comprise) d'une couleur-repère dans le SVG, puis, dans le
+PDF que Ghostscript vient d'écrire avec des flux non compressés, applique
+l'opérateur PDF `Tz` (échelle horizontale du texte) à chaque portée `q/Q`
+marquée : les glyphes et leurs avances sont mis à l'échelle, dans les deux
+sens (`< 1` condensation, `> 1` dilatation), sans toucher à leur hauteur ni à
+leur ligne de base ; la couleur redevient noire et un second passage de
+Ghostscript compresse le résultat. Un passage sans portée `q/Q` retombe sur
+la mise à l'échelle de la matrice de texte. Les notes gardent leurs
+positions, et le cache (clé et SVG) est propre à chaque valeur.
+`lyricletterspacing` n'a pas besoin de cette étape : librsvg honore
+`letter-spacing`.
 
 ### Cache
 

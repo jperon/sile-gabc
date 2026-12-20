@@ -44,7 +44,7 @@ local setting_declarations = {
     "gabc.lyricwidthscale",
     "number",
     1,
-    "Horizontal condensation of the lyric glyphs (0.95-1.05)"
+    "Horizontal scaling of the lyric glyphs (0.9-1.1)"
   },
   {
     "gabc.lyricletterspacing",
@@ -815,6 +815,7 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
       end
     end
   end
+  lyric_scale_used = gabc_engine.lyric_width_scale
   local left_overflow = dropcap_overlay.left_overflow()
   local dropcap_svg = dropcap_overlay.image_geometry()
   dropcap_overlay.reset()
@@ -1300,7 +1301,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     bars = slice_bars or { }
     local left = (left_overflow or 0) / SVG_PER_PT
     local text_family = font_family:gsub("{}", "")
-    local lyric_scale = lyric_scale_used or math.max(0.95, math.min(1.05, number_option(options, "lyricwidthscale", 1)))
+    local lyric_scale = lyric_scale_used or number_option(options, "lyricwidthscale", 1)
     for index, slice in ipairs(slices) do
       slice = slice:gsub('font%-family="([^"]*)"', function(value)
         return 'font-family="' .. value:gsub("{}", "") .. '"'
@@ -1512,10 +1513,10 @@ grades page breaks the same way (0 = no penalty, 1 = -50 per step).
 true) refuses, in greedy mode, a break that would leave the line stretched
 beyond \autodoc:parameter{maxextraspace} per justification point, stepping
 back to an earlier break that stays under the limit.
-\autodoc:parameter{lyricwidthscale} condenses the lyric glyphs horizontally
-(default 1, bounded to 0.95-1.05: width changes, not the size or the
-baseline); \autodoc:parameter{lyricletterspacing} spaces them, as a fraction
-of their size (default 0, bounded to ±0.02).
+\autodoc:parameter{lyricwidthscale} scales the lyric glyphs horizontally
+(default 1, bounded to 0.9-1.1: below 1 condenses, above 1 expands; width
+changes, not the size or the baseline); \autodoc:parameter{lyricletterspacing}
+spaces them, as a fraction of their size (default 0, bounded to ±0.02).
 \autodoc:parameter{annotationscale} scales the annotation above the drop cap
 (default 1): it multiplies the font size of both lines without moving their
 centring over the drop cap.

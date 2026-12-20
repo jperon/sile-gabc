@@ -1,13 +1,14 @@
--- PDF text condensation for the lyric width scale.
+-- PDF text scaling for the lyric width scale.
 --
 -- The engine lays the lyrics out at lyricWidthScale and asks the SVG renderer
--- to condense the glyphs with textLength + lengthAdjust="spacingAndGlyphs"
--- (see its docs/agents/lyric-width.md). librsvg ignores textLength, so the
--- package marks the lyric text with a sentinel fill in the SVG (mark_lyrics)
--- and rewrites the text matrices of the matching runs in the PDF produced by
--- rsvg + Ghostscript (condense_lyrics): the horizontal component of each
--- matrix is scaled, which condenses the glyphs and their advances without
--- touching their height or baseline.
+-- to condense or expand the glyphs with textLength + lengthAdjust=
+-- "spacingAndGlyphs" (see its docs/agents/lyric-width.md). librsvg ignores
+-- textLength, so the package marks every lyric text with a sentinel fill in
+-- the SVG (mark_lyrics) and scales the matching text runs in the PDF produced
+-- by rsvg + Ghostscript (condense_lyrics): each marked q/Q scope gets a Tz
+-- (horizontal text scaling) operator, which scales the glyph shapes and their
+-- advances without touching their height or baseline. A text matrix is
+-- rewritten as a fallback when the marked run has no q/Q scope around it.
 --
 -- Plain Lua, no SILE dependency: unit-tested under bare LuaJIT.
 
@@ -40,12 +41,21 @@ M.sentinel_for = (svg) ->
       return candidate unless lower\find candidate, 1, true
    SENTINELS[1]
 
+-- Whether a class attribute lists the lyric token ("lyric", but also
+-- "directive lyric" or any other combined class).
+is_lyric_class = (classes) ->
+   for token in (classes or "")\gmatch "%S+"
+      return true if token == "lyric"
+   false
+
 -- Give every lyric <text> element the sentinel fill. Tspans with a fill of
 -- their own (a rubric inside the lyrics) keep it: only the default black of
 -- the lyric line is marked. Returns the marked SVG and the sentinel used.
 M.mark_lyrics = (svg, sentinel) ->
    sentinel = sentinel or M.sentinel_for svg
-   marked = svg\gsub '(<text[^>]-class="lyric"[^>]-)>', (tag) ->
+   marked = svg\gsub '(<text[^>]-)>', (tag) ->
+      classes = tag\match 'class="([^"]*)"'
+      return tag .. ">" unless is_lyric_class classes
       if tag\find 'style="', 1, true
          replaced = tag\gsub 'style="([^"]*)"', (style) ->
             if style == ""
@@ -106,14 +116,20 @@ trim_tm = (line) ->
          return table.concat(tokens, " "), removed
    nil
 
+-- Horizontal text scaling: Tz takes a percentage (96 = 96 %).
+scale_text = (scale) -> format_number(scale * 100) .. " Tz"
+
 -- Rewrite one content stream: replace the sentinel fill by black and scale
--- the text matrices drawn under it. A q/Q scope opened under the sentinel
--- keeps scaling the text inside it (a rubric tspan of the same lyric line
--- changes the colour but stays in the condensed line). The stream length is
--- preserved -- the xref of the PDF stays valid -- by padding the colour line
--- with the characters saved on it, or by dropping matrix fraction digits
--- when the replacement is longer. Returns the new content and whether it was
--- changed; unchanged content is returned as is.
+-- the text drawn under it. A q/Q scope opened under the sentinel gets a Tz
+-- operator, so every glyph and advance inside is scaled while the text
+-- origin stays put; Q restores the previous state. A rubric tspan of the
+-- same lyric line changes the colour but stays in the scaled scope. When the
+-- marked run has no q/Q scope, its text matrix is scaled instead. The stream
+-- length is preserved -- the xref of the PDF stays valid -- by padding the
+-- colour line with the characters saved on it (the sentinel fill is always
+-- longer than "0 0 0 rg"), or by dropping matrix fraction digits when the
+-- replacement is longer. Returns the new content and whether it was changed;
+-- unchanged content is returned as is.
 condense_stream = (content, scale, target) ->
    lines = {}
    position = 1
@@ -126,6 +142,7 @@ condense_stream = (content, scale, target) ->
          lines[#lines + 1] = content\sub position
          break
    sentinel = false
+   pending = false
    scopes = {}
    delta = 0
    color_line = nil
@@ -136,13 +153,21 @@ condense_stream = (content, scale, target) ->
       if rgb
          if is_target rgb, target
             replacement = "0 0 0 rg"
+            scope = scopes[#scopes]
+            if scope
+               -- The colour is set inside a q/Q scope: scale it there, Q
+               -- restores the state. The whole scope is a lyric line,
+               -- colour changes inside it included.
+               replacement = replacement .. " " .. scale_text(scale)
+               scope.lyric = true
+               scope.scaled = true
+            else
+               -- Outside a scope: the next q gets the scale.
+               pending = true
+            sentinel = true
             delta = delta + #replacement - #line
             lines[index] = replacement
             color_line = color_line or index
-            sentinel = true
-            -- The sentinel may appear after the scope opened: the whole
-            -- scope is a lyric line, colour changes inside it included.
-            scopes[#scopes].lyric = true if scopes[#scopes]
             changed = true
          else
             sentinel = false
@@ -150,16 +175,25 @@ condense_stream = (content, scale, target) ->
       trimmed = line\match "^%s*(.-)%s*$"
       if trimmed == "q"
          outer = scopes[#scopes]
-         scopes[#scopes + 1] = {
-            sentinel: sentinel
-            lyric: sentinel or (outer and outer.lyric) or false
-         }
+         lyric = pending or sentinel or (outer and outer.lyric) or false
+         scope = { sentinel: sentinel, lyric: lyric, scaled: false }
+         scopes[#scopes + 1] = scope
+         if pending
+            insertion = " " .. scale_text(scale)
+            lines[index] = line .. insertion
+            delta = delta + #insertion
+            scope.scaled = true
+            pending = false
       elseif trimmed == "Q"
          scope = table.remove scopes
          sentinel = scope.sentinel if scope
       else
          values = parse_tm line
-         if values and (sentinel or (scopes[#scopes] and scopes[#scopes].lyric))
+         scaled_scope = false
+         for scope in *scopes
+            scaled_scope = true if scope.scaled
+         if values and not scaled_scope and
+             (pending or sentinel or (scopes[#scopes] and scopes[#scopes].lyric))
             replacement = scale_tm values, scale
             delta = delta + #replacement - #line
             lines[index] = replacement
