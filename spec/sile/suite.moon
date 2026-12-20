@@ -233,14 +233,23 @@ STUB_SVG = table.concat {
 
 STUB_LINES = { { top: 0, bottom: 40 }, { top: 50, bottom: 90 } }
 
-stub_calls = {}
+STUB_SERIES = {
+   { lines: 2, scale: 1, width: 200, height: 100 }
+   { lines: 3, scale: 0.96, width: 200, height: 140 }
+}
 
--- Runs `fn` with gabc_engine.render replaced by a recorder returning `svg`,
--- `lines` and `err`; restores the engine afterwards.
+stub_calls = {}
+stub_surveys = {}
+
+-- Runs `fn` with gabc_engine.render and gabc_engine.line_counts replaced by
+-- recorders (render returns `svg`, `lines` and `err`; line_counts returns
+-- STUB_SERIES and 7 passes); restores the engine afterwards.
 with_stub_engine = (fn, svg = STUB_SVG, lines = STUB_LINES, err = nil) ->
    engine = require "gabc_engine"
    real = engine.render
+   real_line_counts = engine.line_counts
    stub_calls = {}
+   stub_surveys = {}
    engine.render = (source, width, options) ->
       -- Shallow copy: the caller mutates its options table after the call
       -- (targetlines is cleared once tried), the recording must not follow.
@@ -249,8 +258,15 @@ with_stub_engine = (fn, svg = STUB_SVG, lines = STUB_LINES, err = nil) ->
          recorded[name] = value
       stub_calls[#stub_calls + 1] = { source: source, width: width, options: recorded }
       svg, lines, err
+   engine.line_counts = (source, width, options) ->
+      recorded = {}
+      for name, value in pairs options or {}
+         recorded[name] = value
+      stub_surveys[#stub_surveys + 1] = { source: source, width: width, options: recorded }
+      STUB_SERIES, 7
    ok, failure = pcall fn
    engine.render = real
+   engine.line_counts = real_line_counts
    error failure unless ok
    stub_calls
 
@@ -479,6 +495,66 @@ scenario "targetlines", ->
    assert_equal 1.1, calls[2].options.targetlines_max_scale, "default max bound"
    assert_equal nil, calls[3].options.targetlines, "fallback without targetlines"
    assert_equal false, SILE.scratch.gabc.targetlines_achieved, "not achieved"
+
+scenario "survey", ->
+   -- survey=true fills SILE.scratch.gabc.series from the engine and inserts
+   -- nothing; the series is cached by key, bounds included.
+   assert_equal false, SILE.settings\get("gabc.survey"), "default survey"
+   assert_equal 24, SILE.settings\get("gabc.surveymaxpasses"), "default survey budget"
+   directory = "tmp/spec-sile/cache-survey"
+   os.execute "rm -rf " .. directory
+   options = {
+      survey: true
+      cache: directory
+      width: "200pt"
+      targetlinesminscale: 0.95
+      targetlinesmaxscale: 1.05
+      surveymaxpasses: 9
+   }
+   SILE.typesetter\chuck!
+   queue_before = #SILE.typesetter.state.outputQueue
+   calls = with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", options, gabc_self
+   assert_equal 0, #calls, "survey must not engrave systems"
+   assert_equal 1, #stub_surveys, "one survey call"
+   survey = stub_surveys[1]
+   assert_equal true, survey.options.targetlines_survey, "survey option forwarded"
+   assert_equal 0.95, survey.options.targetlines_min_scale, "survey min bound"
+   assert_equal 1.05, survey.options.targetlines_max_scale, "survey max bound"
+   assert_equal 9, survey.options.survey_max_passes, "survey budget"
+   assert_equal 2, #SILE.scratch.gabc.series, "series exposed"
+   assert_equal 0.96, SILE.scratch.gabc.series[2].scale, "series scale"
+   assert_equal 7, SILE.scratch.gabc.series_passes, "passes exposed"
+   assert_equal queue_before, #SILE.typesetter.state.outputQueue,
+      "survey inserted a node"
+   -- Cache hit: same key, series read back from the .series file.
+   with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", options, gabc_self
+   assert_equal 0, #stub_surveys, "cached survey recomputed"
+   assert_equal 2, #SILE.scratch.gabc.series, "cached series"
+   assert_equal 0.96, SILE.scratch.gabc.series[2].scale, "cached scale"
+   -- The bounds are part of the key: new bounds survey again.
+   options.targetlinesmaxscale = 1.06
+   with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", options, gabc_self
+   assert_equal 1, #stub_surveys, "bounds not in the cache key"
+
+scenario "survey-real", ->
+   -- End to end with the real engine: the series reaches the host and
+   -- nothing is typeset. A small budget keeps the extra layouts cheap.
+   SILE.typesetter\chuck!
+   engrave {
+      survey: true
+      surveymaxpasses: 4
+      cache: "none"
+      width: "120pt"
+   }, "(c4) A(f) (::)\n"
+   series = SILE.scratch.gabc.series
+   assert_truthy series and #series > 0, "real survey series"
+   entry = series[1]
+   assert_truthy entry.lines and entry.scale and entry.width and entry.height,
+      "real survey entry fields"
+   assert_equal 0, #SILE.typesetter.state.outputQueue, "real survey inserted nodes"
 
 scenario "lyric-scale-report", ->
    -- The applied scale and the targetlines result are reported to the host

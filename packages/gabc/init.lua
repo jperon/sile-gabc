@@ -23,6 +23,7 @@ local SVG_PER_PT = gabc_options.SVG_PER_PT
 local SVG_RIGHT_MARGIN = 12
 local TARGETLINES_MIN_SCALE = 0.9
 local TARGETLINES_MAX_SCALE = 1.1
+local SURVEY_MAX_PASSES = 24
 local setting_declarations = {
   {
     "gabc.width",
@@ -77,6 +78,18 @@ local setting_declarations = {
     "number",
     TARGETLINES_MAX_SCALE,
     "Widest lyric scale allowed by targetlines"
+  },
+  {
+    "gabc.survey",
+    "boolean",
+    false,
+    "Survey the reachable system counts instead of engraving; the series is in SILE.scratch.gabc.series"
+  },
+  {
+    "gabc.surveymaxpasses",
+    "number",
+    SURVEY_MAX_PASSES,
+    "Layout budget of a survey"
   },
   {
     "gabc.fontsize",
@@ -548,6 +561,15 @@ justify_between_syllables = function(options)
   return value
 end
 local dimensions_key = gabc_util.dimensions_key
+local targetlines_bounds_options
+targetlines_bounds_options = function(options)
+  local lo = number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE)
+  local hi = number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE)
+  if lo > hi then
+    lo, hi = hi, lo
+  end
+  return math.max(0.01, math.min(4, lo)), math.max(0.01, math.min(4, hi))
+end
 local orthography_1962
 orthography_1962 = function(options)
   local value = tostring(option(options, "orthography") or "1962")
@@ -591,6 +613,59 @@ end
 local shell_quote = gabc_util.shell_quote
 local atomic_write = gabc_util.atomic_write
 local temporary_path = gabc_util.temporary_path
+local SERIES_CACHE_VERSION = 1
+local read_series
+read_series = function(path, lo, hi, budget)
+  local handle = io.open(path, "rb")
+  if not (handle) then
+    return nil
+  end
+  local content = handle:read("*a")
+  handle:close()
+  local header = content:match("^([^\n]*)")
+  local version, saved_lo, saved_hi, saved_budget, saved_passes = header:match("^gabc%-series (%d+) ([%d%.]+) ([%d%.]+) (%d+) (%d+)$")
+  if not (version and tonumber(version) == SERIES_CACHE_VERSION) then
+    return nil
+  end
+  saved_lo, saved_hi = tonumber(saved_lo), tonumber(saved_hi)
+  saved_budget, saved_passes = tonumber(saved_budget), tonumber(saved_passes)
+  if not (saved_lo == lo and saved_hi == hi and saved_budget == budget) then
+    return nil
+  end
+  local series = { }
+  local body = content:match("^[^\n]*\n(.*)$" or "")
+  for line in body:gmatch("[^\n]+") do
+    local entry_lines, scale, entry_width, entry_height = line:match("^(%d+) ([%d%.]+) ([%d%.]+) ([%d%.]+)$")
+    if not (entry_lines) then
+      return nil
+    end
+    local entry = {
+      lines = tonumber(entry_lines),
+      scale = tonumber(scale),
+      width = tonumber(entry_width),
+      height = tonumber(entry_height)
+    }
+    if not (entry.lines > 0 and entry.scale >= lo - 1e-9 and entry.scale <= hi + 1e-9) then
+      return nil
+    end
+    series[#series + 1] = entry
+  end
+  if #series == 0 then
+    return nil
+  end
+  return series, saved_passes
+end
+local write_series
+write_series = function(path, series, passes, lo, hi, budget)
+  local values = {
+    string.format("gabc-series %d %.6f %.6f %d %d", SERIES_CACHE_VERSION, lo, hi, budget, passes)
+  }
+  for _index_0 = 1, #series do
+    local entry = series[_index_0]
+    values[#values + 1] = string.format("%d %.6f %.6f %.6f", entry.lines, entry.scale, entry.width or 0, entry.height or 0)
+  end
+  return atomic_write(path, table.concat(values, "\n") .. "\n")
+end
 local run
 run = function(command)
   local result = os.execute(command)
@@ -718,8 +793,8 @@ fontsize_pt = function(options)
   end
   return measurement:tonumber()
 end
-local engrave
-engrave = function(source, width, options, base_dir, dimensions, renderer)
+local prepare_engine
+prepare_engine = function(source, width, options, base_dir, dimensions)
   gabc_env.set(provider(base_dir, options))
   local note_scale = number_option(options, "notescale", 1)
   local text_scale = number_option(options, "textscale", 1)
@@ -783,6 +858,12 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
   local width_svg = width * SVG_PER_PT
   local engrave_svg = math.max(1, width_svg - SVG_RIGHT_MARGIN)
   local pad = width_svg - engrave_svg
+  return source, render_options, engrave_svg, pad
+end
+local engrave
+engrave = function(source, width, options, base_dir, dimensions, renderer)
+  local render_options, engrave_svg, pad
+  source, render_options, engrave_svg, pad = prepare_engine(source, width, options, base_dir, dimensions)
   dropcap_overlay.configure({
     scale = scale_option(options),
     x = offset_option(options, "initialxoffset"),
@@ -867,6 +948,22 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     index = last + 1
   end
   return slices, left_overflow, image_page, slice_bars, lyric_scale_used
+end
+local survey_gabc
+survey_gabc = function(source, width, options, base_dir, dimensions)
+  local render_options, engrave_svg
+  source, render_options, engrave_svg = prepare_engine(source, width, options, base_dir, dimensions)
+  render_options.targetlines_survey = true
+  render_options.survey_max_passes = number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)
+  render_options.targetlines_min_scale, render_options.targetlines_max_scale = targetlines_bounds_options(options)
+  dropcap_overlay.configure({
+    scale = scale_option(options),
+    x = offset_option(options, "initialxoffset"),
+    y = offset_option(options, "initialyoffset")
+  })
+  local series, passes = gabc_engine.line_counts(source, engrave_svg, render_options)
+  dropcap_overlay.reset()
+  return series, passes
 end
 local ghostscript_pdf
 ghostscript_pdf = function(input, output, compress)
@@ -1188,6 +1285,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     tostring(option(options, "targetlines") or ""),
     tostring(number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE)),
     tostring(number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE)),
+    tostring(boolean_option(options, "survey") == true),
+    tostring(number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)),
     tostring(fontsize_pt(options) or "engine"),
     tostring(option(options, "stafflinecolor")),
     tostring(option(options, "annotationcolor")),
@@ -1215,6 +1314,32 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     PDF_COMPATIBILITY
   }, "\0"))
   local extension = renderer == "sile" and ".svg" or ".pdf"
+  if boolean_option(options, "survey") then
+    local lo, hi = targetlines_bounds_options(options)
+    local budget = number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)
+    local series_path = use_manifest and (directory .. "/" .. key .. ".series") or nil
+    local series, passes = nil, nil
+    if series_path and file_exists(series_path) then
+      series, passes = read_series(series_path, lo, hi, budget)
+    end
+    if not (series) then
+      series, passes = survey_gabc(source, width, options, base_dir, dimensions)
+      if not (series) then
+        SU.error("gabc: survey failed: " .. tostring(passes))
+      end
+      if series_path then
+        write_series(series_path, series, passes, lo, hi, budget)
+      end
+    end
+    SILE.scratch.gabc = SILE.scratch.gabc or { }
+    SILE.scratch.gabc.series = series
+    SILE.scratch.gabc.series_bounds = {
+      lo,
+      hi
+    }
+    SILE.scratch.gabc.series_passes = passes
+    return 
+  end
   self:loadPackage("image")
   if renderer == "sile" then
     self:loadPackage("svg")
@@ -1448,6 +1573,8 @@ package.registerCommands = function(self)
       targetlines = "targetlines",
       targetlinesminscale = "targetlinesminscale",
       targetlinesmaxscale = "targetlinesmaxscale",
+      survey = "survey",
+      surveymaxpasses = "surveymaxpasses",
       fontsize = "fontsize",
       stafflinecolor = "stafflinecolor",
       annotationcolor = "annotationcolor",
@@ -1509,7 +1636,8 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{greedystretchlimit}, \autodoc:parameter{pagebreakpreference},
 \autodoc:parameter{rubricitalics}, \autodoc:parameter{justifybetweensyllables},
 \autodoc:parameter{hyphenatewithinsyllables},
-\autodoc:parameter{async} and \autodoc:parameter{jobs}.
+\autodoc:parameter{async}, \autodoc:parameter{jobs} and
+\autodoc:parameter{survey}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
 \autodoc:parameter{interwordspacenotes}, ...; see the README).

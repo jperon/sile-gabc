@@ -264,7 +264,22 @@ local STUB_LINES = {
     bottom = 90
   }
 }
+local STUB_SERIES = {
+  {
+    lines = 2,
+    scale = 1,
+    width = 200,
+    height = 100
+  },
+  {
+    lines = 3,
+    scale = 0.96,
+    width = 200,
+    height = 140
+  }
+}
 local stub_calls = { }
+local stub_surveys = { }
 local with_stub_engine
 with_stub_engine = function(fn, svg, lines, err)
   if svg == nil then
@@ -278,7 +293,9 @@ with_stub_engine = function(fn, svg, lines, err)
   end
   local engine = require("gabc_engine")
   local real = engine.render
+  local real_line_counts = engine.line_counts
   stub_calls = { }
+  stub_surveys = { }
   engine.render = function(source, width, options)
     local recorded = { }
     for name, value in pairs(options or { }) do
@@ -291,8 +308,21 @@ with_stub_engine = function(fn, svg, lines, err)
     }
     return svg, lines, err
   end
+  engine.line_counts = function(source, width, options)
+    local recorded = { }
+    for name, value in pairs(options or { }) do
+      recorded[name] = value
+    end
+    stub_surveys[#stub_surveys + 1] = {
+      source = source,
+      width = width,
+      options = recorded
+    }
+    return STUB_SERIES, 7
+  end
   local ok, failure = pcall(fn)
   engine.render = real
+  engine.line_counts = real_line_counts
   if not (ok) then
     error(failure)
   end
@@ -553,6 +583,61 @@ scenario("targetlines", function()
   assert_equal(1.1, calls[2].options.targetlines_max_scale, "default max bound")
   assert_equal(nil, calls[3].options.targetlines, "fallback without targetlines")
   return assert_equal(false, SILE.scratch.gabc.targetlines_achieved, "not achieved")
+end)
+scenario("survey", function()
+  assert_equal(false, SILE.settings:get("gabc.survey"), "default survey")
+  assert_equal(24, SILE.settings:get("gabc.surveymaxpasses"), "default survey budget")
+  local directory = "tmp/spec-sile/cache-survey"
+  os.execute("rm -rf " .. directory)
+  local options = {
+    survey = true,
+    cache = directory,
+    width = "200pt",
+    targetlinesminscale = 0.95,
+    targetlinesmaxscale = 1.05,
+    surveymaxpasses = 9
+  }
+  SILE.typesetter:chuck()
+  local queue_before = #SILE.typesetter.state.outputQueue
+  local calls = with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", options, gabc_self)
+  end)
+  assert_equal(0, #calls, "survey must not engrave systems")
+  assert_equal(1, #stub_surveys, "one survey call")
+  local survey = stub_surveys[1]
+  assert_equal(true, survey.options.targetlines_survey, "survey option forwarded")
+  assert_equal(0.95, survey.options.targetlines_min_scale, "survey min bound")
+  assert_equal(1.05, survey.options.targetlines_max_scale, "survey max bound")
+  assert_equal(9, survey.options.survey_max_passes, "survey budget")
+  assert_equal(2, #SILE.scratch.gabc.series, "series exposed")
+  assert_equal(0.96, SILE.scratch.gabc.series[2].scale, "series scale")
+  assert_equal(7, SILE.scratch.gabc.series_passes, "passes exposed")
+  assert_equal(queue_before, #SILE.typesetter.state.outputQueue, "survey inserted a node")
+  with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", options, gabc_self)
+  end)
+  assert_equal(0, #stub_surveys, "cached survey recomputed")
+  assert_equal(2, #SILE.scratch.gabc.series, "cached series")
+  assert_equal(0.96, SILE.scratch.gabc.series[2].scale, "cached scale")
+  options.targetlinesmaxscale = 1.06
+  with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", options, gabc_self)
+  end)
+  return assert_equal(1, #stub_surveys, "bounds not in the cache key")
+end)
+scenario("survey-real", function()
+  SILE.typesetter:chuck()
+  engrave({
+    survey = true,
+    surveymaxpasses = 4,
+    cache = "none",
+    width = "120pt"
+  }, "(c4) A(f) (::)\n")
+  local series = SILE.scratch.gabc.series
+  assert_truthy(series and #series > 0, "real survey series")
+  local entry = series[1]
+  assert_truthy(entry.lines and entry.scale and entry.width and entry.height, "real survey entry fields")
+  return assert_equal(0, #SILE.typesetter.state.outputQueue, "real survey inserted nodes")
 end)
 scenario("lyric-scale-report", function()
   local directory = "tmp/spec-sile/cache-lyric-report"

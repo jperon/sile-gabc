@@ -56,6 +56,9 @@ SVG_RIGHT_MARGIN = 12
 -- they are part of the cache key.
 TARGETLINES_MIN_SCALE = 0.9
 TARGETLINES_MAX_SCALE = 1.1
+-- Layout budget of a survey (the engine's default; surveymaxpasses overrides
+-- it). One pass is one full engraving at a lyric scale.
+SURVEY_MAX_PASSES = 24
 
 -- ---------------------------------------------------------------------------
 -- Settings
@@ -73,6 +76,8 @@ setting_declarations = {
    { "gabc.targetlines", "string", "", "Target number of systems: N, a list N1,N2 (preferred first) or -1 (one fewer than the natural count); empty = off" }
    { "gabc.targetlinesminscale", "number", TARGETLINES_MIN_SCALE, "Narrowest lyric scale allowed by targetlines" }
    { "gabc.targetlinesmaxscale", "number", TARGETLINES_MAX_SCALE, "Widest lyric scale allowed by targetlines" }
+   { "gabc.survey", "boolean", false, "Survey the reachable system counts instead of engraving; the series is in SILE.scratch.gabc.series" }
+   { "gabc.surveymaxpasses", "number", SURVEY_MAX_PASSES, "Layout budget of a survey" }
    { "gabc.fontsize", "string", "document", "Score text size: document (font.size), engine (12/18) or a SILE length" }
    { "gabc.stafflinecolor", "string", "#000000", "Colour of the staff lines" }
    { "gabc.annotationcolor", "string", "", "Colour of the annotation; empty = engine default" }
@@ -358,6 +363,16 @@ justify_between_syllables = (options) ->
 
 dimensions_key = gabc_util.dimensions_key
 
+-- Effective lyric scale bounds of a targetlines search or survey: ordered,
+-- then clamped to the engine's positive range. The engine normalises the
+-- same way; doing it here keeps the survey cache header comparable.
+targetlines_bounds_options = (options) ->
+   lo = number_option options, "targetlinesminscale", TARGETLINES_MIN_SCALE
+   hi = number_option options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE
+   if lo > hi
+      lo, hi = hi, lo
+   math.max(0.01, math.min(4, lo)), math.max(0.01, math.min(4, hi))
+
 -- The engine applies the 1962 orthography (cœli -> cæli, numquam ->
 -- nunquam, ...) to the lyric text by default; `original` keeps the spelling
 -- of the GABC source. Passed through render_opts, which takes precedence
@@ -396,6 +411,48 @@ file_exists = (path) ->
 shell_quote = gabc_util.shell_quote
 atomic_write = gabc_util.atomic_write
 temporary_path = gabc_util.temporary_path
+
+-- Survey cache: "<key>.series" next to the engraved systems. The header
+-- records the bounds and budget the series was computed with (both are also
+-- in the key); one "lines scale width height" line follows per reachable
+-- count. A malformed or stale file is a miss, never an error.
+SERIES_CACHE_VERSION = 1
+
+read_series = (path, lo, hi, budget) ->
+   handle = io.open path, "rb"
+   return nil unless handle
+   content = handle\read "*a"
+   handle\close!
+   header = content\match "^([^\n]*)"
+   version, saved_lo, saved_hi, saved_budget, saved_passes = header\match "^gabc%-series (%d+) ([%d%.]+) ([%d%.]+) (%d+) (%d+)$"
+   return nil unless version and tonumber(version) == SERIES_CACHE_VERSION
+   saved_lo, saved_hi = tonumber(saved_lo), tonumber(saved_hi)
+   saved_budget, saved_passes = tonumber(saved_budget), tonumber(saved_passes)
+   return nil unless saved_lo == lo and saved_hi == hi and saved_budget == budget
+   series = {}
+   body = content\match "^[^\n]*\n(.*)$" or ""
+   for line in body\gmatch "[^\n]+"
+      entry_lines, scale, entry_width, entry_height = line\match "^(%d+) ([%d%.]+) ([%d%.]+) ([%d%.]+)$"
+      return nil unless entry_lines
+      entry = {
+         lines: tonumber entry_lines
+         scale: tonumber scale
+         width: tonumber entry_width
+         height: tonumber entry_height
+      }
+      return nil unless entry.lines > 0 and entry.scale >= lo - 1e-9 and
+         entry.scale <= hi + 1e-9
+      series[#series + 1] = entry
+   return nil if #series == 0
+   series, saved_passes
+
+write_series = (path, series, passes, lo, hi, budget) ->
+   values = { string.format "gabc-series %d %.6f %.6f %d %d",
+      SERIES_CACHE_VERSION, lo, hi, budget, passes }
+   for entry in *series
+      values[#values + 1] = string.format "%d %.6f %.6f %.6f",
+         entry.lines, entry.scale, entry.width or 0, entry.height or 0
+   atomic_write path, table.concat(values, "\n") .. "\n"
 
 run = (command) ->
    result = os.execute command
@@ -519,8 +576,9 @@ fontsize_pt = (options) ->
          "' (document, engine or a SILE length)"
    measurement\tonumber!
 
--- Measure, engrave, and cut the score into one SVG slice per system.
-engrave = (source, width, options, base_dir, dimensions, renderer) ->
+-- Resolve the engine render options shared by engraving and surveying: SILE
+-- text provider, sizes, per-block options, drop cap and engraving width.
+prepare_engine = (source, width, options, base_dir, dimensions) ->
    gabc_env.set(provider(base_dir, options))
    note_scale = number_option options, "notescale", 1
    text_scale = number_option options, "textscale", 1
@@ -592,6 +650,11 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    -- `width` points.
    engrave_svg = math.max 1, width_svg - SVG_RIGHT_MARGIN
    pad = width_svg - engrave_svg
+   source, render_options, engrave_svg, pad
+
+-- Measure, engrave, and cut the score into one SVG slice per system.
+engrave = (source, width, options, base_dir, dimensions, renderer) ->
+   source, render_options, engrave_svg, pad = prepare_engine source, width, options, base_dir, dimensions
    dropcap_overlay.configure {
       scale: scale_option(options)
       x: offset_option(options, "initialxoffset")
@@ -683,6 +746,25 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       slice_bars[#slice_bars + 1] = bars[last] or ""
       index = last + 1
    slices, left_overflow, image_page, slice_bars, lyric_scale_used
+
+-- Survey the reachable system counts without inserting anything: the engine
+-- condenses/expands only the lyrics within the bounds and reports, per count,
+-- the scale closest to 1 (and the SVG size). The host reads the series from
+-- SILE.scratch.gabc.series. Returns the series and the layout count, or nil
+-- and the engine error.
+survey_gabc = (source, width, options, base_dir, dimensions) ->
+   source, render_options, engrave_svg = prepare_engine source, width, options, base_dir, dimensions
+   render_options.targetlines_survey = true
+   render_options.survey_max_passes = number_option options, "surveymaxpasses", SURVEY_MAX_PASSES
+   render_options.targetlines_min_scale, render_options.targetlines_max_scale = targetlines_bounds_options options
+   dropcap_overlay.configure {
+      scale: scale_option(options)
+      x: offset_option(options, "initialxoffset")
+      y: offset_option(options, "initialyoffset")
+   }
+   series, passes = gabc_engine.line_counts source, engrave_svg, render_options
+   dropcap_overlay.reset!
+   series, passes
 
 -- Write one system as a PDF 1.4 file: rsvg-convert renders the SVG
 -- (text, <use>, transforms, colours) and Ghostscript rewrites its PDF in a
@@ -1005,6 +1087,8 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       tostring(option(options, "targetlines") or "")
       tostring(number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE))
       tostring(number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE))
+      tostring(boolean_option(options, "survey") == true)
+      tostring(number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES))
       tostring(fontsize_pt(options) or "engine")
       tostring(option(options, "stafflinecolor"))
       tostring(option(options, "annotationcolor"))
@@ -1034,6 +1118,30 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       PDF_COMPATIBILITY
    }, "\0"
    extension = renderer == "sile" and ".svg" or ".pdf"
+
+   -- Survey: report every reachable system count in the bounds instead of
+   -- inserting systems. The series is cached by key in "<key>.series" (the
+   -- key and the file header both carry the bounds and budget); the async
+   -- pool is bypassed because the host wants the answer now.
+   if boolean_option options, "survey"
+      lo, hi = targetlines_bounds_options options
+      budget = number_option options, "surveymaxpasses", SURVEY_MAX_PASSES
+      series_path = use_manifest and (directory .. "/" .. key .. ".series") or nil
+      series, passes = nil, nil
+      if series_path and file_exists series_path
+         series, passes = read_series series_path, lo, hi, budget
+      unless series
+         series, passes = survey_gabc source, width, options, base_dir, dimensions
+         unless series
+            SU.error "gabc: survey failed: " .. tostring passes
+         if series_path
+            write_series series_path, series, passes, lo, hi, budget
+      SILE.scratch.gabc = SILE.scratch.gabc or {}
+      SILE.scratch.gabc.series = series
+      SILE.scratch.gabc.series_bounds = { lo, hi }
+      SILE.scratch.gabc.series_passes = passes
+      return
+
    self\loadPackage "image"
    if renderer == "sile"
       self\loadPackage "svg"
@@ -1265,6 +1373,8 @@ package.registerCommands = (self) ->
          targetlines: "targetlines"
          targetlinesminscale: "targetlinesminscale"
          targetlinesmaxscale: "targetlinesmaxscale"
+         survey: "survey"
+         surveymaxpasses: "surveymaxpasses"
          fontsize: "fontsize"
          stafflinecolor: "stafflinecolor"
          annotationcolor: "annotationcolor"
@@ -1324,7 +1434,8 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{greedystretchlimit}, \autodoc:parameter{pagebreakpreference},
 \autodoc:parameter{rubricitalics}, \autodoc:parameter{justifybetweensyllables},
 \autodoc:parameter{hyphenatewithinsyllables},
-\autodoc:parameter{async} and \autodoc:parameter{jobs}.
+\autodoc:parameter{async}, \autodoc:parameter{jobs} and
+\autodoc:parameter{survey}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
 \autodoc:parameter{interwordspacenotes}, ...; see the README).

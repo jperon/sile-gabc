@@ -110,8 +110,10 @@ name: Kyrie III;
 | `lyricletterspacing` | `0` | interlettrage des paroles, en fraction de leur corps, borné à ±`0.02` (`0.01` ajoute 1 % du corps après chaque caractère) |
 | `annotationscale` | `1` | facteur de taille de l'annotation au-dessus de la lettrine (les deux lignes), centrage inchangé |
 | `targetlines` | | nombre de systèmes visé par le moteur, qui n'agit que sur les paroles : `N`, liste `N1,N2` (préférée d'abord) ou `-1` (un système de moins que le rendu naturel) ; vide = inactif |
-| `targetlinesminscale` | `0.9` | borne basse de l'échelle des paroles pour `targetlines` (condensation) |
-| `targetlinesmaxscale` | `1.1` | borne haute de l'échelle des paroles pour `targetlines` (dilatation) |
+| `targetlinesminscale` | `0.9` | borne basse de l'échelle des paroles pour `targetlines` et `survey` (condensation) |
+| `targetlinesmaxscale` | `1.1` | borne haute de l'échelle des paroles pour `targetlines` et `survey` (dilatation) |
+| `survey` | `false` | sonde au lieu de graver : relève tous les nombres de systèmes atteignables dans les bornes et, pour chacun, l'échelle la plus proche de 1 ; la série est dans `SILE.scratch.gabc.series`, rien n'est inséré dans le document |
+| `surveymaxpasses` | `24` | nombre maximal de mises en page d'une sonde (1–64) |
 | `fontsize` | `document` | taille de la partition : `document` suit `font.size` du document, `engine` garde les tailles du moteur (12/18), ou une longueur SILE explicite (`12pt`) ; les facteurs `textscale`, `notescale`, `staffsize` s'appliquent ensuite |
 | `stafflinecolor` | `#000000` | couleur des lignes de portée (et des accents qui les suivent) ; le noir par défaut n'est pas transmis au moteur, qui garde ses accents de rubrique |
 | `annotationcolor` | | couleur de l'annotation seule (numéro de mode, « Intr. ») ; vide = couleur du moteur (noir, ou celle de `stafflinecolor` si elle est transmise) |
@@ -181,6 +183,32 @@ Exemple d'orthographe :
 % orthographe d'origine de la partition
 \gabc[orthography=original]{(c4) cœ(f)li.(g) (::)}
 ```
+
+### Sonde de systèmes (survey)
+
+`\gabc[survey=true]{...}` ne grave rien : il mesure la pièce à plusieurs
+échelles de largeur des paroles, dans `targetlinesminscale`–`targetlinesmaxscale`,
+et publie dans `SILE.scratch.gabc.series` la liste triée des nombres de
+systèmes atteignables, chacun avec l'échelle la plus proche de 1 qui l'atteint
+et la taille du SVG :
+
+```lua
+SILE.scratch.gabc.series = {
+  { lines = 8, scale = 0.952, width = 240, height = 812.5 },
+  { lines = 9, scale = 1,     width = 240, height = 918.2 },
+  { lines = 10, scale = 1.047, width = 240, height = 1023.8 },
+}
+SILE.scratch.gabc.series_bounds = { 0.95, 1.05 }
+SILE.scratch.gabc.series_passes = 16
+```
+
+La recherche est bornée par `surveymaxpasses` (un rendu par passe) et
+déterministe ; `width`/`height` sont ceux du SVG entier, en unités SVG. La
+série est mise en cache par clé (source, largeur, options, bornes, budget)
+dans `<clé>.series` à côté des systèmes gravés : un second appel identique ne
+recompose pas. La sonde ignore le pool asynchrone et ne produit aucun système.
+L'option existe aussi en réglage global (`\gabcsetup[survey=true]`). Détail du
+moteur : `vendor/gabc/docs/agents/targetlines.md`.
 
 ### Lettrines
 
