@@ -242,7 +242,12 @@ with_stub_engine = (fn, svg = STUB_SVG, lines = STUB_LINES, err = nil) ->
    real = engine.render
    stub_calls = {}
    engine.render = (source, width, options) ->
-      stub_calls[#stub_calls + 1] = { source: source, width: width, options: options }
+      -- Shallow copy: the caller mutates its options table after the call
+      -- (targetlines is cleared once tried), the recording must not follow.
+      recorded = {}
+      for name, value in pairs options or {}
+         recorded[name] = value
+      stub_calls[#stub_calls + 1] = { source: source, width: width, options: recorded }
       svg, lines, err
    ok, failure = pcall fn
    engine.render = real
@@ -354,7 +359,7 @@ scenario "renderer-sile-image", ->
    fields = {}
    for field in read_file(manifest)\gmatch "%S+"
       fields[#fields + 1] = field
-   assert_equal 8, #fields, "image manifest fields"
+   assert_equal 10, #fields, "image manifest fields"
    -- Second run: manifest with image geometry (cache hit).
    render_with_engine options, "(c4) V(a) (::)\n"
 
@@ -456,6 +461,44 @@ scenario "lyric-width", ->
    assert_truthy svg, "default cached slice"
    assert_equal nil, svg\find('textLength=', 1, true), "no textLength at the default"
    assert_equal nil, svg\find('letter-spacing=', 1, true), "no letter-spacing at the default"
+
+scenario "targetlines", ->
+   -- The bounds default to the engine's lyric width range: both directions
+   -- are open, unlike the old 0.96/1 defaults.
+   assert_equal 0.9, SILE.settings\get("gabc.targetlinesminscale"), "default min scale"
+   assert_equal 1.1, SILE.settings\get("gabc.targetlinesmaxscale"), "default max scale"
+   -- "-1" asks for one fewer than the natural count (the stub has 2). The
+   -- stub never reaches a target, so the normal render is requested again.
+   engine = require "gabc_engine"
+   engine.targetlines_achieved = false
+   calls = with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)", { targetlines: "-1", renderer: "sile" }, gabc_self
+   assert_equal 3, #calls, "targetlines: base, trial, fallback"
+   assert_equal 1, calls[2].options.targetlines[1], "target -1 = natural - 1"
+   assert_equal 0.9, calls[2].options.targetlines_min_scale, "default min bound"
+   assert_equal 1.1, calls[2].options.targetlines_max_scale, "default max bound"
+   assert_equal nil, calls[3].options.targetlines, "fallback without targetlines"
+   assert_equal false, SILE.scratch.gabc.targetlines_achieved, "not achieved"
+
+scenario "lyric-scale-report", ->
+   -- The applied scale and the targetlines result are reported to the host
+   -- and kept in the manifest, so a cache hit reports them too.
+   directory = "tmp/spec-sile/cache-lyric-report"
+   os.execute "rm -rf " .. directory
+   options = { renderer: "sile", cache: directory, width: "240pt", lyricwidthscale: 0.96 }
+   render_with_engine options, "(c4) M(i) (::)\n"
+   assert_near 0.96, SILE.scratch.gabc.lyric_width_scale, 1e-9, "reported lyric scale"
+   assert_equal false, SILE.scratch.gabc.targetlines_achieved, "no targetlines"
+   manifest = only_manifest directory
+   fields = {}
+   for field in read_file(manifest)\gmatch "%S+"
+      fields[#fields + 1] = field
+   assert_equal "0.960000", fields[#fields - 1], "manifest lyric scale"
+   assert_equal "0", fields[#fields], "manifest targetlines result"
+   SILE.scratch.gabc.lyric_width_scale = nil
+   render_with_engine options, "(c4) M(i) (::)\n"
+   assert_near 0.96, SILE.scratch.gabc.lyric_width_scale, 1e-9,
+      "reported scale on a cache hit"
 
 scenario "fontsize", ->
    engine = require "gabc_engine"

@@ -109,6 +109,9 @@ name: Kyrie III;
 | `lyricwidthscale` | `1` | mise à l'échelle horizontale des glyphes des paroles, bornée à `0.9`–`1.1` : `< 1` condense, `> 1` dilate ; la largeur change, pas le corps ni la ligne de base (voir « Rendu ») |
 | `lyricletterspacing` | `0` | interlettrage des paroles, en fraction de leur corps, borné à ±`0.02` (`0.01` ajoute 1 % du corps après chaque caractère) |
 | `annotationscale` | `1` | facteur de taille de l'annotation au-dessus de la lettrine (les deux lignes), centrage inchangé |
+| `targetlines` | | nombre de systèmes visé par le moteur, qui n'agit que sur les paroles : `N`, liste `N1,N2` (préférée d'abord) ou `-1` (un système de moins que le rendu naturel) ; vide = inactif |
+| `targetlinesminscale` | `0.9` | borne basse de l'échelle des paroles pour `targetlines` (condensation) |
+| `targetlinesmaxscale` | `1.1` | borne haute de l'échelle des paroles pour `targetlines` (dilatation) |
 | `fontsize` | `document` | taille de la partition : `document` suit `font.size` du document, `engine` garde les tailles du moteur (12/18), ou une longueur SILE explicite (`12pt`) ; les facteurs `textscale`, `notescale`, `staffsize` s'appliquent ensuite |
 | `stafflinecolor` | `#000000` | couleur des lignes de portée (et des accents qui les suivent) ; le noir par défaut n'est pas transmis au moteur, qui garde ses accents de rubrique |
 | `annotationcolor` | | couleur de l'annotation seule (numéro de mode, « Intr. ») ; vide = couleur du moteur (noir, ou celle de `stafflinecolor` si elle est transmise) |

@@ -280,10 +280,14 @@ with_stub_engine = function(fn, svg, lines, err)
   local real = engine.render
   stub_calls = { }
   engine.render = function(source, width, options)
+    local recorded = { }
+    for name, value in pairs(options or { }) do
+      recorded[name] = value
+    end
     stub_calls[#stub_calls + 1] = {
       source = source,
       width = width,
-      options = options
+      options = recorded
     }
     return svg, lines, err
   end
@@ -426,7 +430,7 @@ scenario("renderer-sile-image", function()
   for field in read_file(manifest):gmatch("%S+") do
     fields[#fields + 1] = field
   end
-  assert_equal(8, #fields, "image manifest fields")
+  assert_equal(10, #fields, "image manifest fields")
   return render_with_engine(options, "(c4) V(a) (::)\n")
 end)
 scenario("renderer-default-image", function()
@@ -531,6 +535,47 @@ scenario("lyric-width", function()
   assert_truthy(svg, "default cached slice")
   assert_equal(nil, svg:find('textLength=', 1, true), "no textLength at the default")
   return assert_equal(nil, svg:find('letter-spacing=', 1, true), "no letter-spacing at the default")
+end)
+scenario("targetlines", function()
+  assert_equal(0.9, SILE.settings:get("gabc.targetlinesminscale"), "default min scale")
+  assert_equal(1.1, SILE.settings:get("gabc.targetlinesmaxscale"), "default max scale")
+  local engine = require("gabc_engine")
+  engine.targetlines_achieved = false
+  local calls = with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)", {
+      targetlines = "-1",
+      renderer = "sile"
+    }, gabc_self)
+  end)
+  assert_equal(3, #calls, "targetlines: base, trial, fallback")
+  assert_equal(1, calls[2].options.targetlines[1], "target -1 = natural - 1")
+  assert_equal(0.9, calls[2].options.targetlines_min_scale, "default min bound")
+  assert_equal(1.1, calls[2].options.targetlines_max_scale, "default max bound")
+  assert_equal(nil, calls[3].options.targetlines, "fallback without targetlines")
+  return assert_equal(false, SILE.scratch.gabc.targetlines_achieved, "not achieved")
+end)
+scenario("lyric-scale-report", function()
+  local directory = "tmp/spec-sile/cache-lyric-report"
+  os.execute("rm -rf " .. directory)
+  local options = {
+    renderer = "sile",
+    cache = directory,
+    width = "240pt",
+    lyricwidthscale = 0.96
+  }
+  render_with_engine(options, "(c4) M(i) (::)\n")
+  assert_near(0.96, SILE.scratch.gabc.lyric_width_scale, 1e-9, "reported lyric scale")
+  assert_equal(false, SILE.scratch.gabc.targetlines_achieved, "no targetlines")
+  local manifest = only_manifest(directory)
+  local fields = { }
+  for field in read_file(manifest):gmatch("%S+") do
+    fields[#fields + 1] = field
+  end
+  assert_equal("0.960000", fields[#fields - 1], "manifest lyric scale")
+  assert_equal("0", fields[#fields], "manifest targetlines result")
+  SILE.scratch.gabc.lyric_width_scale = nil
+  render_with_engine(options, "(c4) M(i) (::)\n")
+  return assert_near(0.96, SILE.scratch.gabc.lyric_width_scale, 1e-9, "reported scale on a cache hit")
 end)
 scenario("fontsize", function()
   local engine = require("gabc_engine")

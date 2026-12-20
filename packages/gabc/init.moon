@@ -50,6 +50,13 @@ SVG_PER_PT = gabc_options.SVG_PER_PT -- 1 pt = 4/3 SVG user unit
 -- right margin in every system slice.
 SVG_RIGHT_MARGIN = 12
 
+-- Bounds of the lyric scale search for targetlines, inside the engine's lyric
+-- width range (0.9-1.1): below 1 condenses, above 1 expands. The host may
+-- narrow or widen them per document (gabc.targetlinesminscale/maxscale);
+-- they are part of the cache key.
+TARGETLINES_MIN_SCALE = 0.9
+TARGETLINES_MAX_SCALE = 1.1
+
 -- ---------------------------------------------------------------------------
 -- Settings
 -- ---------------------------------------------------------------------------
@@ -64,8 +71,8 @@ setting_declarations = {
    { "gabc.lyricletterspacing", "number", 0, "Letter spacing of the lyrics, as a fraction of their size (max 0.02)" }
    { "gabc.annotationscale", "number", 1, "Scale factor of the annotation above the drop cap" }
    { "gabc.targetlines", "string", "", "Target number of systems: N, a list N1,N2 (preferred first) or -1 (one fewer than the natural count); empty = off" }
-   { "gabc.targetlinesminscale", "number", 0.96, "Narrowest lyric condensation allowed by targetlines" }
-   { "gabc.targetlinesmaxscale", "number", 1, "Widest lyric condensation allowed by targetlines" }
+   { "gabc.targetlinesminscale", "number", TARGETLINES_MIN_SCALE, "Narrowest lyric scale allowed by targetlines" }
+   { "gabc.targetlinesmaxscale", "number", TARGETLINES_MAX_SCALE, "Widest lyric scale allowed by targetlines" }
    { "gabc.fontsize", "string", "document", "Score text size: document (font.size), engine (12/18) or a SILE length" }
    { "gabc.stafflinecolor", "string", "#000000", "Colour of the staff lines" }
    { "gabc.annotationcolor", "string", "", "Colour of the annotation; empty = engine default" }
@@ -591,9 +598,10 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       y: offset_option(options, "initialyoffset")
    }
    svg, lines, err = gabc_engine.render source, engrave_svg, render_options
-   -- targetlines: the engine condenses the lyrics only, within the bounds,
-   -- to reach the preferred system count. "-1" asks for one system fewer
-   -- than the natural rendering, kept only when reached.
+   -- targetlines: the engine scales the lyrics only, within the bounds, to
+   -- reach the preferred system count (below 1 condenses, above 1 expands).
+   -- "-1" asks for one system fewer than the natural rendering, kept only
+   -- when reached.
    lyric_scale_used = nil
    target = tostring(option(options, "targetlines") or "")
    if svg and target != ""
@@ -606,8 +614,8 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
             targets[#targets + 1] = tonumber n
       if #targets > 0
          render_options.targetlines = targets
-         render_options.targetlines_min_scale = number_option options, "targetlinesminscale", 0.96
-         render_options.targetlines_max_scale = number_option options, "targetlinesmaxscale", 1
+         render_options.targetlines_min_scale = number_option options, "targetlinesminscale", TARGETLINES_MIN_SCALE
+         render_options.targetlines_max_scale = number_option options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE
          t_svg, t_lines, t_err = gabc_engine.render source, engrave_svg, render_options
          render_options.targetlines = nil
          if t_svg and gabc_engine.targetlines_achieved
@@ -995,8 +1003,8 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       tostring(number_option(options, "lyricletterspacing", 0))
       tostring(number_option(options, "annotationscale", 1))
       tostring(option(options, "targetlines") or "")
-      tostring(number_option(options, "targetlinesminscale", 0.96))
-      tostring(number_option(options, "targetlinesmaxscale", 1))
+      tostring(number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE))
+      tostring(number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE))
       tostring(fontsize_pt(options) or "engine")
       tostring(option(options, "stafflinecolor"))
       tostring(option(options, "annotationcolor"))
@@ -1043,13 +1051,18 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    -- Cache hit: the manifest stores the number of systems, the left
    -- overflow (points) of the first one, and for renderer=sile the geometry
    -- of the drop cap image drawn outside the SVG (system height, then x, y,
-   -- width, height, all in points from the slice's top-left corner).
+   -- width, height, all in points from the slice's top-left corner). One bar
+   -- name per system follows, then the lyric scale the engine applied and
+   -- whether a targetlines target was reached (absent in old manifests).
    manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
    systems = {}
    left_offsets = {}
    image_pages = {}
    -- Bar ending each system, for the page break preference.
    bars = {}
+   -- Result of this render, reported to the host through SILE.scratch.gabc.
+   lyric_scale_used = nil
+   targetlines_achieved_used = false
    if manifest and file_exists manifest
       handle = io.open manifest, "r"
       -- A manifest may disappear between the check and the open (cache
@@ -1086,6 +1099,9 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
             name = fields[first_bar + index - 1]
             if name and name != "-"
                bars[index] = name
+         -- Then the applied lyric scale and the targetlines result.
+         lyric_scale_used = tonumber fields[first_bar + count]
+         targetlines_achieved_used = tonumber(fields[first_bar + count + 1]) == 1
       else
          systems = {}
 
@@ -1116,6 +1132,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          SU.error tostring(left_overflow)
       bars = slice_bars or {}
       left = (left_overflow or 0) / SVG_PER_PT
+      targetlines_achieved_used = gabc_engine.targetlines_achieved
       text_family = font_family\gsub "{}", ""
       -- The engine scales the lyrics with textLength, which librsvg ignores:
       -- mark them here and scale the text of the PDF instead. The engine
@@ -1147,6 +1164,9 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          for index = 1, #systems
             name = bars[index]
             values[#values + 1] = (name and name != "") and name or "-"
+         -- Applied lyric scale and targetlines result, for cache hits.
+         values[#values + 1] = string.format "%.6f", lyric_scale_used or 1
+         values[#values + 1] = targetlines_achieved_used and "1" or "0"
          -- Written last and atomically: the systems are already in place
          -- when the manifest appears, and a reader never parses a partial one.
          assert atomic_write manifest, table.concat values, " "
@@ -1168,6 +1188,12 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          if penalty
             SILE.typesetter\pushVpenalty { penalty: penalty }
    SILE.settings\popState!
+   -- Host-facing result of this render: the lyric scale the engine actually
+   -- applied and whether a targetlines target was reached. Graduale logs
+   -- them per piece; nil scale for a cache entry written before the fields.
+   SILE.scratch.gabc = SILE.scratch.gabc or {}
+   SILE.scratch.gabc.lyric_width_scale = lyric_scale_used
+   SILE.scratch.gabc.targetlines_achieved = targetlines_achieved_used
 
 -- ---------------------------------------------------------------------------
 -- Commands

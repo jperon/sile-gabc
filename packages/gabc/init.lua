@@ -21,6 +21,8 @@ local VERSION = "sile-gabc/0.1.8"
 local PDF_COMPATIBILITY = "1.4"
 local SVG_PER_PT = gabc_options.SVG_PER_PT
 local SVG_RIGHT_MARGIN = 12
+local TARGETLINES_MIN_SCALE = 0.9
+local TARGETLINES_MAX_SCALE = 1.1
 local setting_declarations = {
   {
     "gabc.width",
@@ -67,14 +69,14 @@ local setting_declarations = {
   {
     "gabc.targetlinesminscale",
     "number",
-    0.96,
-    "Narrowest lyric condensation allowed by targetlines"
+    TARGETLINES_MIN_SCALE,
+    "Narrowest lyric scale allowed by targetlines"
   },
   {
     "gabc.targetlinesmaxscale",
     "number",
-    1,
-    "Widest lyric condensation allowed by targetlines"
+    TARGETLINES_MAX_SCALE,
+    "Widest lyric scale allowed by targetlines"
   },
   {
     "gabc.fontsize",
@@ -803,8 +805,8 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     end
     if #targets > 0 then
       render_options.targetlines = targets
-      render_options.targetlines_min_scale = number_option(options, "targetlinesminscale", 0.96)
-      render_options.targetlines_max_scale = number_option(options, "targetlinesmaxscale", 1)
+      render_options.targetlines_min_scale = number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE)
+      render_options.targetlines_max_scale = number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE)
       local t_svg, t_lines, t_err = gabc_engine.render(source, engrave_svg, render_options)
       render_options.targetlines = nil
       if t_svg and gabc_engine.targetlines_achieved then
@@ -1184,8 +1186,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     tostring(number_option(options, "lyricletterspacing", 0)),
     tostring(number_option(options, "annotationscale", 1)),
     tostring(option(options, "targetlines") or ""),
-    tostring(number_option(options, "targetlinesminscale", 0.96)),
-    tostring(number_option(options, "targetlinesmaxscale", 1)),
+    tostring(number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE)),
+    tostring(number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE)),
     tostring(fontsize_pt(options) or "engine"),
     tostring(option(options, "stafflinecolor")),
     tostring(option(options, "annotationcolor")),
@@ -1231,6 +1233,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   local left_offsets = { }
   local image_pages = { }
   local bars = { }
+  local lyric_scale_used = nil
+  local targetlines_achieved_used = false
   if manifest and file_exists(manifest) then
     local handle = io.open(manifest, "r")
     local content = handle and handle:read("*a" or "")
@@ -1271,6 +1275,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
           bars[index] = name
         end
       end
+      lyric_scale_used = tonumber(fields[first_bar + count])
+      targetlines_achieved_used = tonumber(fields[first_bar + count + 1]) == 1
     else
       systems = { }
     end
@@ -1294,12 +1300,14 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     return 
   end
   if #systems == 0 then
-    local slices, left_overflow, image_page, slice_bars, lyric_scale_used = engrave(source, width, options, base_dir, dimensions, renderer)
+    local slices, left_overflow, image_page, slice_bars
+    slices, left_overflow, image_page, slice_bars, lyric_scale_used = engrave(source, width, options, base_dir, dimensions, renderer)
     if not slices then
       SU.error(tostring(left_overflow))
     end
     bars = slice_bars or { }
     local left = (left_overflow or 0) / SVG_PER_PT
+    targetlines_achieved_used = gabc_engine.targetlines_achieved
     local text_family = font_family:gsub("{}", "")
     local lyric_scale = lyric_scale_used or number_option(options, "lyricwidthscale", 1)
     for index, slice in ipairs(slices) do
@@ -1343,6 +1351,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
         local name = bars[index]
         values[#values + 1] = (name and name ~= "") and name or "-"
       end
+      values[#values + 1] = string.format("%.6f", lyric_scale_used or 1)
+      values[#values + 1] = targetlines_achieved_used and "1" or "0"
       assert(atomic_write(manifest, table.concat(values, " ")))
     end
   end
@@ -1363,7 +1373,10 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
       end
     end
   end
-  return SILE.settings:popState()
+  SILE.settings:popState()
+  SILE.scratch.gabc = SILE.scratch.gabc or { }
+  SILE.scratch.gabc.lyric_width_scale = lyric_scale_used
+  SILE.scratch.gabc.targetlines_achieved = targetlines_achieved_used
 end
 local content_source
 content_source = function(content)
