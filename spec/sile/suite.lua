@@ -428,13 +428,40 @@ scenario("image-real", function()
   else
     source = "examples/lettrine-puer-natus.png"
   end
-  return engrave({
+  engrave({
     renderer = "sile",
     width = "220pt",
     initial = "2",
     initialimage = source,
     initialxoffset = "-2"
   }, "(c4) O(t) (::)")
+  assert_equal(1, SILE.scratch.gabc.lettrine_systemes, "single-system span")
+  return assert_equal(SILE.scratch.gabc.lettrine_systemes, SILE.scratch.gabc.lettrine_fusion, "drop cap span merged")
+end)
+scenario("dropcap-merge", function()
+  local resultat = nil
+  with_stub_engine(function()
+    resultat = {
+      I.engrave("(c4) A(f) (::)\n", 200, {
+        initial = "2",
+        initialimage = tiny_image_path()
+      }, ".", I.dimension_options({ }), "sile")
+    }
+  end)
+  local slices = resultat[1]
+  assert_equal(2, resultat[7], "declared span")
+  assert_equal(2, resultat[8], "both systems merged")
+  assert_equal(1, #slices, "one slice")
+  with_stub_engine(function()
+    resultat = {
+      I.engrave("(c4) A(f) (::)\n", 200, {
+        initial = "1"
+      }, ".", I.dimension_options({ }), "sile")
+    }
+  end)
+  assert_equal(1, resultat[7], "one-line span")
+  assert_equal(1, resultat[8], "no merge")
+  return assert_equal(2, #resultat[1], "two slices")
 end)
 scenario("renderer-sile", function()
   local calls = render_with_stub({
@@ -460,7 +487,7 @@ scenario("renderer-sile-image", function()
   for field in read_file(manifest):gmatch("%S+") do
     fields[#fields + 1] = field
   end
-  assert_equal(11, #fields, "image manifest fields")
+  assert_equal(13, #fields, "image manifest fields")
   return render_with_engine(options, "(c4) V(a) (::)\n")
 end)
 scenario("renderer-default-image", function()
@@ -705,9 +732,11 @@ scenario("lyric-scale-report", function()
   for field in read_file(manifest):gmatch("%S+") do
     fields[#fields + 1] = field
   end
-  assert_equal("0.960000", fields[#fields - 2], "manifest lyric scale")
-  assert_equal("0", fields[#fields - 1], "manifest targetlines result")
-  assert_equal("1", fields[#fields], "manifest word-end flag")
+  assert_equal("0.960000", fields[#fields - 4], "manifest lyric scale")
+  assert_equal("0", fields[#fields - 3], "manifest targetlines result")
+  assert_equal("1", fields[#fields - 2], "manifest word-end flag")
+  assert_equal("1", fields[#fields - 1], "manifest drop cap systems")
+  assert_equal("1", fields[#fields], "manifest drop cap merge")
   SILE.scratch.gabc.lyric_width_scale = nil
   render_with_engine(options, "(c4) M(i) (::)\n")
   return assert_near(0.96, SILE.scratch.gabc.lyric_width_scale, 1e-9, "reported scale on a cache hit")

@@ -264,7 +264,18 @@ L'habillage suit la géométrie réellement dessinée : position et échelle de
 l'image. L'annotation de mode est centrée sur cette même géométrie (et non
 sur la boîte de mise en page d'origine du moteur) ; une lettrine texte garde
 le placement du moteur. Si la lettrine descend sous les lignes qu'elle
-couvre, augmenter `initialheight`. Pour que le masque couvre toute l'encre
+couvre, augmenter `initialheight`.
+
+Les systèmes réellement occupés par la lettrine dessinée (géométrie de
+l'image, `initialscale` et décalages compris) sont fusionnés en une seule
+tranche insécable : un saut de page ne peut pas couper la lettrine, et le
+nombre de systèmes fusionnés suit l'image, non la valeur déclarée de
+`initial`/`initialheight` (une image qui déborde sur un système de plus est
+fusionnée avec lui). Le nombre de systèmes couverts et celui fusionné dans la
+première tranche sont exposés à l'hôte
+(`SILE.scratch.gabc.lettrine_systemes`, `SILE.scratch.gabc.lettrine_fusion`)
+et gardés au manifeste du cache ; une lettrine texte sans image reste réglée
+par `initial`. Pour que le masque couvre toute l'encre
 visible, baisser `initialthreshold` (la démo utilise `1`) et laisser
 `initialopening` à `0`.
 

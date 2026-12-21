@@ -1005,7 +1005,7 @@ describe("gabc_util.decode_png_mask (nominal)", function()
     return assert.is_truthy(err:find("zlib unavailable", 1, true))
   end)
 end)
-return describe("gabc_util.ending_words", function()
+describe("gabc_util.ending_words", function()
   it("returns nothing for an empty or nil SVG", function()
     assert.are.same({ }, u.ending_words(nil))
     return assert.are.same({ }, u.ending_words(""))
@@ -1041,5 +1041,101 @@ return describe("gabc_util.ending_words", function()
     return assert.are.same({
       true
     }, u.ending_words(svg))
+  end)
+end)
+describe("gabc_util.dropcap_extent", function()
+  it("is nil without a drawn drop cap", function()
+    assert.is_nil(u.dropcap_extent("<svg></svg>", nil))
+    return assert.is_nil(u.dropcap_extent("<svg></svg>", {
+      y = 10,
+      height = 0
+    }))
+  end)
+  it("shifts the local geometry by the first chant line translate", function()
+    local svg = '<svg><g class="chantLine" transform="translate(4,20)">' .. '<image class="dropCapImage"/></g></svg>'
+    local extent = u.dropcap_extent(svg, {
+      x = 5,
+      y = -30,
+      width = 40,
+      height = 100
+    })
+    return assert.are.same({
+      top = -10,
+      bottom = 90
+    }, extent)
+  end)
+  return it("defaults a missing translate to zero", function()
+    local extent = u.dropcap_extent('<svg></svg>', {
+      y = 3,
+      height = 7
+    })
+    return assert.are.same({
+      top = 3,
+      bottom = 10
+    }, extent)
+  end)
+end)
+return describe("gabc_util.dropcap_systemes", function()
+  local bounds = {
+    {
+      0,
+      100
+    },
+    {
+      100,
+      250
+    },
+    {
+      250,
+      400
+    },
+    {
+      400,
+      500
+    }
+  }
+  it("is 1 without bounds", function()
+    assert.are.equal(1, u.dropcap_systemes(nil, {
+      top = 0,
+      bottom = 300
+    }, 3))
+    return assert.are.equal(1, u.dropcap_systemes({ }, {
+      top = 0,
+      bottom = 300
+    }, 3))
+  end)
+  it("counts the systems the extent reaches", function()
+    assert.are.equal(1, u.dropcap_systemes(bounds, {
+      top = 0,
+      bottom = 100
+    }, 1))
+    assert.are.equal(1, u.dropcap_systemes(bounds, {
+      top = 0,
+      bottom = 99
+    }, 1))
+    assert.are.equal(2, u.dropcap_systemes(bounds, {
+      top = 0,
+      bottom = 101
+    }, 1))
+    assert.are.equal(3, u.dropcap_systemes(bounds, {
+      top = 20,
+      bottom = 260
+    }, 1))
+    return assert.are.equal(4, u.dropcap_systemes(bounds, {
+      top = 0,
+      bottom = 480
+    }, 1))
+  end)
+  it("never exceeds the bounds", function()
+    return assert.are.equal(4, u.dropcap_systemes(bounds, {
+      top = 0,
+      bottom = 900
+    }, 1))
+  end)
+  return it("falls back to the declared lines without an extent", function()
+    assert.are.equal(1, u.dropcap_systemes(bounds, nil, nil))
+    assert.are.equal(1, u.dropcap_systemes(bounds, nil, 0))
+    assert.are.equal(3, u.dropcap_systemes(bounds, nil, 2.2))
+    return assert.are.equal(4, u.dropcap_systemes(bounds, nil, 9))
   end)
 end)

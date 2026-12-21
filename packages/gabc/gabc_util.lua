@@ -491,6 +491,33 @@ extract_dropcap_image = function(svg, geometry)
     height = geometry.height
   }
 end
+local dropcap_extent
+dropcap_extent = function(svg, geometry)
+  if not geometry or not geometry.height or geometry.height <= 0 then
+    return nil
+  end
+  local _, line_y = svg:match('<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
+  local top = (tonumber(line_y) or 0) + (geometry.y or 0)
+  return {
+    top = top,
+    bottom = top + geometry.height
+  }
+end
+local dropcap_systemes
+dropcap_systemes = function(bounds, extent, declared)
+  if not bounds or #bounds == 0 then
+    return 1
+  end
+  if not extent then
+    return math.max(1, math.min(math.ceil(declared or 1), #bounds))
+  end
+  for index, bound in ipairs(bounds) do
+    if extent.bottom <= bound[2] + 0.001 then
+      return index
+    end
+  end
+  return #bounds
+end
 local SPECIAL_CHARS = {
   V = "℣",
   v = "℣",
@@ -582,6 +609,8 @@ M.base64 = base64
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
 M.extract_dropcap_image = extract_dropcap_image
+M.dropcap_extent = dropcap_extent
+M.dropcap_systemes = dropcap_systemes
 M.SPECIAL_CHARS = SPECIAL_CHARS
 M.rewrite_special_chars = rewrite_special_chars
 M.choose_special_family = choose_special_family

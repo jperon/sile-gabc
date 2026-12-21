@@ -864,12 +864,12 @@ prepare_engine = function(source, width, options, base_dir, dimensions)
   local width_svg = width * SVG_PER_PT
   local engrave_svg = math.max(1, width_svg - SVG_RIGHT_MARGIN)
   local pad = width_svg - engrave_svg
-  return source, render_options, engrave_svg, pad
+  return source, render_options, engrave_svg, pad, image
 end
 local engrave
 engrave = function(source, width, options, base_dir, dimensions, renderer)
-  local render_options, engrave_svg, pad
-  source, render_options, engrave_svg, pad = prepare_engine(source, width, options, base_dir, dimensions)
+  local render_options, engrave_svg, pad, image
+  source, render_options, engrave_svg, pad, image = prepare_engine(source, width, options, base_dir, dimensions)
   dropcap_overlay.configure({
     scale = scale_option(options),
     x = offset_option(options, "initialxoffset"),
@@ -918,10 +918,9 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
   local bounds = gabc_engine.system_bounds(lines, height)
   local bars = gabc_bars.ending_bars(svg)
   local words = gabc_util.ending_words(svg)
-  local merge = 1
-  if image and image ~= "" then
-    merge = math.min(drop_cap_lines(options, source), #bounds)
-  end
+  local extent = gabc_util.dropcap_extent(svg, dropcap_svg)
+  local lettrine_systems = gabc_util.dropcap_systemes(bounds, extent, (drop_cap_lines(options, source)))
+  local merge = math.min(lettrine_systems, #bounds)
   local slices = { }
   local slice_bars = { }
   local slice_words = { }
@@ -956,7 +955,7 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     slice_words[#slice_words + 1] = words[last] == true
     index = last + 1
   end
-  return slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used
+  return slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used, lettrine_systems, merge
 end
 local survey_gabc
 survey_gabc = function(source, width, options, base_dir, dimensions)
@@ -1276,6 +1275,9 @@ end
 local render_gabc
 render_gabc = function(source, options, self, base_dir, dimensions_override, width_override)
   options = normalize_options(options)
+  SILE.scratch.gabc = SILE.scratch.gabc or { }
+  SILE.scratch.gabc.lettrine_systemes = nil
+  SILE.scratch.gabc.lettrine_fusion = nil
   if not source or source:match("^%s*$") then
     SU.error("gabc: empty GABC source")
   end
@@ -1382,6 +1384,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   local words = { }
   local lyric_scale_used = nil
   local targetlines_achieved_used = false
+  local lettrine_systems_used = nil
+  local lettrine_merge_used = nil
   if manifest and file_exists(manifest) then
     local handle = io.open(manifest, "r")
     local content = handle and handle:read("*a" or "")
@@ -1430,6 +1434,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
           words[index] = flag == "1"
         end
       end
+      lettrine_systems_used = tonumber(fields[first_bar + count + 2 + count])
+      lettrine_merge_used = tonumber(fields[first_bar + count + 3 + count])
     else
       systems = { }
     end
@@ -1454,13 +1460,15 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     return 
   end
   if #systems == 0 then
-    local slices, left_overflow, image_page, slice_bars, slice_words
-    slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used = engrave(source, width, options, base_dir, dimensions, renderer)
+    local slices, left_overflow, image_page, slice_bars, slice_words, lettrine_systems, lettrine_merge
+    slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used, lettrine_systems, lettrine_merge = engrave(source, width, options, base_dir, dimensions, renderer)
     if not slices then
       SU.error(tostring(left_overflow))
     end
     bars = slice_bars or { }
     words = slice_words or { }
+    lettrine_systems_used = lettrine_systems
+    lettrine_merge_used = lettrine_merge
     local left = (left_overflow or 0) / SVG_PER_PT
     targetlines_achieved_used = gabc_engine.targetlines_achieved
     local text_family = font_family:gsub("{}", "")
@@ -1511,6 +1519,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
       for index = 1, #systems do
         values[#values + 1] = words[index] and "1" or "0"
       end
+      values[#values + 1] = tostring(lettrine_systems_used or "1")
+      values[#values + 1] = tostring(lettrine_merge_used or "1")
       assert(atomic_write(manifest, table.concat(values, " ")))
     end
   end
@@ -1535,6 +1545,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   SILE.scratch.gabc = SILE.scratch.gabc or { }
   SILE.scratch.gabc.lyric_width_scale = lyric_scale_used
   SILE.scratch.gabc.targetlines_achieved = targetlines_achieved_used
+  SILE.scratch.gabc.lettrine_systemes = lettrine_systems_used
+  SILE.scratch.gabc.lettrine_fusion = lettrine_merge_used
   SILE.scratch.gabc.systemes = #systems
 end
 local prewarm_variants

@@ -472,6 +472,30 @@ extract_dropcap_image = (svg, geometry) ->
       height: geometry.height
    }
 
+-- Vertical extent of the drawn drop cap in the SVG coordinate system: the
+-- overlay geometry is local to the first chant line group, so shift it by that
+-- group's translate (same parsing as extract_dropcap_image). nil without a
+-- drawn drop cap. Both systems and this extent then share one frame.
+dropcap_extent = (svg, geometry) ->
+   if not geometry or not geometry.height or geometry.height <= 0
+      return nil
+   _, line_y = svg\match(
+      '<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
+   top = (tonumber(line_y) or 0) + (geometry.y or 0)
+   { top: top, bottom: top + geometry.height }
+
+-- Number of systems the drop cap occupies, from its real extent: the first
+-- system bound whose bottom reaches the drop cap's bottom, since a system is
+-- a slice ending at its bound. Without an extent (no drawn image), falls back
+-- to the declared line count. Always at least one and at most #bounds.
+dropcap_systemes = (bounds, extent, declared) ->
+   return 1 if not bounds or #bounds == 0
+   if not extent
+      return math.max 1, math.min math.ceil(declared or 1), #bounds
+   for index, bound in ipairs bounds
+      return index if extent.bottom <= bound[2] + 0.001
+   #bounds
+
 -- exsurge draws the versicle and response signs (℣/℟) as "V"/"R" in its own
 -- ExsurgeChar.otf, which this package does not ship: without it they print as
 -- an ordinary V/R. Recompose the Unicode signs in `family` (the text font,
@@ -554,6 +578,8 @@ M.base64 = base64
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
 M.extract_dropcap_image = extract_dropcap_image
+M.dropcap_extent = dropcap_extent
+M.dropcap_systemes = dropcap_systemes
 M.SPECIAL_CHARS = SPECIAL_CHARS
 M.rewrite_special_chars = rewrite_special_chars
 M.choose_special_family = choose_special_family

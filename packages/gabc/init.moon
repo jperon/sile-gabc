@@ -651,11 +651,12 @@ prepare_engine = (source, width, options, base_dir, dimensions) ->
    -- `width` points.
    engrave_svg = math.max 1, width_svg - SVG_RIGHT_MARGIN
    pad = width_svg - engrave_svg
-   source, render_options, engrave_svg, pad
+   source, render_options, engrave_svg, pad, image
 
 -- Measure, engrave, and cut the score into one SVG slice per system.
 engrave = (source, width, options, base_dir, dimensions, renderer) ->
-   source, render_options, engrave_svg, pad = prepare_engine source, width, options, base_dir, dimensions
+   source, render_options, engrave_svg, pad, image = prepare_engine(
+      source, width, options, base_dir, dimensions)
    dropcap_overlay.configure {
       scale: scale_option(options)
       x: offset_option(options, "initialxoffset")
@@ -709,12 +710,14 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    -- as bounds: the host may turn the page only there (the next system
    -- starts a new word). Stored in the cache manifest like the bars.
    words = gabc_util.ending_words svg
-   -- The drop cap image spans the first systems: keep them in one slice.
-   -- Sliced one system at a time, the image is cut at every seam (and its
-   -- base64 data repeated in each slice).
-   merge = 1
-   if image and image != ""
-      merge = math.min(drop_cap_lines(options, source), #bounds)
+   -- The drop cap spans the first systems: keep them in one slice. The count
+   -- is the drawn geometry (image scale and offsets included) against the
+   -- real system bounds, not the declared line count: an image extending into
+   -- a fourth system while `initial` says 3 is cut at the page boundary
+   -- otherwise. Without a drawn image, the declared lines of the text initial.
+   extent = gabc_util.dropcap_extent svg, dropcap_svg
+   lettrine_systems = gabc_util.dropcap_systemes bounds, extent, (drop_cap_lines options, source)
+   merge = math.min lettrine_systems, #bounds
    slices = {}
    slice_bars = {}
    slice_words = {}
@@ -755,7 +758,7 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       -- conservative side for a page turn.
       slice_words[#slice_words + 1] = words[last] == true
       index = last + 1
-   slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used
+   slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used, lettrine_systems, merge
 
 -- Survey the reachable system counts without inserting anything: the engine
 -- condenses/expands only the lyrics within the bounds and reports, per count,
@@ -1084,6 +1087,11 @@ finish_async = ->
 -- them from its own settings.
 render_gabc = (source, options, self, base_dir, dimensions_override, width_override) ->
    options = normalize_options options
+   -- Per-render results: never let the host read the previous piece's span
+   -- (provisional async box, cache entry without the fields).
+   SILE.scratch.gabc = SILE.scratch.gabc or {}
+   SILE.scratch.gabc.lettrine_systemes = nil
+   SILE.scratch.gabc.lettrine_fusion = nil
    if not source or source\match "^%s*$"
       SU.error "gabc: empty GABC source"
    source = source\gsub("\r\n", "\n")\gsub("\r", "\n")
@@ -1197,6 +1205,10 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    -- Result of this render, reported to the host through SILE.scratch.gabc.
    lyric_scale_used = nil
    targetlines_achieved_used = false
+   -- Systems occupied by the drop cap and systems merged in its first slice
+   -- (read back from the manifest on a cache hit).
+   lettrine_systems_used = nil
+   lettrine_merge_used = nil
    if manifest and file_exists manifest
       handle = io.open manifest, "r"
       -- A manifest may disappear between the check and the open (cache
@@ -1241,6 +1253,10 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
             flag = fields[first_bar + count + 1 + index]
             if flag
                words[index] = flag == "1"
+         -- Then the systems occupied by the drop cap and those merged in the
+         -- first slice (absent in old manifests).
+         lettrine_systems_used = tonumber fields[first_bar + count + 2 + count]
+         lettrine_merge_used = tonumber fields[first_bar + count + 3 + count]
       else
          systems = {}
 
@@ -1268,12 +1284,14 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       return
 
    if #systems == 0
-      slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used = engrave(
+      slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used, lettrine_systems, lettrine_merge = engrave(
          source, width, options, base_dir, dimensions, renderer)
       if not slices
          SU.error tostring(left_overflow)
       bars = slice_bars or {}
       words = slice_words or {}
+      lettrine_systems_used = lettrine_systems
+      lettrine_merge_used = lettrine_merge
       left = (left_overflow or 0) / SVG_PER_PT
       targetlines_achieved_used = gabc_engine.targetlines_achieved
       text_family = font_family\gsub "{}", ""
@@ -1313,6 +1331,10 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          -- Word-end flag per system, for cache hits too.
          for index = 1, #systems
             values[#values + 1] = words[index] and "1" or "0"
+         -- Drop cap span (systems occupied, systems merged in the first
+         -- slice): the host keeps them across passes.
+         values[#values + 1] = tostring lettrine_systems_used or "1"
+         values[#values + 1] = tostring lettrine_merge_used or "1"
          -- Written last and atomically: the systems are already in place
          -- when the manifest appears, and a reader never parses a partial one.
          assert atomic_write manifest, table.concat values, " "
@@ -1340,6 +1362,11 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    SILE.scratch.gabc = SILE.scratch.gabc or {}
    SILE.scratch.gabc.lyric_width_scale = lyric_scale_used
    SILE.scratch.gabc.targetlines_achieved = targetlines_achieved_used
+   -- Drop cap span for the host's placement models: systems occupied by the
+   -- lettrine and systems merged into its first slice (equal when the whole
+   -- span is one unbreakable box).
+   SILE.scratch.gabc.lettrine_systemes = lettrine_systems_used
+   SILE.scratch.gabc.lettrine_fusion = lettrine_merge_used
    -- System count of this render (slices, drop cap merge included): the async
    -- worker skips the survey entry the synchronous host skips (count equal to
    -- the nominal), so it must know it.

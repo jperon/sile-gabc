@@ -642,3 +642,41 @@ describe "gabc_util.ending_words", ->
       svg = '<text class="lyric">x-</text><g class="chantLine">' ..
          '<text class="lyric">y</text></g>'
       assert.are.same { true }, u.ending_words svg
+
+describe "gabc_util.dropcap_extent", ->
+   it "is nil without a drawn drop cap", ->
+      assert.is_nil u.dropcap_extent "<svg></svg>", nil
+      assert.is_nil u.dropcap_extent "<svg></svg>", { y: 10, height: 0 }
+
+   it "shifts the local geometry by the first chant line translate", ->
+      svg = '<svg><g class="chantLine" transform="translate(4,20)">' ..
+         '<image class="dropCapImage"/></g></svg>'
+      extent = u.dropcap_extent svg, { x: 5, y: -30, width: 40, height: 100 }
+      assert.are.same { top: -10, bottom: 90 }, extent
+
+   it "defaults a missing translate to zero", ->
+      extent = u.dropcap_extent '<svg></svg>', { y: 3, height: 7 }
+      assert.are.same { top: 3, bottom: 10 }, extent
+
+describe "gabc_util.dropcap_systemes", ->
+   bounds = { { 0, 100 }, { 100, 250 }, { 250, 400 }, { 400, 500 } }
+
+   it "is 1 without bounds", ->
+      assert.are.equal 1, u.dropcap_systemes nil, { top: 0, bottom: 300 }, 3
+      assert.are.equal 1, u.dropcap_systemes {}, { top: 0, bottom: 300 }, 3
+
+   it "counts the systems the extent reaches", ->
+      assert.are.equal 1, u.dropcap_systemes bounds, { top: 0, bottom: 100 }, 1
+      assert.are.equal 1, u.dropcap_systemes bounds, { top: 0, bottom: 99 }, 1
+      assert.are.equal 2, u.dropcap_systemes bounds, { top: 0, bottom: 101 }, 1
+      assert.are.equal 3, u.dropcap_systemes bounds, { top: 20, bottom: 260 }, 1
+      assert.are.equal 4, u.dropcap_systemes bounds, { top: 0, bottom: 480 }, 1
+
+   it "never exceeds the bounds", ->
+      assert.are.equal 4, u.dropcap_systemes bounds, { top: 0, bottom: 900 }, 1
+
+   it "falls back to the declared lines without an extent", ->
+      assert.are.equal 1, u.dropcap_systemes bounds, nil, nil
+      assert.are.equal 1, u.dropcap_systemes bounds, nil, 0
+      assert.are.equal 3, u.dropcap_systemes bounds, nil, 2.2
+      assert.are.equal 4, u.dropcap_systemes bounds, nil, 9
