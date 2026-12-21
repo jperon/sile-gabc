@@ -793,7 +793,7 @@ png_mask = function(width, height, color, rows, filter, mask_options)
   local data = png(chunk("IHDR", ihdr(width, height, 8, color)), chunk("IDAT", filter_rows(rows, bpp, filter)), chunk("IEND", ""))
   return u.decode_png_mask(data, mask_options)
 end
-return describe("gabc_util.decode_png_mask (nominal)", function()
+describe("gabc_util.decode_png_mask (nominal)", function()
   before_each(install_zlib)
   after_each(remove_zlib)
   it("decodes 8-bit grey through every filter", function()
@@ -1003,5 +1003,43 @@ return describe("gabc_util.decode_png_mask (nominal)", function()
     local mask, err = u.decode_png_mask(png(chunk("IHDR", ihdr(1, 1)), chunk("IDAT", "x")))
     assert.is_nil(mask)
     return assert.is_truthy(err:find("zlib unavailable", 1, true))
+  end)
+end)
+return describe("gabc_util.ending_words", function()
+  it("returns nothing for an empty or nil SVG", function()
+    assert.are.same({ }, u.ending_words(nil))
+    return assert.are.same({ }, u.ending_words(""))
+  end)
+  it("marks a trailing hyphen as a continuing word", function()
+    local svg = '<g class="chantLine"><text class="lyric">Ky-</text>' .. '<text class="lyric">ri-</text></g>' .. '<g class="chantLine"><text class="lyric">e</text></g>'
+    return assert.are.same({
+      false,
+      true
+    }, u.ending_words(svg))
+  end)
+  it("reads the last real lyric, ignoring rubric directives", function()
+    local svg = '<g class="chantLine"><text class="lyric">a</text>' .. '<text class="directive lyric">*</text></g>'
+    return assert.are.same({
+      true
+    }, u.ending_words(svg))
+  end)
+  it("strips nested tspan tags", function()
+    local svg = '<g class="chantLine"><text class="lyric"><tspan>pec</tspan>-</text></g>'
+    return assert.are.same({
+      false
+    }, u.ending_words(svg))
+  end)
+  it("counts a system without lyric text as a word end", function()
+    local svg = '<g class="chantLine"></g><g class="chantLine">' .. '<text class="lyric">a</text></g>'
+    return assert.are.same({
+      true,
+      true
+    }, u.ending_words(svg))
+  end)
+  return it("ignores text before the first group", function()
+    local svg = '<text class="lyric">x-</text><g class="chantLine">' .. '<text class="lyric">y</text></g>'
+    return assert.are.same({
+      true
+    }, u.ending_words(svg))
   end)
 end)

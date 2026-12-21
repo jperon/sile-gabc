@@ -489,6 +489,33 @@ rewrite_special_chars = (svg, family) ->
             return open .. "font-family: 'Exsurge Characters'" .. rest .. text .. close
          open .. "font-family: '" .. family .. "'" .. rest .. mapped .. close
 
+-- Whether the last syllable of each system ends its word. The engine draws the
+-- hyphen between the syllables of a word on the syllable it follows, so a
+-- trailing hyphen means the next system continues the same word. Only text
+-- elements of class "lyric" count (rubric directives such as "*" are drawn as
+-- "directive lyric" and are not syllables); a system without lyric text has no
+-- word to continue and counts as ended.
+ending_words = (svg) ->
+   svg = svg or ""
+   words = {}
+   index = 0
+   position = 1
+   while true
+      group_start, group_stop = svg\find '<g class="chantLine"', position, true
+      break unless group_start
+      next_start = svg\find '<g class="chantLine"', group_stop + 1, true
+      group = svg\sub group_stop + 1, (next_start or #svg + 1) - 1
+      index += 1
+      last = nil
+      for classe, contenu in group\gmatch '<text[^>]-class="([^"]*)"[^>]*>(.-)</text>'
+         if classe == "lyric"
+            texte = contenu\gsub "<[^>]->", ""
+            texte = texte\match "^%s*(.-)%s*$"
+            last = texte if texte != ""
+      words[index] = not (last and last\sub(-1) == "-")
+      position = group_stop + 1
+   words
+
 -- Choose a family able to draw the ℣/℟ signs: `family` when the face
 -- fontconfig resolves for it contains them, else the first candidate whose
 -- face does. A family name is not enough: a family can carry the signs in one
@@ -530,5 +557,6 @@ M.extract_dropcap_image = extract_dropcap_image
 M.SPECIAL_CHARS = SPECIAL_CHARS
 M.rewrite_special_chars = rewrite_special_chars
 M.choose_special_family = choose_special_family
+M.ending_words = ending_words
 
 M

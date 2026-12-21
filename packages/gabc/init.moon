@@ -38,7 +38,7 @@ gabc_pdf = require "gabc_pdf"
 gabc_util = require "gabc_util"
 gabc_options = require "gabc_options"
 
-VERSION = "sile-gabc/0.1.8"
+VERSION = "sile-gabc/0.1.9"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
 -- transparency and flattens a page containing an image with alpha (the drop
 -- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
@@ -705,6 +705,10 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    -- Bar ending each system, in the same order as bounds; kept for the page
    -- break preference and stored in the cache manifest.
    bars = gabc_bars.ending_bars svg
+   -- Whether the last syllable of each system ends a word, in the same order
+   -- as bounds: the host may turn the page only there (the next system
+   -- starts a new word). Stored in the cache manifest like the bars.
+   words = gabc_util.ending_words svg
    -- The drop cap image spans the first systems: keep them in one slice.
    -- Sliced one system at a time, the image is cut at every seam (and its
    -- base64 data repeated in each slice).
@@ -713,6 +717,7 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       merge = math.min(drop_cap_lines(options, source), #bounds)
    slices = {}
    slice_bars = {}
+   slice_words = {}
    image_page = nil
    index = 1
    while index <= #bounds
@@ -745,8 +750,12 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
             slice = pad_svg_left slice, left_overflow
       slices[#slices + 1] = slice
       slice_bars[#slice_bars + 1] = bars[last] or ""
+      -- Word end of the slice: that of its last system (a drop cap slice
+      -- merges several systems). Unknown data counts as a mid-word cut, the
+      -- conservative side for a page turn.
+      slice_words[#slice_words + 1] = words[last] == true
       index = last + 1
-   slices, left_overflow, image_page, slice_bars, lyric_scale_used
+   slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used
 
 -- Survey the reachable system counts without inserting anything: the engine
 -- condenses/expands only the lyrics within the bounds and reports, per count,
@@ -855,7 +864,7 @@ push_system_break = ->
    SILE.typesetter\pushVglue break_glue
    SILE.call "penalty", { penalty: 0 }
 
-insert_system = (path, width, renderer, left, dropcap) ->
+insert_system = (path, width, renderer, left, dropcap, word_end) ->
    SILE.typesetter\leaveHmode!
    left = left or 0
    if renderer == "sile"
@@ -900,6 +909,15 @@ insert_system = (path, width, renderer, left, dropcap) ->
             typesetter.frame\advanceWritingDirection node.width
       }
    SILE.typesetter\leaveHmode!
+   -- Tag the system box with the word-end information read from the SVG: the
+   -- host decides a page turn there without parsing the cache. The last
+   -- syllable's trailing hyphen is the engine's own continuation mark.
+   queue = SILE.typesetter.state.outputQueue
+   for i = #queue, 1, -1
+      node = queue[i]
+      if node.is_vbox
+         node.gabc_word_end = word_end == true
+         break
    push_system_break!
 
 -- One placeholder system for a score the async pool is engraving: it keeps
@@ -1174,6 +1192,8 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    image_pages = {}
    -- Bar ending each system, for the page break preference.
    bars = {}
+   -- Whether the last syllable of each system ends a word (same order).
+   words = {}
    -- Result of this render, reported to the host through SILE.scratch.gabc.
    lyric_scale_used = nil
    targetlines_achieved_used = false
@@ -1216,6 +1236,11 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          -- Then the applied lyric scale and the targetlines result.
          lyric_scale_used = tonumber fields[first_bar + count]
          targetlines_achieved_used = tonumber(fields[first_bar + count + 1]) == 1
+         -- Then one word-end flag per system (absent in old manifests).
+         for index = 1, count
+            flag = fields[first_bar + count + 1 + index]
+            if flag
+               words[index] = flag == "1"
       else
          systems = {}
 
@@ -1243,11 +1268,12 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       return
 
    if #systems == 0
-      slices, left_overflow, image_page, slice_bars, lyric_scale_used = engrave(
+      slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used = engrave(
          source, width, options, base_dir, dimensions, renderer)
       if not slices
          SU.error tostring(left_overflow)
       bars = slice_bars or {}
+      words = slice_words or {}
       left = (left_overflow or 0) / SVG_PER_PT
       targetlines_achieved_used = gabc_engine.targetlines_achieved
       text_family = font_family\gsub "{}", ""
@@ -1284,6 +1310,9 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          -- Applied lyric scale and targetlines result, for cache hits.
          values[#values + 1] = string.format "%.6f", lyric_scale_used or 1
          values[#values + 1] = targetlines_achieved_used and "1" or "0"
+         -- Word-end flag per system, for cache hits too.
+         for index = 1, #systems
+            values[#values + 1] = words[index] and "1" or "0"
          -- Written last and atomically: the systems are already in place
          -- when the manifest appears, and a reader never parses a partial one.
          assert atomic_write manifest, table.concat values, " "
@@ -1297,7 +1326,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    page_preference = number_option options, "pagebreakpreference", 1
    for index, path in ipairs systems
       insert_system path, width, renderer, left_offsets[index] or 0,
-         index == 1 and image_pages[1] or nil
+         index == 1 and image_pages[1] or nil, words[index]
       -- A break after an important bar is slightly preferable. The penalty
       -- never forces a break (SILE's inf_bad is 10000).
       if index < #systems

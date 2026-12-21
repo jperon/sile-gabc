@@ -460,7 +460,7 @@ scenario("renderer-sile-image", function()
   for field in read_file(manifest):gmatch("%S+") do
     fields[#fields + 1] = field
   end
-  assert_equal(10, #fields, "image manifest fields")
+  assert_equal(11, #fields, "image manifest fields")
   return render_with_engine(options, "(c4) V(a) (::)\n")
 end)
 scenario("renderer-default-image", function()
@@ -705,8 +705,9 @@ scenario("lyric-scale-report", function()
   for field in read_file(manifest):gmatch("%S+") do
     fields[#fields + 1] = field
   end
-  assert_equal("0.960000", fields[#fields - 1], "manifest lyric scale")
-  assert_equal("0", fields[#fields], "manifest targetlines result")
+  assert_equal("0.960000", fields[#fields - 2], "manifest lyric scale")
+  assert_equal("0", fields[#fields - 1], "manifest targetlines result")
+  assert_equal("1", fields[#fields], "manifest word-end flag")
   SILE.scratch.gabc.lyric_width_scale = nil
   render_with_engine(options, "(c4) M(i) (::)\n")
   return assert_near(0.96, SILE.scratch.gabc.lyric_width_scale, 1e-9, "reported scale on a cache hit")

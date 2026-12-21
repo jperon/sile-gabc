@@ -612,3 +612,33 @@ describe "gabc_util.decode_png_mask (nominal)", ->
          chunk("IHDR", ihdr(1, 1)), chunk("IDAT", "x"))
       assert.is_nil mask
       assert.is_truthy err\find("zlib unavailable", 1, true)
+
+describe "gabc_util.ending_words", ->
+   it "returns nothing for an empty or nil SVG", ->
+      assert.are.same {}, u.ending_words nil
+      assert.are.same {}, u.ending_words ""
+
+   it "marks a trailing hyphen as a continuing word", ->
+      svg = '<g class="chantLine"><text class="lyric">Ky-</text>' ..
+         '<text class="lyric">ri-</text></g>' ..
+         '<g class="chantLine"><text class="lyric">e</text></g>'
+      assert.are.same { false, true }, u.ending_words svg
+
+   it "reads the last real lyric, ignoring rubric directives", ->
+      svg = '<g class="chantLine"><text class="lyric">a</text>' ..
+         '<text class="directive lyric">*</text></g>'
+      assert.are.same { true }, u.ending_words svg
+
+   it "strips nested tspan tags", ->
+      svg = '<g class="chantLine"><text class="lyric"><tspan>pec</tspan>-</text></g>'
+      assert.are.same { false }, u.ending_words svg
+
+   it "counts a system without lyric text as a word end", ->
+      svg = '<g class="chantLine"></g><g class="chantLine">' ..
+         '<text class="lyric">a</text></g>'
+      assert.are.same { true, true }, u.ending_words svg
+
+   it "ignores text before the first group", ->
+      svg = '<text class="lyric">x-</text><g class="chantLine">' ..
+         '<text class="lyric">y</text></g>'
+      assert.are.same { true }, u.ending_words svg

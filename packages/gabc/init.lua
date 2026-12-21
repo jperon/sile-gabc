@@ -17,7 +17,7 @@ local gabc_bars = require("gabc_bars")
 local gabc_pdf = require("gabc_pdf")
 local gabc_util = require("gabc_util")
 local gabc_options = require("gabc_options")
-local VERSION = "sile-gabc/0.1.8"
+local VERSION = "sile-gabc/0.1.9"
 local PDF_COMPATIBILITY = "1.4"
 local SVG_PER_PT = gabc_options.SVG_PER_PT
 local SVG_RIGHT_MARGIN = 12
@@ -917,12 +917,14 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
   local _, height = gabc_engine.parse_size(svg)
   local bounds = gabc_engine.system_bounds(lines, height)
   local bars = gabc_bars.ending_bars(svg)
+  local words = gabc_util.ending_words(svg)
   local merge = 1
   if image and image ~= "" then
     merge = math.min(drop_cap_lines(options, source), #bounds)
   end
   local slices = { }
   local slice_bars = { }
+  local slice_words = { }
   local image_page = nil
   local index = 1
   while index <= #bounds do
@@ -951,9 +953,10 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     end
     slices[#slices + 1] = slice
     slice_bars[#slice_bars + 1] = bars[last] or ""
+    slice_words[#slice_words + 1] = words[last] == true
     index = last + 1
   end
-  return slices, left_overflow, image_page, slice_bars, lyric_scale_used
+  return slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used
 end
 local survey_gabc
 survey_gabc = function(source, width, options, base_dir, dimensions)
@@ -1058,7 +1061,7 @@ push_system_break = function()
   })
 end
 local insert_system
-insert_system = function(path, width, renderer, left, dropcap)
+insert_system = function(path, width, renderer, left, dropcap, word_end)
   SILE.typesetter:leaveHmode()
   left = left or 0
   if renderer == "sile" then
@@ -1099,6 +1102,14 @@ insert_system = function(path, width, renderer, left, dropcap)
     })
   end
   SILE.typesetter:leaveHmode()
+  local queue = SILE.typesetter.state.outputQueue
+  for i = #queue, 1, -1 do
+    local node = queue[i]
+    if node.is_vbox then
+      node.gabc_word_end = word_end == true
+      break
+    end
+  end
   return push_system_break()
 end
 local insert_provisional
@@ -1368,6 +1379,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   local left_offsets = { }
   local image_pages = { }
   local bars = { }
+  local words = { }
   local lyric_scale_used = nil
   local targetlines_achieved_used = false
   if manifest and file_exists(manifest) then
@@ -1412,6 +1424,12 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
       end
       lyric_scale_used = tonumber(fields[first_bar + count])
       targetlines_achieved_used = tonumber(fields[first_bar + count + 1]) == 1
+      for index = 1, count do
+        local flag = fields[first_bar + count + 1 + index]
+        if flag then
+          words[index] = flag == "1"
+        end
+      end
     else
       systems = { }
     end
@@ -1436,12 +1454,13 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     return 
   end
   if #systems == 0 then
-    local slices, left_overflow, image_page, slice_bars
-    slices, left_overflow, image_page, slice_bars, lyric_scale_used = engrave(source, width, options, base_dir, dimensions, renderer)
+    local slices, left_overflow, image_page, slice_bars, slice_words
+    slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used = engrave(source, width, options, base_dir, dimensions, renderer)
     if not slices then
       SU.error(tostring(left_overflow))
     end
     bars = slice_bars or { }
+    words = slice_words or { }
     local left = (left_overflow or 0) / SVG_PER_PT
     targetlines_achieved_used = gabc_engine.targetlines_achieved
     local text_family = font_family:gsub("{}", "")
@@ -1489,6 +1508,9 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
       end
       values[#values + 1] = string.format("%.6f", lyric_scale_used or 1)
       values[#values + 1] = targetlines_achieved_used and "1" or "0"
+      for index = 1, #systems do
+        values[#values + 1] = words[index] and "1" or "0"
+      end
       assert(atomic_write(manifest, table.concat(values, " ")))
     end
   end
@@ -1499,7 +1521,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   SILE.settings:set("document.parindent", SILE.types.node.glue())
   local page_preference = number_option(options, "pagebreakpreference", 1)
   for index, path in ipairs(systems) do
-    insert_system(path, width, renderer, left_offsets[index] or 0, index == 1 and image_pages[1] or nil)
+    insert_system(path, width, renderer, left_offsets[index] or 0, index == 1 and image_pages[1] or nil, words[index])
     if index < #systems then
       local penalty = gabc_bars.page_penalty(bars[index], page_preference)
       if penalty then

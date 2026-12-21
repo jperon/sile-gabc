@@ -512,6 +512,35 @@ rewrite_special_chars = function(svg, family)
     return open .. "font-family: '" .. family .. "'" .. rest .. mapped .. close
   end)
 end
+local ending_words
+ending_words = function(svg)
+  svg = svg or ""
+  local words = { }
+  local index = 0
+  local position = 1
+  while true do
+    local group_start, group_stop = svg:find('<g class="chantLine"', position, true)
+    if not (group_start) then
+      break
+    end
+    local next_start = svg:find('<g class="chantLine"', group_stop + 1, true)
+    local group = svg:sub(group_stop + 1, (next_start or #svg + 1) - 1)
+    index = index + 1
+    local last = nil
+    for classe, contenu in group:gmatch('<text[^>]-class="([^"]*)"[^>]*>(.-)</text>') do
+      if classe == "lyric" then
+        local texte = contenu:gsub("<[^>]->", "")
+        texte = texte:match("^%s*(.-)%s*$")
+        if texte ~= "" then
+          last = texte
+        end
+      end
+    end
+    words[index] = not (last and last:sub(-1) == "-")
+    position = group_stop + 1
+  end
+  return words
+end
 local choose_special_family
 choose_special_family = function(family, candidates, faces, face_of)
   local has_signs
@@ -556,4 +585,5 @@ M.extract_dropcap_image = extract_dropcap_image
 M.SPECIAL_CHARS = SPECIAL_CHARS
 M.rewrite_special_chars = rewrite_special_chars
 M.choose_special_family = choose_special_family
+M.ending_words = ending_words
 return M
