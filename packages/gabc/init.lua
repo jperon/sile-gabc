@@ -252,6 +252,12 @@ local setting_declarations = {
     "number or nil",
     nil,
     "Async pool workers; nil = number of CPUs"
+  },
+  {
+    "gabc.asyncvariants",
+    "string or table or nil",
+    nil,
+    "Async prewarm: bounds sets (min:max[:passes]) whose survey series and every reachable system count are also engraved"
   }
 }
 local setting_names = { }
@@ -1137,6 +1143,10 @@ jobs_count = function(options)
   end
   return cpu_count()
 end
+local async_variants
+async_variants = function(options)
+  return gabc_async.parse_variants(option(options, "asyncvariants"))
+end
 local snapshot_options
 snapshot_options = function(options)
   local copy = { }
@@ -1411,6 +1421,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
       key = key,
       source = source,
       options = snapshot_options(options),
+      variants = async_variants(options),
       width = width,
       dimensions = dimensions,
       base_dir = base_dir,
@@ -1502,6 +1513,62 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   SILE.scratch.gabc = SILE.scratch.gabc or { }
   SILE.scratch.gabc.lyric_width_scale = lyric_scale_used
   SILE.scratch.gabc.targetlines_achieved = targetlines_achieved_used
+  SILE.scratch.gabc.systemes = #systems
+end
+local prewarm_variants
+prewarm_variants = function(task, self)
+  local sets = task.variants
+  if not (sets and #sets > 0) then
+    return 
+  end
+  local nominal = SILE.scratch.gabc and SILE.scratch.gabc.systemes
+  local seen = { }
+  for _index_0 = 1, #sets do
+    local bounds = sets[_index_0]
+    local survey = { }
+    for name, value in pairs(task.options) do
+      survey[name] = value
+    end
+    survey.survey = true
+    survey.targetlines = ""
+    survey.targetlinesminscale = bounds.min
+    survey.targetlinesmaxscale = bounds.max
+    if bounds.passes then
+      survey.surveymaxpasses = bounds.passes
+    end
+    render_gabc(task.source, survey, self, task.base_dir, task.dimensions, task.width)
+    local series = (SILE.scratch.gabc or { }).series or { }
+    for _index_1 = 1, #series do
+      local _continue_0 = false
+      repeat
+        local entry = series[_index_1]
+        if seen[entry.lines] then
+          _continue_0 = true
+          break
+        end
+        seen[entry.lines] = true
+        if nominal and entry.lines == nominal then
+          _continue_0 = true
+          break
+        end
+        local variant = { }
+        for name, value in pairs(task.options) do
+          variant[name] = value
+        end
+        variant.survey = false
+        variant.targetlines = tostring(entry.lines)
+        variant.targetlinesminscale = bounds.min
+        variant.targetlinesmaxscale = bounds.max
+        render_gabc(task.source, variant, self, task.base_dir, task.dimensions, task.width)
+        SILE.typesetter.state.outputQueue = { }
+        SILE.typesetter.state.nodes = { }
+        _continue_0 = true
+      until true
+      if not _continue_0 then
+        break
+      end
+    end
+  end
 end
 local content_source
 content_source = function(content)
@@ -1551,7 +1618,8 @@ package.registerCommands = function(self)
         if task.font.style then
           SILE.settings:set("font.style", task.font.style)
         end
-        return render_gabc(task.source, task.options, self, task.base_dir, task.dimensions, task.width)
+        render_gabc(task.source, task.options, self, task.base_dir, task.dimensions, task.width)
+        return prewarm_variants(task, self)
       end)
       SILE.settings:popState()
       SILE.typesetter.state.outputQueue = { }
@@ -1581,6 +1649,7 @@ package.registerCommands = function(self)
       cache = "cache",
       async = "async",
       jobs = "jobs",
+      asyncvariants = "asyncvariants",
       initial = "initial",
       initialimage = "initialimage",
       initialmargin = "initialmargin",
@@ -1681,6 +1750,11 @@ syllable, with a hyphen, the neume staying with the right part of the word
 \autodoc:parameter{async} engraves cache misses in a background pool
 (\autodoc:parameter{GABC_ASYNC=1} enables it from the environment) and
 \autodoc:parameter{jobs} sets the number of workers (default: CPUs).
+\autodoc:parameter{asyncvariants} lists lyric-scale bounds sets, as
+\verb|min:max[:passes]| entries separated by spaces (or a Lua table of
+\verb|{ min, max, passes }|): each worker also surveys every set and engraves
+every reachable system count with those bounds, so a later synchronous pass
+that asks for the same renders only reads the cache.
 \end{document}
 ]]
 if not (SILE.finish == nil) then

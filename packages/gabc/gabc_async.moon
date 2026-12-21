@@ -98,6 +98,42 @@ decode = (text) ->
    chunk = assert (loadstring or load) "return " .. text
    chunk!
 
+-- Bounds sets of the async prewarm (asyncvariants): every set is surveyed
+-- and its reachable system counts engraved, so the synchronous pass only
+-- reads the cache. Accepts a table (Lua API: one { min, max, passes } table
+-- or a list of them) or the string form "min:max[:passes]" entries separated
+-- by spaces, commas or semicolons (a SIL option). Returns a list of
+-- normalised { min, max [, passes] } tables; raises on a malformed value.
+parse_variants = (value) ->
+   return {} if value == nil or value == ""
+   sets = {}
+   add = (lo, hi, passes) ->
+      lo, hi = tonumber(lo), tonumber(hi)
+      unless lo and hi and lo > 0 and hi > 0
+         error "gabc: invalid asyncvariants bounds '#{tostring lo}:#{tostring hi}'"
+      if lo > hi
+         lo, hi = hi, lo
+      set = { min: lo, max: hi }
+      budget = tonumber passes
+      set.passes = math.floor budget if budget
+      sets[#sets + 1] = set
+   if type(value) == "table"
+      liste = value
+      if value.min != nil or value.max != nil
+         liste = { value }
+      for entry in *liste
+         if type(entry) == "table"
+            add entry.min, entry.max, entry.passes
+         else
+            error "gabc: asyncvariants entry must be a { min, max } table"
+   else
+      for part in tostring(value)\gmatch "[^%s,;]+"
+         lo, hi, passes = part\match "^([%d%.]+):([%d%.]+):?([%d]*)$"
+         unless lo
+            error "gabc: invalid asyncvariants entry '#{part}' (min:max[:passes])"
+         add lo, hi, passes != "" and passes or nil
+   sets
+
 sequence = 0
 task_key = (key) -> tostring(key)\gsub "[^%w%-_%.]", "_"
 task_path = (directory, key) -> directory .. "/" .. task_key(key)
@@ -259,6 +295,7 @@ worker = (directory, id, render) ->
    :POLL
    :encode
    :decode
+   :parse_variants
    :ensure_directory
    :enqueue
    :take

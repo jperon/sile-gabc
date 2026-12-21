@@ -110,6 +110,57 @@ decode = function(text)
   local chunk = assert((loadstring or load)("return " .. text))
   return chunk()
 end
+local parse_variants
+parse_variants = function(value)
+  if value == nil or value == "" then
+    return { }
+  end
+  local sets = { }
+  local add
+  add = function(lo, hi, passes)
+    lo, hi = tonumber(lo), tonumber(hi)
+    if not (lo and hi and lo > 0 and hi > 0) then
+      error("gabc: invalid asyncvariants bounds '" .. tostring(tostring(lo)) .. ":" .. tostring(tostring(hi)) .. "'")
+    end
+    if lo > hi then
+      lo, hi = hi, lo
+    end
+    local set = {
+      min = lo,
+      max = hi
+    }
+    local budget = tonumber(passes)
+    if budget then
+      set.passes = math.floor(budget)
+    end
+    sets[#sets + 1] = set
+  end
+  if type(value) == "table" then
+    local liste = value
+    if value.min ~= nil or value.max ~= nil then
+      liste = {
+        value
+      }
+    end
+    for _index_0 = 1, #liste do
+      local entry = liste[_index_0]
+      if type(entry) == "table" then
+        add(entry.min, entry.max, entry.passes)
+      else
+        error("gabc: asyncvariants entry must be a { min, max } table")
+      end
+    end
+  else
+    for part in tostring(value):gmatch("[^%s,;]+") do
+      local lo, hi, passes = part:match("^([%d%.]+):([%d%.]+):?([%d]*)$")
+      if not (lo) then
+        error("gabc: invalid asyncvariants entry '" .. tostring(part) .. "' (min:max[:passes])")
+      end
+      add(lo, hi, passes ~= "" and passes or nil)
+    end
+  end
+  return sets
+end
 local sequence = 0
 local task_key
 task_key = function(key)
@@ -356,6 +407,7 @@ return {
   POLL = POLL,
   encode = encode,
   decode = decode,
+  parse_variants = parse_variants,
   ensure_directory = ensure_directory,
   enqueue = enqueue,
   take = take,

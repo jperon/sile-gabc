@@ -34,7 +34,18 @@ return describe("gabc_async", function()
       dimensions = {
         staffsize = 0.9
       },
-      flag = true
+      flag = true,
+      variants = {
+        {
+          min = 0.95,
+          max = 1.05,
+          passes = 9
+        },
+        {
+          min = 0.92,
+          max = 1.08
+        }
+      }
     })
     return assert.are.same(value, async.decode(async.encode(value)))
   end)
@@ -144,7 +155,7 @@ return describe("gabc_async", function()
     assert.is_false(ok)
     return assert.are.equal("bad gabc", message)
   end)
-  return it("runs a worker over the queue and stops at end of queue", function()
+  it("runs a worker over the queue and stops at end of queue", function()
     local rendered = { }
     async.enqueue(directory, task("a"))
     async.enqueue(directory, task("b"))
@@ -156,5 +167,87 @@ return describe("gabc_async", function()
     assert.are.equal("a,b", table.concat(rendered, ","))
     assert.is_true(async.settled(directory, "a"))
     return assert.is_true(async.settled(directory, "b"))
+  end)
+  it("parses async variants from a table", function()
+    assert.are.same({ }, async.parse_variants(nil))
+    assert.are.same({
+      {
+        min = 0.95,
+        max = 1.05
+      }
+    }, async.parse_variants({
+      min = 0.95,
+      max = 1.05
+    }))
+    assert.are.same({
+      {
+        min = 0.95,
+        max = 1.05,
+        passes = 9
+      },
+      {
+        min = 0.92,
+        max = 1.08
+      }
+    }, async.parse_variants({
+      {
+        min = 0.95,
+        max = 1.05,
+        passes = 9
+      },
+      {
+        min = 0.92,
+        max = 1.08
+      }
+    }))
+    return assert.are.same({
+      {
+        min = 0.9,
+        max = 1.1
+      }
+    }, async.parse_variants({
+      min = 1.1,
+      max = 0.9
+    }))
+  end)
+  it("parses async variants from a string", function()
+    assert.are.same({
+      {
+        min = 0.95,
+        max = 1.05,
+        passes = 12
+      },
+      {
+        min = 0.92,
+        max = 1.08
+      }
+    }, async.parse_variants("0.95:1.05:12 0.92:1.08"))
+    assert.are.same({
+      {
+        min = 0.95,
+        max = 1.05
+      }
+    }, async.parse_variants("0.95:1.05,"))
+    assert.has_error((function()
+      return async.parse_variants("large")
+    end))
+    return assert.has_error((function()
+      return async.parse_variants({
+        {
+          min = "x"
+        }
+      })
+    end))
+  end)
+  return it("keeps the module functions after parsing variants", function()
+    async.parse_variants({
+      min = 0.95,
+      max = 1.05
+    })
+    assert.are.same({ }, async.errors(directory))
+    async.enqueue(directory, task("a"))
+    local _, path = async.take(directory, 1)
+    async.complete(path, false, "boom")
+    return assert.are.equal("boom", async.errors(directory)[1].message)
   end)
 end)

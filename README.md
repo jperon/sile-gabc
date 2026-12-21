@@ -129,6 +129,7 @@ name: Kyrie III;
 | `cache` | `tmp-gabc` | répertoire de cache ; `none` pour graver à chaque fois |
 | `async` | `false` | grave les pièces absentes du cache dans un pool de workers SILE en tâche de fond (voir « Cache asynchrone ») ; `GABC_ASYNC=1` l'active aussi depuis l'environnement |
 | `jobs` | nombre de cœurs | nombre de workers du pool asynchrone |
+| `asyncvariants` | vide | jeux de bornes `min:max[:passes]` (séparés par des espaces) dont le pool sonde aussi la série et grave chaque compte atteignable (voir « Cache asynchrone ») |
 | `textfont` | police du document | famille de police des paroles |
 | `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
 | `orthography` | `1962` | orthographe latine du texte lyrique : `1962` (`cœli` → `cæli`, `numquam` → `nunquam`…) ou `original` (celle du GABC) |
@@ -440,6 +441,15 @@ le facteur de hauteur est calibré sur les exemples (ratio moyen estimé/réel
 Un échec de worker fait échouer le processus principal avec son message ; les
 workers s'arrêtent à la disparition du processus principal, y compris sur
 erreur.
+
+`asyncvariants` préchauffe davantage que le rendu nominal : chaque jeu de
+bornes (`min:max[:passes]`, ou une table Lua `{ min, max, passes }`) est sondé
+comme le ferait `survey=true` avec ces bornes et ce budget, puis chaque compte
+de systèmes atteignable est gravé avec `targetlines=<compte>` et les mêmes
+bornes. Le compte nominal est sauté (déjà gravé) et un compte déjà atteint par
+un jeu précédent n'est pas regravé. Les clés de cache sont exactement celles
+d'un appel synchrone aux mêmes options : la passe synchrone suivante ne fait
+plus que des lectures. Sans jeu de bornes, le pool ne grave que le nominal.
 
 ## Développement
 

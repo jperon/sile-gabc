@@ -625,6 +625,55 @@ scenario("survey", function()
   end)
   return assert_equal(1, #stub_surveys, "bounds not in the cache key")
 end)
+scenario("async-variants", function()
+  local directory = "tmp/spec-sile/cache-variants"
+  os.execute("rm -rf " .. directory)
+  SILE.typesetter:chuck()
+  local task = {
+    source = "(c4) V(f)ar(::)\n",
+    options = {
+      renderer = "sile",
+      cache = directory,
+      async = false
+    },
+    variants = {
+      {
+        min = 0.95,
+        max = 1.05,
+        passes = 9
+      },
+      {
+        min = 0.92,
+        max = 1.08
+      }
+    },
+    width = 200
+  }
+  SILE.scratch.gabc = {
+    systemes = 2
+  }
+  local calls = with_stub_engine(function()
+    return I.prewarm_variants(task, gabc_self)
+  end)
+  assert_equal(2, #stub_surveys, "one survey per bounds set")
+  assert_equal(true, stub_surveys[1].options.targetlines_survey, "survey mode")
+  assert_equal(0.95, stub_surveys[1].options.targetlines_min_scale, "survey min")
+  assert_equal(1.05, stub_surveys[1].options.targetlines_max_scale, "survey max")
+  assert_equal(9, stub_surveys[1].options.survey_max_passes, "survey budget")
+  assert_equal(0.92, stub_surveys[2].options.targetlines_min_scale, "extended min")
+  assert_equal(1.08, stub_surveys[2].options.targetlines_max_scale, "extended max")
+  assert_equal(24, stub_surveys[2].options.survey_max_passes, "default budget")
+  assert_equal(3, #calls, "one variant, three engine renders")
+  assert_equal(3, calls[2].options.targetlines[1], "variant target")
+  assert_equal(0.95, calls[2].options.targetlines_min_scale, "variant min")
+  assert_equal(1.05, calls[2].options.targetlines_max_scale, "variant max")
+  task.variants = { }
+  calls = with_stub_engine(function()
+    return I.prewarm_variants(task, gabc_self)
+  end)
+  assert_equal(0, #stub_surveys, "no survey without variants")
+  return assert_equal(0, #calls, "no engraving without variants")
+end)
 scenario("survey-real", function()
   SILE.typesetter:chuck()
   engrave({
@@ -960,7 +1009,8 @@ scenario("async-provisional", function()
   render_with_stub({
     renderer = "sile",
     cache = directory,
-    async = true
+    async = true,
+    asyncvariants = "0.95:1.05 0.92:1.08:7"
   }, "(c4) As(y)nc(::)\n")
   os.execute = real_execute
   async.enqueue = real_enqueue
@@ -970,7 +1020,11 @@ scenario("async-provisional", function()
   assert_match("^%x+$", queued[1].key, "task key")
   assert_equal(false, queued[1].options.async, "worker stays synchronous")
   assert_equal("sile", queued[1].options.renderer, "options transmitted")
-  return assert_equal("FreeSerif", queued[1].font.family, "font family transmitted")
+  assert_equal("FreeSerif", queued[1].font.family, "font family transmitted")
+  assert_equal(2, #queued[1].variants, "variants transmitted")
+  assert_equal(0.95, queued[1].variants[1].min, "variant min")
+  assert_equal(1.05, queued[1].variants[1].max, "variant max")
+  return assert_equal(7, queued[1].variants[2].passes, "variant budget")
 end)
 local SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><path d="M0 0 L1 1"/></svg>'
 scenario("errors-source", function()

@@ -105,6 +105,7 @@ setting_declarations = {
    { "gabc.pagebreakpreference", "number", 1, "Page break preference after an important bar: 0 = none, 1 = -50 x (weight - 1)" }
    { "gabc.async", "boolean or nil", nil, "Engrave cache misses in a background pool (GABC_ASYNC=1 from the environment)" }
    { "gabc.jobs", "number or nil", nil, "Async pool workers; nil = number of CPUs" }
+   { "gabc.asyncvariants", "string or table or nil", nil, "Async prewarm: bounds sets (min:max[:passes]) whose survey series and every reachable system count are also engraved" }
 }
 
 -- Every option name a task inherits from the document settings.
@@ -948,6 +949,11 @@ jobs_count = (options) ->
    return math.max 1, math.floor value if value
    cpu_count!
 
+-- Bounds sets the async prewarm also surveys and engraves (asyncvariants):
+-- exactly the renders the synchronous host will ask for afterwards.
+async_variants = (options) ->
+   gabc_async.parse_variants option options, "asyncvariants"
+
 -- The block options plus every gabc setting the block did not override, so
 -- the worker's option() fallbacks see the same document state.
 snapshot_options = (options) ->
@@ -1220,6 +1226,9 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          key: key
          source: source
          options: snapshot_options(options)
+         -- Bounds sets whose survey series and system counts the worker also
+         -- warms, with the same options as the synchronous host.
+         variants: async_variants(options)
          width: width
          dimensions: dimensions
          base_dir: base_dir
@@ -1302,6 +1311,52 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    SILE.scratch.gabc = SILE.scratch.gabc or {}
    SILE.scratch.gabc.lyric_width_scale = lyric_scale_used
    SILE.scratch.gabc.targetlines_achieved = targetlines_achieved_used
+   -- System count of this render (slices, drop cap merge included): the async
+   -- worker skips the survey entry the synchronous host skips (count equal to
+   -- the nominal), so it must know it.
+   SILE.scratch.gabc.systemes = #systems
+
+-- In an async worker, after the nominal render: for every bounds set of the
+-- task, survey the reachable system counts and engrave each one, with exactly
+-- the options the synchronous host uses for the same calls (survey=true with
+-- the bounds and the budget, then targetlines=<count> with the bounds). The
+-- host's cache keys are thus already present when its pass runs. The nominal
+-- count is skipped, as the host skips it (already engraved).
+prewarm_variants = (task, self) ->
+   sets = task.variants
+   return unless sets and #sets > 0
+   nominal = SILE.scratch.gabc and SILE.scratch.gabc.systemes
+   seen = {}
+   for bounds in *sets
+      survey = {}
+      for name, value in pairs task.options
+         survey[name] = value
+      survey.survey = true
+      survey.targetlines = ""
+      survey.targetlinesminscale = bounds.min
+      survey.targetlinesmaxscale = bounds.max
+      survey.surveymaxpasses = bounds.passes if bounds.passes
+      render_gabc task.source, survey, self, task.base_dir, task.dimensions, task.width
+      series = (SILE.scratch.gabc or {}).series or {}
+      for entry in *series
+         -- A count already reached by an earlier bounds set keeps its render
+         -- there: the host does not try it again in the extended bounds.
+         if seen[entry.lines]
+            continue
+         seen[entry.lines] = true
+         continue if nominal and entry.lines == nominal
+         variant = {}
+         for name, value in pairs task.options
+            variant[name] = value
+         variant.survey = false
+         variant.targetlines = tostring entry.lines
+         variant.targetlinesminscale = bounds.min
+         variant.targetlinesmaxscale = bounds.max
+         render_gabc task.source, variant, self, task.base_dir, task.dimensions, task.width
+         -- The worker document has no use for the typeset systems; drop them
+         -- between variants so a long series stays memory-bounded.
+         SILE.typesetter.state.outputQueue = {}
+         SILE.typesetter.state.nodes = {}
 
 -- ---------------------------------------------------------------------------
 -- Commands
@@ -1353,6 +1408,7 @@ package.registerCommands = (self) ->
             if task.font.style
                SILE.settings\set "font.style", task.font.style
             render_gabc task.source, task.options, self, task.base_dir, task.dimensions, task.width
+            prewarm_variants task, self
          SILE.settings\popState!
          -- The worker document has no use for the typeset systems: drop them
          -- so its own PDF stays empty and cheap.
@@ -1381,6 +1437,7 @@ package.registerCommands = (self) ->
          cache: "cache"
          async: "async"
          jobs: "jobs"
+         asyncvariants: "asyncvariants"
          initial: "initial"
          initialimage: "initialimage"
          initialmargin: "initialmargin"
@@ -1479,6 +1536,11 @@ syllable, with a hyphen, the neume staying with the right part of the word
 \autodoc:parameter{async} engraves cache misses in a background pool
 (\autodoc:parameter{GABC_ASYNC=1} enables it from the environment) and
 \autodoc:parameter{jobs} sets the number of workers (default: CPUs).
+\autodoc:parameter{asyncvariants} lists lyric-scale bounds sets, as
+\verb|min:max[:passes]| entries separated by spaces (or a Lua table of
+\verb|{ min, max, passes }|): each worker also surveys every set and engraves
+every reachable system count with those bounds, so a later synchronous pass
+that asks for the same renders only reads the cache.
 \end{document}
 ]]
 

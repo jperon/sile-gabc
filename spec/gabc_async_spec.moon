@@ -22,7 +22,8 @@ describe "gabc_async", ->
       os.execute "rm -rf " .. directory
 
    it "round-trips a nested task table", ->
-      value = task "a", { dimensions: { staffsize: 0.9 }, flag: true }
+      value = task "a", { dimensions: { staffsize: 0.9 }, flag: true,
+         variants: { { min: 0.95, max: 1.05, passes: 9 }, { min: 0.92, max: 1.08 } } }
       assert.are.same value, async.decode async.encode value
 
    it "queues a key once", ->
@@ -116,3 +117,37 @@ describe "gabc_async", ->
       assert.are.equal "a,b", table.concat rendered, ","
       assert.is_true async.settled directory, "a"
       assert.is_true async.settled directory, "b"
+
+   it "parses async variants from a table", ->
+      assert.are.same {}, async.parse_variants nil
+      assert.are.same { { min: 0.95, max: 1.05 } },
+         async.parse_variants { min: 0.95, max: 1.05 }
+      assert.are.same {
+         { min: 0.95, max: 1.05, passes: 9 }
+         { min: 0.92, max: 1.08 }
+      }, async.parse_variants {
+         { min: 0.95, max: 1.05, passes: 9 }
+         { min: 0.92, max: 1.08 }
+      }
+      -- Bounds are ordered, never rejected for being reversed.
+      assert.are.same { { min: 0.9, max: 1.1 } },
+         async.parse_variants { min: 1.1, max: 0.9 }
+
+   it "parses async variants from a string", ->
+      assert.are.same {
+         { min: 0.95, max: 1.05, passes: 12 }
+         { min: 0.92, max: 1.08 }
+      }, async.parse_variants "0.95:1.05:12 0.92:1.08"
+      assert.are.same { { min: 0.95, max: 1.05 } },
+         async.parse_variants "0.95:1.05,"
+      assert.has_error (-> async.parse_variants "large")
+      assert.has_error (-> async.parse_variants { { min: "x" } })
+
+   it "keeps the module functions after parsing variants", ->
+      -- Regression: a local named like a module function must not shadow it.
+      async.parse_variants { min: 0.95, max: 1.05 }
+      assert.are.same {}, async.errors directory
+      async.enqueue directory, task "a"
+      _, path = async.take directory, 1
+      async.complete path, false, "boom"
+      assert.are.equal "boom", async.errors(directory)[1].message
