@@ -1,0 +1,750 @@
+local M = { }
+M.identity = function()
+  return {
+    a = 1,
+    b = 0,
+    c = 0,
+    d = 1,
+    e = 0,
+    f = 0
+  }
+end
+M.multiply = function(m1, m2)
+  return {
+    a = m1.a * m2.a + m1.c * m2.b,
+    b = m1.b * m2.a + m1.d * m2.b,
+    c = m1.a * m2.c + m1.c * m2.d,
+    d = m1.b * m2.c + m1.d * m2.d,
+    e = m1.a * m2.e + m1.c * m2.f + m1.e,
+    f = m1.b * m2.e + m1.d * m2.f + m1.f
+  }
+end
+M.apply = function(m, x, y)
+  return {
+    m.a * x + m.c * y + m.e,
+    m.b * x + m.d * y + m.f
+  }
+end
+M.is_translation = function(m)
+  return math.abs(m.a - 1) < 1e-12 and math.abs(m.b) < 1e-12 and math.abs(m.c) < 1e-12 and math.abs(m.d - 1) < 1e-12
+end
+M.parse_transform = function(text)
+  local matrix = M.identity()
+  if not text or text == "" then
+    return matrix
+  end
+  for name, args in text:gmatch("([%a]+)%s*%(([^%)]*)%)") do
+    local numbers = { }
+    for value in args:gmatch("[%-+]?%d*%.?%d+[eE][%-+]?%d+") do
+      numbers[#numbers + 1] = tonumber(value)
+    end
+    if #numbers == 0 then
+      for value in args:gmatch("[%-+]?%d*%.?%d+") do
+        numbers[#numbers + 1] = tonumber(value)
+      end
+    end
+    local local_matrix
+    local _exp_0 = name
+    if "translate" == _exp_0 then
+      local_matrix = {
+        a = 1,
+        b = 0,
+        c = 0,
+        d = 1,
+        e = numbers[1] or 0,
+        f = numbers[2] or 0
+      }
+    elseif "scale" == _exp_0 then
+      local sx = numbers[1] or 1
+      local sy = numbers[2]
+      if sy == nil then
+        sy = sx
+      end
+      local_matrix = {
+        a = sx,
+        b = 0,
+        c = 0,
+        d = sy,
+        e = 0,
+        f = 0
+      }
+    elseif "matrix" == _exp_0 then
+      if #numbers < 6 then
+        return nil
+      end
+      local_matrix = {
+        a = numbers[1],
+        b = numbers[2],
+        c = numbers[3],
+        d = numbers[4],
+        e = numbers[5],
+        f = numbers[6]
+      }
+    elseif "rotate" == _exp_0 then
+      local angle = math.rad(numbers[1] or 0)
+      local cos, sin = math.cos(angle), math.sin(angle)
+      local_matrix = {
+        a = cos,
+        b = sin,
+        c = -sin,
+        d = cos,
+        e = 0,
+        f = 0
+      }
+      if numbers[2] and numbers[3] then
+        local cx, cy = numbers[2], numbers[3]
+        local_matrix = M.multiply(M.multiply({
+          a = 1,
+          b = 0,
+          c = 0,
+          d = 1,
+          e = cx,
+          f = cy
+        }, local_matrix), {
+          a = 1,
+          b = 0,
+          c = 0,
+          d = 1,
+          e = -cx,
+          f = -cy
+        })
+      end
+    else
+      return nil
+    end
+    matrix = M.multiply(matrix, local_matrix)
+  end
+  return matrix
+end
+local tokenize_path
+tokenize_path = function(d)
+  local tokens = { }
+  local position = 1
+  local length = #d
+  while position <= length do
+    local char = d:sub(position, position)
+    if char:match("[%s,]") then
+      position = position + 1
+    elseif char:match("[MmZzLlHhVvCcSsQqTtAa]") then
+      tokens[#tokens + 1] = char
+      position = position + 1
+    else
+      local rest = d:sub(position)
+      local number = rest:match("^[-+]?%d*%.?%d+[eE][-+]?%d+") or rest:match("^[-+]?%d*%.?%d+") or rest:match("^[-+]?%d+%.?")
+      if not (number) then
+        return nil, "bad path number near '" .. rest:sub(1, 12) .. "'"
+      end
+      tokens[#tokens + 1] = tonumber(number)
+      position = position + #number
+    end
+  end
+  return tokens
+end
+local arc_to_cubics
+arc_to_cubics = function(out, x0, y0, rx, ry, rotation_deg, large, sweep, x, y)
+  rx, ry = math.abs(rx), math.abs(ry)
+  if rx == 0 or ry == 0 or (x0 == x and y0 == y) then
+    out[#out + 1] = {
+      cmd = "C",
+      x,
+      y,
+      x1 = x0,
+      y1 = y0,
+      x2 = x,
+      y2 = y
+    }
+    return 
+  end
+  local phi = math.rad(rotation_deg)
+  local cos, sin = math.cos(phi), math.sin(phi)
+  local dx, dy = (x0 - x) / 2, (y0 - y) / 2
+  local x1p = cos * dx + sin * dy
+  local y1p = -sin * dx + cos * dy
+  local lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+  if lambda > 1 then
+    local scale = math.sqrt(lambda)
+    rx, ry = rx * scale, ry * scale
+  end
+  local sign = large == sweep and -1 or 1
+  local num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p
+  local den = rx * rx * y1p * y1p + ry * ry * x1p * x1p
+  local coefficient = math.sqrt(math.max(0, num / den) * sign)
+  local cxp = coefficient * rx * y1p / ry
+  local cyp = -coefficient * ry * x1p / rx
+  local cx = cos * cxp - sin * cyp + (x0 + x) / 2
+  local cy = sin * cxp + cos * cyp + (y0 + y) / 2
+  local angle
+  angle = function(ux, uy, vx, vy)
+    local dot = ux * vx + uy * vy
+    local len = math.sqrt(ux * ux + uy * uy) * math.sqrt(vx * vx + vy * vy)
+    local value = math.max(-1, math.min(1, dot / (len == 0 and 1 or len)))
+    local a = math.acos(value)
+    if ux * vy - uy * vx < 0 then
+      return -a
+    else
+      return a
+    end
+  end
+  local theta1 = angle(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry)
+  local delta = angle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry)
+  if not sweep and delta > 0 then
+    delta = delta - (2 * math.pi)
+  elseif sweep and delta < 0 then
+    delta = delta + (2 * math.pi)
+  end
+  local segments = math.max(1, math.ceil(math.abs(delta) / (math.pi / 2)))
+  local step = delta / segments
+  local point
+  point = function(t)
+    local ct, st = math.cos(t), math.sin(t)
+    return {
+      cos * rx * ct - sin * ry * st + cx,
+      sin * rx * ct + cos * ry * st + cy
+    }
+  end
+  local derivative
+  derivative = function(t)
+    local ct, st = math.cos(t), math.sin(t)
+    return {
+      -cos * rx * st - sin * ry * ct,
+      -sin * rx * st + cos * ry * ct
+    }
+  end
+  local t = theta1
+  for index = 1, segments do
+    local t2 = t + step
+    local p1, dp1 = point(t), derivative(t)
+    local p2, dp2 = point(t2), derivative(t2)
+    local alpha = 4 / 3 * math.tan((t2 - t) / 4)
+    out[#out + 1] = {
+      cmd = "C",
+      x = p2[1],
+      y = p2[2],
+      x1 = p1[1] + alpha * dp1[1],
+      y1 = p1[2] + alpha * dp1[2],
+      x2 = p2[1] - alpha * dp2[1],
+      y2 = p2[2] - alpha * dp2[2]
+    }
+    t = t2
+  end
+end
+M.parse_path = function(d)
+  local tokens, err = tokenize_path(d or "")
+  if not (tokens) then
+    return nil, err
+  end
+  local subpaths = { }
+  local current = nil
+  local x, y = 0, 0
+  local start_x, start_y = 0, 0
+  local last_cmd = nil
+  local last_cx, last_cy = nil, nil
+  local nx, ny, x1, y1, x2, y2 = nil, nil, nil, nil, nil, nil
+  local command = nil
+  local index = 1
+  while index <= #tokens do
+    local _continue_0 = false
+    repeat
+      local token = tokens[index]
+      if type(token) == "string" then
+        command = token
+        index = index + 1
+        if command == "Z" or command == "z" then
+          if current then
+            current[#current + 1] = {
+              cmd = "Z"
+            }
+            current = nil
+          end
+          x, y = start_x, start_y
+          last_cmd = "Z"
+        end
+        _continue_0 = true
+        break
+      end
+      local relative = command:match("[a-z]") ~= nil
+      local upper = command:upper()
+      local value
+      value = function(n)
+        return tonumber(tokens[index + n - 1])
+      end
+      if upper == "M" then
+        nx, ny = value(1), value(2)
+        if relative then
+          nx, ny = x + nx, y + ny
+        end
+        x, y = nx, ny
+        start_x, start_y = x, y
+        current = {
+          {
+            cmd = "M",
+            x = x,
+            y = y
+          }
+        }
+        subpaths[#subpaths + 1] = current
+        index = index + 2
+        command = relative and "l" or "L"
+        last_cmd = "M"
+      elseif upper == "L" or upper == "H" or upper == "V" then
+        if upper == "L" then
+          nx, ny = value(1), value(2)
+          if relative then
+            nx, ny = x + nx, y + ny
+          end
+          index = index + 2
+        elseif upper == "H" then
+          nx = value(1)
+          if relative then
+            nx = x + nx
+          end
+          ny = y
+          index = index + 1
+        else
+          ny = value(1)
+          if relative then
+            ny = y + ny
+          end
+          nx = x
+          index = index + 1
+        end
+        if not (current) then
+          current = {
+            {
+              cmd = "M",
+              x = x,
+              y = y
+            }
+          }
+        end
+        current[#current + 1] = {
+          cmd = "L",
+          x = nx,
+          y = ny
+        }
+        x, y = nx, ny
+        last_cmd = upper
+      elseif upper == "C" or upper == "S" then
+        if upper == "C" then
+          x1, y1, x2, y2, nx, ny = value(1), value(2), value(3), value(4), value(5), value(6)
+          if relative then
+            x1, y1, x2, y2, nx, ny = x + x1, y + y1, x + x2, y + y2, x + nx, y + ny
+          end
+          index = index + 6
+        else
+          x2, y2, nx, ny = value(1), value(2), value(3), value(4)
+          if relative then
+            x2, y2, nx, ny = x + x2, y + y2, x + nx, y + ny
+          end
+          if last_cmd == "C" or last_cmd == "S" then
+            x1, y1 = 2 * x - last_cx, 2 * y - last_cy
+          else
+            x1, y1 = x, y
+          end
+          index = index + 4
+        end
+        last_cx, last_cy = x2, y2
+        if not (current) then
+          current = {
+            {
+              cmd = "M",
+              x = x,
+              y = y
+            }
+          }
+        end
+        current[#current + 1] = {
+          cmd = "C",
+          x1 = x1,
+          y1 = y1,
+          x2 = x2,
+          y2 = y2,
+          x = nx,
+          y = ny
+        }
+        x, y = nx, ny
+        last_cmd = "C"
+      elseif upper == "Q" or upper == "T" then
+        if upper == "Q" then
+          x1, y1, nx, ny = value(1), value(2), value(3), value(4)
+          if relative then
+            x1, y1, nx, ny = x + x1, y + y1, x + nx, y + ny
+          end
+          index = index + 4
+        else
+          nx, ny = value(1), value(2)
+          if relative then
+            nx, ny = x + nx, y + ny
+          end
+          if last_cmd == "Q" or last_cmd == "T" then
+            x1, y1 = 2 * x - last_cx, 2 * y - last_cy
+          else
+            x1, y1 = x, y
+          end
+          index = index + 2
+        end
+        last_cx, last_cy = x1, y1
+        if not (current) then
+          current = {
+            {
+              cmd = "M",
+              x = x,
+              y = y
+            }
+          }
+        end
+        current[#current + 1] = {
+          cmd = "Q",
+          x1 = x1,
+          y1 = y1,
+          x = nx,
+          y = ny
+        }
+        x, y = nx, ny
+        last_cmd = "Q"
+      elseif upper == "A" then
+        local rx, ry, rotation = value(1), value(2), value(3)
+        local large, sweep
+        large, sweep, nx, ny = value(4), value(5), value(6), value(7)
+        if relative then
+          nx, ny = x + nx, y + ny
+        end
+        if not (current) then
+          current = {
+            {
+              cmd = "M",
+              x = x,
+              y = y
+            }
+          }
+        end
+        arc_to_cubics(current, x, y, rx, ry, rotation, large ~= 0, sweep ~= 0, nx, ny)
+        x, y = nx, ny
+        index = index + 7
+        last_cmd = "A"
+      else
+        return nil, "unsupported path command '" .. tostring(command) .. "'"
+      end
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  return subpaths
+end
+M.decode_entities = function(text)
+  if not (text and text:find("&", 1, true)) then
+    return text
+  end
+  return text:gsub("&(#?[%w]+);", function(entity)
+    if entity == "amp" then
+      return "&"
+    end
+    if entity == "lt" then
+      return "<"
+    end
+    if entity == "gt" then
+      return ">"
+    end
+    if entity == "quot" then
+      return '"'
+    end
+    if entity == "apos" then
+      return "'"
+    end
+    local hex = entity:match("^#x(%x+)$")
+    if hex then
+      return string.char(tonumber(hex, 16))
+    end
+    local decimal = entity:match("^#(%d+)$")
+    if decimal then
+      return string.char(tonumber(decimal))
+    end
+    return "&" .. entity .. ";"
+  end)
+end
+M.parse_xml = function(source)
+  local root = nil
+  local stack = { }
+  local position = 1
+  local length = #source
+  while position <= length do
+    local _continue_0 = false
+    repeat
+      local lt = source:find("<", position, true)
+      if not lt then
+        if stack[#stack] then
+          stack[#stack].text = stack[#stack].text .. M.decode_entities(source:sub(position))
+        end
+        break
+      end
+      if lt > position and stack[#stack] then
+        stack[#stack].text = stack[#stack].text .. M.decode_entities(source:sub(position, lt - 1))
+      end
+      if source:sub(lt, lt + 3) == "<!--" then
+        local closing = source:find("-->", lt + 4, true)
+        if not (closing) then
+          return nil, "unterminated comment"
+        end
+        position = closing + 3
+        _continue_0 = true
+        break
+      end
+      if source:sub(lt, lt + 1) == "<?" then
+        local closing = source:find("?>", lt + 2, true)
+        if not (closing) then
+          return nil, "unterminated declaration"
+        end
+        position = closing + 2
+        _continue_0 = true
+        break
+      end
+      local gt = lt + 1
+      local quote = nil
+      while gt <= length do
+        local char = source:sub(gt, gt)
+        if quote then
+          if char == quote then
+            quote = nil
+          end
+        elseif char == '"' or char == "'" then
+          quote = char
+        elseif char == ">" then
+          break
+        end
+        gt = gt + 1
+      end
+      if gt > length then
+        return nil, "unterminated tag"
+      end
+      local raw = source:sub(lt + 1, gt - 1)
+      if raw:sub(1, 1) == "/" then
+        if not (stack[#stack] and stack[#stack].tag == raw:sub(2):match("^%s*([^%s]+)")) then
+          return nil, "mismatched closing tag " .. raw
+        end
+        stack[#stack] = nil
+      else
+        local self_closing = raw:sub(-1) == "/"
+        if self_closing then
+          raw = raw:sub(1, -2)
+        end
+        local tag, rest = raw:match("^%s*([^%s]+)(.*)$")
+        local node = {
+          tag = tag,
+          attrs = { },
+          children = { },
+          text = ""
+        }
+        for name, value in rest:gmatch('([%w:_%-]+)%s*=%s*"([^"]*)"') do
+          node.attrs[name] = M.decode_entities(value)
+        end
+        for name, value in rest:gmatch("([%w:_%-]+)%s*=%s*'([^']*)'") do
+          node.attrs[name] = M.decode_entities(value)
+        end
+        if stack[#stack] then
+          table.insert(stack[#stack].children, node)
+        elseif not root then
+          root = node
+        end
+        if not self_closing then
+          stack[#stack + 1] = node
+        end
+      end
+      position = gt + 1
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  if not (root) then
+    return nil, "no root element"
+  end
+  return root
+end
+local supported_tags = {
+  svg = true,
+  g = true,
+  defs = true,
+  use = true,
+  path = true,
+  rect = true,
+  line = true,
+  text = true,
+  tspan = true,
+  image = true
+}
+M.parse = function(source)
+  local root, err = M.parse_xml(source)
+  if not (root) then
+    return nil, err
+  end
+  local minx, miny = 0, 0
+  if root.attrs.viewBox then
+    local vx, vy = root.attrs.viewBox:match("([%-%d%.]+)%s+([%-%d%.]+)")
+    minx, miny = tonumber(vx) or 0, tonumber(vy) or 0
+  end
+  local result = {
+    width = tonumber(root.attrs.width),
+    height = tonumber(root.attrs.height),
+    defs = { },
+    ops = { }
+  }
+  local unsupported = nil
+  local walk = nil
+  walk = function(node, ctm)
+    if unsupported then
+      return 
+    end
+    if not (supported_tags[node.tag]) then
+      unsupported = "element <" .. tostring(node.tag) .. ">"
+      return 
+    end
+    local local_matrix = M.parse_transform(node.attrs.transform)
+    if not (local_matrix) then
+      unsupported = "transform '" .. tostring(node.attrs.transform) .. "'"
+      return 
+    end
+    local here = M.multiply(ctm, local_matrix)
+    if node.tag == "defs" then
+      local _list_0 = node.children
+      for _index_0 = 1, #_list_0 do
+        local child = _list_0[_index_0]
+        if child.attrs.id then
+          result.defs[child.attrs.id] = child
+        end
+      end
+      return 
+    end
+    if node.tag == "g" or node.tag == "svg" then
+      local _list_0 = node.children
+      for _index_0 = 1, #_list_0 do
+        local child = _list_0[_index_0]
+        walk(child, here)
+      end
+    elseif node.tag == "use" then
+      local use_matrix = M.parse_transform(node.attrs.transform)
+      if not (use_matrix) then
+        unsupported = "use transform '" .. tostring(node.attrs.transform) .. "'"
+        return 
+      end
+      local href = (node.attrs["xlink:href"] or node.attrs.href or ""):gsub("^#", "")
+      result.ops[#result.ops + 1] = {
+        kind = "use",
+        id = href,
+        x = tonumber(node.attrs.x) or 0,
+        y = tonumber(node.attrs.y) or 0,
+        ctm = M.multiply(here, use_matrix)
+      }
+    elseif node.tag == "path" then
+      result.ops[#result.ops + 1] = {
+        kind = "path",
+        d = node.attrs.d or "",
+        fill = node.attrs.fill or "black",
+        fill_rule = node.attrs["fill-rule"],
+        ctm = here
+      }
+    elseif node.tag == "rect" then
+      result.ops[#result.ops + 1] = {
+        kind = "rect",
+        x = tonumber(node.attrs.x) or 0,
+        y = tonumber(node.attrs.y) or 0,
+        width = tonumber(node.attrs.width) or 0,
+        height = tonumber(node.attrs.height) or 0,
+        fill = node.attrs.fill or "black",
+        ctm = here
+      }
+    elseif node.tag == "line" then
+      result.ops[#result.ops + 1] = {
+        kind = "line",
+        x1 = tonumber(node.attrs.x1) or 0,
+        y1 = tonumber(node.attrs.y1) or 0,
+        x2 = tonumber(node.attrs.x2) or 0,
+        y2 = tonumber(node.attrs.y2) or 0,
+        stroke = node.attrs.stroke or "black",
+        stroke_width = tonumber(node.attrs["stroke-width"]) or 1,
+        ctm = here
+      }
+    elseif node.tag == "image" then
+      local href = node.attrs["xlink:href"] or node.attrs.href
+      if not (href and href:match("^data:image/png;base64,")) then
+        unsupported = "image without a PNG data URI"
+        return 
+      end
+      result.ops[#result.ops + 1] = {
+        kind = "image",
+        href = href,
+        x = tonumber(node.attrs.x) or 0,
+        y = tonumber(node.attrs.y) or 0,
+        width = tonumber(node.attrs.width) or 0,
+        height = tonumber(node.attrs.height) or 0,
+        ctm = here
+      }
+    elseif node.tag == "text" then
+      if not (M.is_translation(here)) then
+        unsupported = "text under a scaling transform"
+        return 
+      end
+      local spans = { }
+      local collect = nil
+      collect = function(element, inherited)
+        local _list_0 = element.children
+        for _index_0 = 1, #_list_0 do
+          local child = _list_0[_index_0]
+          if child.tag == "tspan" then
+            local style = child.attrs.style or inherited.style or ""
+            local span = {
+              text = child.text,
+              style = style,
+              x = tonumber(child.attrs.x),
+              dy = child.attrs.dy,
+              class = child.attrs.class or ""
+            }
+            spans[#spans + 1] = span
+            collect(child, inherited)
+          elseif child.tag == "text" or child.tag == "g" then
+            collect(child, inherited)
+          end
+        end
+      end
+      collect(node, { })
+      local text_x = tonumber(node.attrs.x) or 0
+      local text_y = tonumber(node.attrs.y) or 0
+      local origin_x = here.a * text_x + here.c * text_y + here.e
+      local origin_y = here.b * text_x + here.d * text_y + here.f
+      if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6 then
+        return 
+      end
+      result.ops[#result.ops + 1] = {
+        kind = "text",
+        x = text_x,
+        y = text_y,
+        anchor = node.attrs["text-anchor"] or "start",
+        family = node.attrs["font-family"] or "",
+        size = tonumber(node.attrs["font-size"]) or 12,
+        style = node.attrs.style or "",
+        class = node.attrs.class or "",
+        letter_spacing = tonumber(node.attrs["letter-spacing"]) or 0,
+        spans = spans,
+        ctm = here
+      }
+    end
+  end
+  walk(root, {
+    a = 1,
+    b = 0,
+    c = 0,
+    d = 1,
+    e = -minx,
+    f = -miny
+  })
+  if unsupported then
+    return nil, unsupported
+  end
+  return result
+end
+M.is_nabc = function(id)
+  return ((id or ""):match("^Nabc%-")) ~= nil
+end
+return M

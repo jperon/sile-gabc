@@ -455,6 +455,48 @@ base64 = function(data)
   end
   return table.concat(out)
 end
+local unbase64
+unbase64 = function(data)
+  if not data then
+    return ""
+  end
+  local values = { }
+  for index = 1, #BASE64 do
+    values[BASE64:sub(index, index)] = index - 1
+  end
+  local bytes = { }
+  local accumulator, bits = 0, 0
+  for char in (data:gsub("[^%w%+/=]", "")):gmatch(".") do
+    local _continue_0 = false
+    repeat
+      if char == "=" then
+        _continue_0 = true
+        break
+      end
+      local value = values[char]
+      if not (value) then
+        return nil
+      end
+      accumulator = accumulator * 64 + value
+      bits = bits + 6
+      if bits >= 8 then
+        bits = bits - 8
+        local power = 2 ^ bits
+        bytes[#bytes + 1] = math.floor(accumulator / power) % 256
+        accumulator = accumulator % power
+      end
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  local pieces = { }
+  for index = 1, #bytes, 4000 do
+    pieces[#pieces + 1] = string.char(table.unpack(bytes, index, math.min(index + 3999, #bytes)))
+  end
+  return table.concat(pieces)
+end
 local pad_svg
 pad_svg = function(svg, margin, side)
   if not margin or margin <= 0 then
@@ -636,6 +678,7 @@ M.sliding_filter = sliding_filter
 M.open_mask = open_mask
 M.decode_png_mask = decode_png_mask
 M.base64 = base64
+M.unbase64 = unbase64
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
 M.for_each_system = for_each_system

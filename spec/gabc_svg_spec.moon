@@ -1,0 +1,167 @@
+-- gabc_svg: the SVG slice reader of the direct renderer.
+-- Pure Lua, runs under bare LuaJIT (no SILE).
+
+svg = require "gabc_svg"
+
+describe "gabc_svg.parse_transform", ->
+   it "composes translate and scale in order", ->
+      m = svg.parse_transform "translate(10,20) scale(3)"
+      assert.are.equal 3, m.a
+      assert.are.equal 3, m.d
+      assert.are.equal 10, m.e
+      assert.are.equal 20, m.f
+
+   it "keeps a single scale argument square", ->
+      m = svg.parse_transform "scale(2)"
+      assert.are.equal 2, m.a
+      assert.are.equal 2, m.d
+
+   it "reads a matrix", ->
+      m = svg.parse_transform "matrix(1 2 3 4 5 6)"
+      assert.are.same { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }, m
+
+   it "rotates around the origin", ->
+      m = svg.parse_transform "rotate(90)"
+      assert.near 0, m.a, 1e-12
+      assert.near 1, m.b, 1e-12
+      assert.near -1, m.c, 1e-12
+      assert.near 0, m.d, 1e-12
+
+   it "returns the identity for no transform", ->
+      assert.are.same { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, svg.parse_transform ""
+
+   it "rejects an unknown function", ->
+      assert.is_nil svg.parse_transform "skewX(10)"
+
+describe "gabc_svg.apply", ->
+   it "maps a point through the matrix", ->
+      matrix = { a: 2, b: 0, c: 0, d: 3, e: 1, f: -1 }
+      point = svg.apply matrix, 4, 5
+      assert.are.same { 9, 14 }, point
+
+describe "gabc_svg.parse_path", ->
+   it "reads absolute moves, lines and closes", ->
+      subpaths = assert svg.parse_path "M10 20 L30 40 Z"
+      assert.are.equal 1, #subpaths
+      assert.are.same { cmd: "M", x: 10, y: 20 }, subpaths[1][1]
+      assert.are.same { cmd: "L", x: 30, y: 40 }, subpaths[1][2]
+      assert.are.same { cmd: "Z" }, subpaths[1][3]
+
+   it "reads relative commands and implicit repeats", ->
+      subpaths = assert svg.parse_path "m10 20 l5 -5 1 1"
+      assert.are.same { cmd: "L", x: 15, y: 15 }, subpaths[1][2]
+      assert.are.same { cmd: "L", x: 16, y: 16 }, subpaths[1][3]
+
+   it "expands H and V", ->
+      subpaths = assert svg.parse_path "M10 20 H30 V5"
+      assert.are.same { cmd: "L", x: 30, y: 20 }, subpaths[1][2]
+      assert.are.same { cmd: "L", x: 30, y: 5 }, subpaths[1][3]
+
+   it "reads cubics and reflects the control point of S", ->
+      subpaths = assert svg.parse_path "M0 0 C1 2 3 4 5 6 S 9 8 7 10"
+      cubic = subpaths[1][2]
+      assert.are.same { cmd: "C", x1: 1, y1: 2, x2: 3, y2: 4, x: 5, y: 6 }, cubic
+      smooth = subpaths[1][3]
+      assert.are.equal 7, smooth.x1
+      assert.are.equal 8, smooth.y1
+      assert.are.equal 9, smooth.x2
+      assert.are.equal 8, smooth.y2
+
+   it "reads quadratics and reflects the control point of T", ->
+      subpaths = assert svg.parse_path "M0 0 Q 2 4 6 0 T 12 0"
+      assert.are.same { cmd: "Q", x1: 2, y1: 4, x: 6, y: 0 }, subpaths[1][2]
+      assert.are.same { cmd: "Q", x1: 10, y1: -4, x: 12, y: 0 }, subpaths[1][3]
+
+   it "turns an arc into cubics", ->
+      subpaths = assert svg.parse_path "M0 0 A10 10 0 0 1 20 0"
+      assert.are.equal "C", subpaths[1][2].cmd
+      -- the arc ends at the requested point
+      assert.near 20, subpaths[1][#subpaths[1]].x, 1e-9
+      assert.near 0, subpaths[1][#subpaths[1]].y, 1e-9
+
+   it "reads numbers without separators", ->
+      subpaths = assert svg.parse_path "M1-2L-3.5.5"
+      assert.are.same { cmd: "M", x: 1, y: -2 }, subpaths[1][1]
+      assert.are.same { cmd: "L", x: -3.5, y: 0.5 }, subpaths[1][2]
+
+   it "reports a malformed number", ->
+      result, err = svg.parse_path "M0 0 X"
+      assert.is_nil result
+      assert.truthy err\match "bad path number"
+
+describe "gabc_svg.parse_xml", ->
+   it "reads elements, attributes, children and text", ->
+      root = assert svg.parse_xml '<svg width="10"><g class="a">hi<tspan x="1">x</tspan></g></svg>'
+      assert.are.equal "svg", root.tag
+      assert.are.equal "10", root.attrs.width
+      assert.are.equal "g", root.children[1].tag
+      assert.are.equal "hi", root.children[1].text
+      assert.are.equal "x", root.children[1].children[1].text
+
+   it "decodes entities in text and attributes", ->
+      root = assert svg.parse_xml '<t a="a&amp;b">x&lt;y&#65;&#x42;</t>'
+      assert.are.equal "a&b", root.attrs.a
+      assert.are.equal "x<yAB", root.text
+
+   it "skips comments and the XML declaration", ->
+      root = assert svg.parse_xml '<?xml version="1.0"?><!-- c --><svg/>'
+      assert.are.equal "svg", root.tag
+
+   it "reports a mismatched closing tag", ->
+      result, err = svg.parse_xml "<a><b></a></b>"
+      assert.is_nil result
+      assert.truthy err\match "mismatched"
+
+describe "gabc_svg.parse", ->
+   slice = [[<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50">
+      <defs><g id="Punctum" class="glyph" transform="scale(0.5)"><path d="M0 0 L10 0 L10 10 Z"/></g></defs>
+      <g transform="translate(5,6)">
+         <line x1="1" y1="2" x2="3" y2="2" stroke="#000" stroke-width="0.6"/>
+         <rect x="1" y="1" width="2" height="3" fill="#000"/>
+         <use xlink:href="#Punctum" x="7" y="8"/>
+         <text x="10" y="20" text-anchor="middle" font-family="FreeSerif" font-size="12" class="lyric" style="fill: #d00;"><tspan style="">A</tspan></text>
+      </g>
+   </svg>]]
+
+   it "flattens the slice into drawing operations with their transforms", ->
+      parsed = assert svg.parse slice
+      assert.are.equal 100, parsed.width
+      assert.are.equal 50, parsed.height
+      kinds = {}
+      for _, op in ipairs parsed.ops
+         kinds[#kinds + 1] = op.kind
+      assert.are.same { "line", "rect", "use", "text" }, kinds
+      use = parsed.ops[3]
+      assert.are.equal 5, use.ctm.e
+      assert.are.equal 6, use.ctm.f
+      assert.are.equal 7, use.x
+      assert.are.equal 8, use.y
+      text = parsed.ops[4]
+      assert.are.equal "middle", text.anchor
+      assert.are.equal "A", text.spans[1].text
+      assert.truthy parsed.defs.Punctum
+
+   it "reports an unsupported element", ->
+      result, err = svg.parse '<svg><circle cx="1"/></svg>'
+      assert.is_nil result
+      assert.truthy err\match "circle"
+
+   it "reports an image that is not a PNG data URI", ->
+      result, err = svg.parse '<svg><image href="x.png" width="1" height="1"/></svg>'
+      assert.is_nil result
+      assert.truthy err\match "image"
+
+   it "reports text under a scaling transform", ->
+      result, err = svg.parse '<svg><g transform="scale(2)"><text x="1">A</text></g></svg>'
+      assert.is_nil result
+      assert.truthy err\match "text"
+
+   it "accepts a PNG data URI image", ->
+      parsed = assert svg.parse '<svg><image xlink:href="data:image/png;base64,AAAA" x="1" y="2" width="3" height="4"/></svg>'
+      assert.are.equal "image", parsed.ops[1].kind
+
+describe "gabc_svg.is_nabc", ->
+   it "recognizes the NABC glyph corpus", ->
+      assert.is_true svg.is_nabc "Nabc-gregall-ta"
+      assert.is_false svg.is_nabc "PunctumQuadratum"
+      assert.is_false svg.is_nabc nil

@@ -264,6 +264,23 @@ local STUB_LINES = {
     bottom = 90
   }
 }
+local DIRECT_SVG = table.concat({
+  '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="100" viewBox="0 0 200 100">',
+  '<defs><g id="PunctumQuadratum" class="glyph" transform="scale(0.044444444444444446)">',
+  '<path d="M0 0 L50 0 L50 50 L0 50 Z"></path></g></defs>',
+  '<g class="chantLine" transform="translate(10,20)">',
+  '<line x1="0" y1="0" x2="180" y2="0" stroke="#000" stroke-width="0.6"></line>',
+  '<use xlink:href="#PunctumQuadratum" class=" note" x="20" y="-10"></use>',
+  '<text x="1" y="30" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan>A</tspan></text>',
+  '</g>',
+  '<g class="chantLine" transform="translate(10,60)">',
+  '<use xlink:href="#PunctumQuadratum" class=" note" x="40" y="-10"></use>',
+  '<text x="1" y="20" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan>B</tspan></text>',
+  '</g>',
+  '</svg>'
+})
 local STUB_SERIES = {
   {
     lines = 2,
@@ -489,6 +506,68 @@ scenario("renderer-sile-image", function()
   end
   assert_equal(13, #fields, "image manifest fields")
   return render_with_engine(options, "(c4) V(a) (::)\n")
+end)
+scenario("renderer-direct", function()
+  local directory = "tmp/spec-sile/cache-direct"
+  os.execute("rm -rf " .. directory)
+  local svg = DIRECT_SVG
+  with_stub_engine((function()
+    return I.render_gabc("(c4) A(f) (::)\n", {
+      renderer = "direct",
+      cache = directory,
+      width = "200pt",
+      async = false
+    }, gabc_self)
+  end), svg, {
+    {
+      top = 0,
+      bottom = 40
+    }
+  })
+  local files = { }
+  local lfs = require("lfs")
+  for entry in lfs.dir(directory) do
+    files[#files + 1] = entry
+  end
+  local has
+  has = function(pattern)
+    for _index_0 = 1, #files do
+      local entry = files[_index_0]
+      if entry:match(pattern) then
+        return true
+      end
+    end
+    return false
+  end
+  assert_truthy(has("%-1%.svg"), "SVG slice cached")
+  assert_truthy(has("%.direct%.manifest$"), "direct manifest")
+  assert_truthy(has("^music%-%x+%.ttf$"), "music font")
+  return assert_equal(false, has("%-1%.pdf"), "no system PDF")
+end)
+scenario("renderer-direct-fallback", function()
+  local directory = "tmp/spec-sile/cache-direct-fallback"
+  os.execute("rm -rf " .. directory)
+  local svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">' .. '<g class="chantLine" transform="translate(0,10)"><circle cx="5" cy="5" r="3"/></g></svg>'
+  with_stub_engine((function()
+    return I.render_gabc("(c4) A(f) (::)\n", {
+      renderer = "direct",
+      cache = directory,
+      width = "200pt",
+      async = false
+    }, gabc_self)
+  end), svg, {
+    {
+      top = 0,
+      bottom = 40
+    }
+  })
+  local found = false
+  for entry in lfs.dir(directory) do
+    if entry:match("%.fallback%.pdf$") then
+      found = true
+    end
+  end
+  return assert_truthy(found, "fallback PDF")
 end)
 scenario("renderer-default-image", function()
   local directory = "tmp/spec-sile/cache-default-image"

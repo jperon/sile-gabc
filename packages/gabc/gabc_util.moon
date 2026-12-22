@@ -421,6 +421,31 @@ base64 = (data) ->
          (c and BASE64\sub(c4 + 1, c4 + 1) or "=")
    table.concat out
 
+-- Decode standard base64 (padding optional, whitespace ignored): the reverse
+-- of base64, for the data URIs of the engine's SVG.
+unbase64 = (data) ->
+   return "" if not data
+   values = {}
+   for index = 1, #BASE64
+      values[BASE64\sub(index, index)] = index - 1
+   bytes = {}
+   accumulator, bits = 0, 0
+   for char in (data\gsub "[^%w%+/=]", "")\gmatch "."
+      continue if char == "="
+      value = values[char]
+      return nil unless value
+      accumulator = accumulator * 64 + value
+      bits += 6
+      if bits >= 8
+         bits -= 8
+         power = 2 ^ bits
+         bytes[#bytes + 1] = math.floor(accumulator / power) % 256
+         accumulator = accumulator % power
+   pieces = {}
+   for index = 1, #bytes, 4000
+      pieces[#pieces + 1] = string.char table.unpack bytes, index, math.min(index + 3999, #bytes)
+   table.concat pieces
+
 -- ---------------------------------------------------------------------------
 -- SVG slicing
 -- ---------------------------------------------------------------------------
@@ -595,6 +620,7 @@ M.sliding_filter = sliding_filter
 M.open_mask = open_mask
 M.decode_png_mask = decode_png_mask
 M.base64 = base64
+M.unbase64 = unbase64
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
 M.for_each_system = for_each_system
