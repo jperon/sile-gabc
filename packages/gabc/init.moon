@@ -950,30 +950,6 @@ glyph_key = (id, def, paths) ->
       parts[#parts + 1] = tostring(path.fill) .. ":" .. (path.d or "")
    table.concat parts, "\0"
 
--- Register every definition of a parsed slice in the music font store; the
--- batch closes before drawing, so the font file exists when SILE loads it.
-prepare_music = (parsed, directory) ->
-   store = music_store_for directory
-   ids = {}
-   for id in pairs parsed.defs
-      ids[#ids + 1] = id
-   -- Sorted: the font content (and so its file name) is deterministic.
-   table.sort ids
-   for id in *ids
-      def = parsed.defs[id]
-      paths, err = glyph_paths def
-      return nil, err unless paths
-      continue if #paths == 0
-      key = glyph_key id, def, paths
-      continue if store\lookup key
-      matrix = gabc_svg.parse_transform def.attrs.transform
-      return nil, "bad glyph transform" unless matrix
-      contours, perr = gabc_musicfont.glyph_contours paths, matrix
-      return nil, perr unless contours
-      store\register key, contours
-   store\close_batch!
-   true
-
 -- Colour attribute to an RGB triplet; nil for no paint. The lyric sentinel
 -- colours are drawn black, like the PDF rewrite of the rsvg path does.
 sentinel_colors = {}
@@ -998,6 +974,59 @@ parse_color = (text) ->
    r, g, b = text\match "^rgb%(%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*%)$"
    return { tonumber(r), tonumber(g), tonumber(b) } if r
    BLACK
+
+-- SILE font options of a generated music font, built once per file.
+music_options = {}
+
+music_font_options = (font_path) ->
+   cached = music_options[font_path]
+   return cached if cached
+   options = SILE.font.loadDefaults { size: gabc_musicfont.SIZE_PT }
+   options.family = ""
+   options.filename = font_path
+   music_options[font_path] = options
+   options
+
+-- Register every definition of a document in the music font store and record
+-- per definition what drawing needs (font, code, x offset, colour, options).
+-- The batch closes before drawing, so the font file exists when SILE loads it.
+prepare_music = (document, directory) ->
+   store = music_store_for directory
+   ids = {}
+   for id in pairs document.defs
+      ids[#ids + 1] = id
+   -- Sorted: the font content (and so its file name) is deterministic.
+   table.sort ids
+   document.glyphs = {}
+   for id in *ids
+      def = document.defs[id]
+      paths, err = glyph_paths def
+      return nil, err unless paths
+      if #paths == 0
+         document.glyphs[id] = { empty: true }
+         continue
+      key = glyph_key id, def, paths
+      continue if store\lookup key
+      matrix = gabc_svg.parse_transform def.attrs.transform
+      return nil, "bad glyph transform" unless matrix
+      contours, perr = gabc_musicfont.glyph_contours paths, matrix
+      return nil, perr unless contours
+      store\register key, contours
+   store\close_batch!
+   for id in *ids
+      def = document.defs[id]
+      paths = glyph_paths def
+      continue if #paths == 0
+      key = glyph_key id, def, paths
+      font_path, code, x_offset = store\lookup key
+      document.glyphs[id] = {
+         font_path: font_path
+         code: code
+         x_offset: x_offset
+         color: parse_color(paths[1].fill) or BLACK
+         options: font_path and music_font_options(font_path)
+      }
+   true
 
 color_operator = (color, operator) ->
    string.format "%.4f %.4f %.4f %s", color[1] / 255, color[2] / 255, color[3] / 255, operator
@@ -1224,11 +1253,23 @@ draw_text_run = (text_run, pen_x, pen_y, x0, y0, scale) ->
       }
       SILE.outputter\setCursor (x0 + DIRECT_SCALE * pen_x) / scale,
          y0 + DIRECT_SCALE * pen_y
-      SILE.outputter\drawHbox {
-         glyphString: {}
-         complex: true
-         items: group.items
-      }, group.width
+      -- One string for a whole group: SILE's outputter pushes and pops a
+      -- colour around every string it draws, so fewer strings also means
+      -- fewer colour changes. Per-glyph offsets (rare) need the item path.
+      simple = true
+      codes = {}
+      for item in *group.items
+         if (item.x_offset or 0) != 0 or (item.y_offset or 0) != 0
+            simple = false
+         codes[#codes + 1] = item.gid
+      if simple
+         SILE.outputter\drawHbox { glyphString: codes }, group.width
+      else
+         SILE.outputter\drawHbox {
+            glyphString: {}
+            complex: true
+            items: group.items
+         }, group.width
       -- Inside the horizontal scale the drawn advance is scaled too.
       pen_x += group.width / DIRECT_SCALE * scale
 
@@ -1258,7 +1299,6 @@ draw_text = (op, x0, y0, lyric_scale) ->
    -- "no position" for a repeated directive: rsvg clips it far off the page,
    -- and drawing it would overflow libtexpdf's fixed point coordinates.
    pen_x, pen_y = op.x + shift + op.ctm.e, op.y + op.ctm.f
-   return true if math.abs(pen_x) > 1e6 or math.abs(pen_y) > 1e6
    if scale != 1
       SILE.outputter\drawRaw "q " .. fmt(scale) .. " 0 0 1 0 0 cm"
    for event in *events
@@ -1272,30 +1312,16 @@ draw_text = (op, x0, y0, lyric_scale) ->
    SILE.outputter\drawRaw "Q" if scale != 1
    true
 
--- Draw the drop cap image: its PNG data is written once in the cache
--- directory and drawn by SILE's image outputter.
-draw_image = (op, x0, y0, directory) ->
-   unless sane(op.x + op.ctm.e) and sane(op.y + op.ctm.f) and sane(op.width) and sane(op.height)
-      return true
-   data = op.href\match "^data:image/png;base64,(.*)$"
-   return false, "image is not base64 PNG" unless data
-   png = gabc_util.unbase64 data
-   return false, "invalid base64 image" unless png
-   name = directory .. "/image-" .. gabc_sha1(png) .. ".png"
-   unless file_exists name
-      assert atomic_write name, png
-   px = (x, y) -> x0 + DIRECT_SCALE * (op.ctm.a * x + op.ctm.c * y + op.ctm.e)
-   py = (x, y) -> y0 + DIRECT_SCALE * (op.ctm.b * x + op.ctm.d * y + op.ctm.f)
-   SILE.outputter\drawImage name, px(op.x, op.y), py(op.x, op.y),
-      DIRECT_SCALE * op.width, DIRECT_SCALE * op.height, 1
-   true
-
 -- Draw one parsed slice at (x0, y0), its top-left corner in points. The
 -- drawing is clipped to the slice, like the inserted image of the default
 -- renderer (a slice keeps the next system's content outside its viewBox).
-draw_direct = (parsed, x0, y0, lyric_scale, directory) ->
+draw_direct = (parsed, x0, y0, lyric_scale) ->
    width = parsed.width * DIRECT_SCALE
    height = parsed.height * DIRECT_SCALE
+   -- The slice's operations are in the file's coordinates; its viewBox
+   -- window starts at (minx, miny).
+   ox = x0 - DIRECT_SCALE * parsed.minx
+   oy = y0 - DIRECT_SCALE * parsed.miny
    SILE.outputter\drawRaw table.concat {
       "q", fmt(x0), fmt(-(y0 + height)), fmt(width), fmt(height), "re W n"
    }, " "
@@ -1303,75 +1329,95 @@ draw_direct = (parsed, x0, y0, lyric_scale, directory) ->
       ok, err = true, nil
       switch op.kind
          when "path"
-            ok, err = draw_path op, x0, y0
+            ok, err = draw_path op, ox, oy
          when "line"
-            ok, err = draw_line op, x0, y0
+            ok, err = draw_line op, ox, oy
          when "rect"
-            ok, err = draw_rect op, x0, y0
+            ok, err = draw_rect op, ox, oy
          when "text"
-            ok, err = draw_text op, x0, y0, lyric_scale
-         when "image"
-            ok, err = draw_image op, x0, y0, directory
+            ok, err = draw_text op, ox, oy, lyric_scale
          when "use"
-            def = parsed.defs[op.id]
-            unless def
+            info = parsed.glyphs and parsed.glyphs[op.id]
+            if not info
                ok, err = false, "missing glyph definition " .. tostring(op.id)
+            elseif info.empty
+               -- Empty glyph ("None"): nothing to draw.
+               ok = true
+            elseif not info.font_path
+               ok, err = false, "glyph not in the music font: " .. tostring(op.id)
             else
-               paths = glyph_paths def
-               if not paths
-                  ok, err = false, "unsupported glyph content " .. tostring(op.id)
-               elseif #paths == 0
-                  -- Empty glyph ("None"): nothing to draw.
-                  ok = true
-               else
-                  key = glyph_key op.id, def, paths
-                  font_path, code, x_offset = music_store\lookup key
-                  if font_path
-                     options = SILE.font.loadDefaults { size: gabc_musicfont.SIZE_PT }
-                     options.family = ""
-                     options.filename = font_path
-                     -- Always set the colour: the previous text may have left
-                     -- a rubric colour on the graphics state (rsvg resets the
-                     -- fill for each element, black by default).
-                     glyph_color = parse_color(paths[1].fill) or BLACK
-                     SILE.outputter\setColor SILE.types.color {
-                        r: glyph_color[1] / 255
-                        g: glyph_color[2] / 255
-                        b: glyph_color[3] / 255
-                     }
-                     SILE.outputter\setFont options
-                     -- The font stores each glyph with its left edge at 0:
-                     -- draw at the ink's left edge, offset included.
-                     SILE.outputter\setCursor x0 + DIRECT_SCALE *
-                        (op.ctm.a * op.x + op.ctm.c * op.y + op.ctm.e + (x_offset or 0)),
-                        y0 + DIRECT_SCALE * (op.ctm.b * op.x + op.ctm.d * op.y + op.ctm.f)
-                     SILE.outputter\drawHbox { glyphString: { code } }, 0
-                  else
-                     ok, err = false, "glyph not in the music font: " .. tostring(op.id)
+               -- The glyph colour is the definition's fill: without it the
+               -- previous text's colour (a rubric red) would leak in.
+               SILE.outputter\setColor SILE.types.color {
+                  r: info.color[1] / 255
+                  g: info.color[2] / 255
+                  b: info.color[3] / 255
+               }
+               SILE.outputter\setFont info.options
+               -- The font stores each glyph with its left edge at 0: draw at
+               -- the ink's left edge, offset included.
+               SILE.outputter\setCursor ox + DIRECT_SCALE *
+                  (op.ctm.a * op.x + op.ctm.c * op.y + op.ctm.e + (info.x_offset or 0)),
+                  oy + DIRECT_SCALE * (op.ctm.b * op.x + op.ctm.d * op.y + op.ctm.f)
+               -- Keep the note out of the text layer: its glyph has no
+               -- meaning as a character. drawRaw ends the text object, so
+               -- the glyph string is flushed inside the marked content.
+               SILE.outputter\drawRaw "/Span <</ActualText ()>> BDC"
+               SILE.outputter\drawHbox { glyphString: { info.code } }, 0
+               SILE.outputter\drawRaw "EMC"
       return false, err unless ok
    SILE.outputter\drawRaw "Q"
    true
 
--- Whether the slice can be drawn directly; returns the parsed slice or nil
--- and the reason of the fallback.
-direct_slice = (svg, directory) ->
-   parsed, err = gabc_svg.parse svg
-   return nil, err unless parsed
-   unless parsed.width and parsed.height
+-- Last prepared piece. Every slice of a key holds the same SVG document
+-- (only its viewBox changes), so the XML walk and the glyph registration run
+-- once per key, not once per slice nor twice per slice on SILE's two passes.
+-- Bounded to that one piece.
+slice_cache = { key: nil, document: nil, reason: nil }
+
+-- Prepare one piece: parse it once, refuse what the direct renderer leaves to
+-- the external one, register its glyphs. Returns the document, its glyph
+-- information and the fallback reason (nil when drawable).
+prepare_slice = (key, svg, directory) ->
+   if key and slice_cache.key == key
+      return slice_cache.document, slice_cache.reason
+   document, err = gabc_svg.parse_document svg
+   reason = err
+   if document
+      for id in pairs document.defs
+         if gabc_svg.is_nabc id
+            reason = "NABC glyphs are left to the external renderer"
+      for op in *document.ops
+         if op.kind == "use" and gabc_svg.is_nabc op.id
+            reason = "NABC glyphs are left to the external renderer"
+      unless reason
+         prepared, perr = prepare_music document, directory
+         reason = perr unless prepared
+   slice_cache = { key: key, document: document, reason: reason }
+   document, reason
+
+-- The operations one slice shows: its window of the piece, or nil and the
+-- reason of the fallback.
+direct_slice = (svg, directory, path) ->
+   key = path and (path\gsub "%-%d+%.svg$", "") or nil
+   document, reason = prepare_slice key, svg, directory
+   return nil, reason unless document and not reason
+   window = gabc_svg.viewbox svg
+   unless window.width > 0 and window.height > 0
       return nil, "slice without width or height"
-   for id in pairs parsed.defs
-      return nil, "NABC glyphs are left to the external renderer" if gabc_svg.is_nabc id
-   for op in *parsed.ops
-      if op.kind == "use" and gabc_svg.is_nabc op.id
-         return nil, "NABC glyphs are left to the external renderer"
-   prepared, perr = prepare_music parsed, directory
-   return nil, perr unless prepared
-   for op in *parsed.ops
-      if op.kind == "path"
-         subpaths, path_err = gabc_svg.parse_path op.d
-         return nil, path_err unless subpaths
-         op.subpaths = subpaths
-   parsed
+   ops = gabc_svg.select document, window.minx, window.miny, window.width, window.height
+   for op in *ops
+      -- libtexpdf would re-encode the image: keep the external renderer's
+      -- compact one, silently.
+      return nil, "image" if op.kind == "image"
+   {
+      minx: window.minx
+      miny: window.miny
+      width: window.width
+      height: window.height
+      glyphs: document.glyphs
+      ops: ops
+   }
 
 insert_direct_system = (path, width, lyric_scale) ->
    handle = io.open path, "rb"
@@ -1379,9 +1425,12 @@ insert_direct_system = (path, width, lyric_scale) ->
    handle\close! if handle
    return false unless svg
    directory = (path\match "^(.*)/[^/]*$") or "."
-   parsed, err = direct_slice svg, directory
+   parsed, err = direct_slice svg, directory, path
    unless parsed
-      SU.warn "gabc: renderer=direct: " .. tostring(err) .. "; repli sur le rendu externe"
+      -- An image slice falls back silently: the external renderer keeps the
+      -- image's own compression.
+      if err and err != "image"
+         SU.warn "gabc: renderer=direct: " .. tostring(err) .. "; repli sur le rendu externe"
       return false
    height = parsed.height * DIRECT_SCALE
    SILE.typesetter\pushHbox {
@@ -1391,7 +1440,7 @@ insert_direct_system = (path, width, lyric_scale) ->
       outputYourself: (node, typesetter, _) ->
          cursor_x = typesetter.frame.state.cursorX\tonumber!
          cursor_y = typesetter.frame.state.cursorY\tonumber!
-         ok, draw_err = draw_direct parsed, cursor_x, cursor_y - height, lyric_scale, directory
+         ok, draw_err = draw_direct parsed, cursor_x, cursor_y - height, lyric_scale
          SU.warn "gabc: renderer=direct: " .. tostring(draw_err) if not ok
          typesetter.frame\advanceWritingDirection node.width
    }
@@ -1422,14 +1471,15 @@ insert_system = (path, width, renderer, left, dropcap, word_end, lyric_scale) ->
          -- The SVG is outside the direct subset: convert it exactly like the
          -- default renderer (lyric condensation included) and embed the PDF.
          fallback = (path\gsub "%.svg$", "") .. ".fallback.pdf"
-         lyric = nil
-         if lyric_scale and lyric_scale != 1
-            handle = io.open path, "rb"
-            svg_text = handle and handle\read "*a"
-            handle\close! if handle
-            if svg_text
-               lyric = { scale: lyric_scale, sentinel: gabc_pdf.sentinel_for svg_text }
-         convert_pdf path, fallback, lyric
+         unless file_exists fallback
+            lyric = nil
+            if lyric_scale and lyric_scale != 1
+               handle = io.open path, "rb"
+               svg_text = handle and handle\read "*a"
+               handle\close! if handle
+               if svg_text
+                  lyric = { scale: lyric_scale, sentinel: gabc_pdf.sentinel_for svg_text }
+            convert_pdf path, fallback, lyric
          path = fallback
    if renderer == "sile"
       -- Scale the slice to the frame width, like the default renderer does

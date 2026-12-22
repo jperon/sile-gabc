@@ -420,20 +420,25 @@ SILE, sans conversion externe :
   dessin de texte. Les définitions sont regroupées par tranche ; un glyphe
   inconnu ouvre une nouvelle police (nommée par le contenu, donc réutilisée
   d'une exécution à l'autre), jamais réécrite une fois chargée ;
-- les lignes de portée, hampes et barres sont des traits, la lettrine image
-  est dessinée par l'outputter d'image de SILE.
+- les lignes de portée, hampes et barres sont des traits ;
+- chaque tranche ne dessine que ce qui touche sa fenêtre (`viewBox`) : le
+  moteur répète toute la pièce dans chaque tranche, et un élément dont la
+  boîte englobante n'atteint pas la fenêtre (marge comprise) est écarté ;
+- les notes sont encadrées d'un `/Span <</ActualText ()>> BDC … EMC`, si bien
+  que la couche texte ne rend que les paroles.
 
 La clé de cache est celle du rendu par défaut : une tranche SVG déjà gravée
 est réutilisée telle quelle (aucune regravure par le moteur) ; `direct` tient
 son propre manifeste `<clé>.direct.manifest` et ne touche pas au manifeste
 du rendu par défaut. Une tranche qui sort du sous-ensemble SVG connu (élément
-inconnu, image qui n'est pas un PNG data URI, texte sous une transformation
-d'échelle, glyphes NABC) est rendue par la voie externe avec un
-avertissement, système par système.
+inconnu, texte sous une transformation d'échelle, glyphes NABC) est rendue
+par la voie externe avec un avertissement, système par système ; une tranche
+qui contient une image (lettrine) reprend silencieusement l'ancien rendu, qui
+garde la compression d'origine du PNG.
 
-Limites : NABC est laissé à la voie externe ; le rendu direct demande un SVG
-bien formé du moteur (c'est sa sortie) et la même police de texte que
-librsvg pour les paroles.
+Limites : NABC et les images de lettrine sont laissés à la voie externe ; le
+rendu direct demande un SVG bien formé du moteur (c'est sa sortie) et la même
+police de texte que librsvg pour les paroles.
 
 La mise à l'échelle des paroles (`lyricwidthscale`) demande une étape de
 plus : librsvg ignore `textLength`/`lengthAdjust`, que le moteur pose sur les

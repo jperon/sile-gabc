@@ -1151,50 +1151,6 @@ glyph_key = function(id, def, paths)
   end
   return table.concat(parts, "\0")
 end
-local prepare_music
-prepare_music = function(parsed, directory)
-  local store = music_store_for(directory)
-  local ids = { }
-  for id in pairs(parsed.defs) do
-    ids[#ids + 1] = id
-  end
-  table.sort(ids)
-  for _index_0 = 1, #ids do
-    local _continue_0 = false
-    repeat
-      local id = ids[_index_0]
-      local def = parsed.defs[id]
-      local paths, err = glyph_paths(def)
-      if not (paths) then
-        return nil, err
-      end
-      if #paths == 0 then
-        _continue_0 = true
-        break
-      end
-      local key = glyph_key(id, def, paths)
-      if store:lookup(key) then
-        _continue_0 = true
-        break
-      end
-      local matrix = gabc_svg.parse_transform(def.attrs.transform)
-      if not (matrix) then
-        return nil, "bad glyph transform"
-      end
-      local contours, perr = gabc_musicfont.glyph_contours(paths, matrix)
-      if not (contours) then
-        return nil, perr
-      end
-      store:register(key, contours)
-      _continue_0 = true
-    until true
-    if not _continue_0 then
-      break
-    end
-  end
-  store:close_batch()
-  return true
-end
 local sentinel_colors = { }
 local _list_0 = gabc_pdf.SENTINELS
 for _index_0 = 1, #_list_0 do
@@ -1245,6 +1201,94 @@ parse_color = function(text)
     }
   end
   return BLACK
+end
+local music_options = { }
+local music_font_options
+music_font_options = function(font_path)
+  local cached = music_options[font_path]
+  if cached then
+    return cached
+  end
+  local options = SILE.font.loadDefaults({
+    size = gabc_musicfont.SIZE_PT
+  })
+  options.family = ""
+  options.filename = font_path
+  music_options[font_path] = options
+  return options
+end
+local prepare_music
+prepare_music = function(document, directory)
+  local store = music_store_for(directory)
+  local ids = { }
+  for id in pairs(document.defs) do
+    ids[#ids + 1] = id
+  end
+  table.sort(ids)
+  document.glyphs = { }
+  for _index_0 = 1, #ids do
+    local _continue_0 = false
+    repeat
+      local id = ids[_index_0]
+      local def = document.defs[id]
+      local paths, err = glyph_paths(def)
+      if not (paths) then
+        return nil, err
+      end
+      if #paths == 0 then
+        document.glyphs[id] = {
+          empty = true
+        }
+        _continue_0 = true
+        break
+      end
+      local key = glyph_key(id, def, paths)
+      if store:lookup(key) then
+        _continue_0 = true
+        break
+      end
+      local matrix = gabc_svg.parse_transform(def.attrs.transform)
+      if not (matrix) then
+        return nil, "bad glyph transform"
+      end
+      local contours, perr = gabc_musicfont.glyph_contours(paths, matrix)
+      if not (contours) then
+        return nil, perr
+      end
+      store:register(key, contours)
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  store:close_batch()
+  for _index_0 = 1, #ids do
+    local _continue_0 = false
+    repeat
+      local id = ids[_index_0]
+      local def = document.defs[id]
+      local paths = glyph_paths(def)
+      if #paths == 0 then
+        _continue_0 = true
+        break
+      end
+      local key = glyph_key(id, def, paths)
+      local font_path, code, x_offset = store:lookup(key)
+      document.glyphs[id] = {
+        font_path = font_path,
+        code = code,
+        x_offset = x_offset,
+        color = parse_color(paths[1].fill) or BLACK,
+        options = font_path and music_font_options(font_path)
+      }
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  return true
 end
 local color_operator
 color_operator = function(color, operator)
@@ -1573,11 +1617,27 @@ draw_text_run = function(text_run, pen_x, pen_y, x0, y0, scale)
       b = group.color[3] / 255
     }))
     SILE.outputter:setCursor((x0 + DIRECT_SCALE * pen_x) / scale, y0 + DIRECT_SCALE * pen_y)
-    SILE.outputter:drawHbox({
-      glyphString = { },
-      complex = true,
-      items = group.items
-    }, group.width)
+    local simple = true
+    local codes = { }
+    local _list_2 = group.items
+    for _index_1 = 1, #_list_2 do
+      local item = _list_2[_index_1]
+      if (item.x_offset or 0) ~= 0 or (item.y_offset or 0) ~= 0 then
+        simple = false
+      end
+      codes[#codes + 1] = item.gid
+    end
+    if simple then
+      SILE.outputter:drawHbox({
+        glyphString = codes
+      }, group.width)
+    else
+      SILE.outputter:drawHbox({
+        glyphString = { },
+        complex = true,
+        items = group.items
+      }, group.width)
+    end
     pen_x = pen_x + (group.width / DIRECT_SCALE * scale)
   end
 end
@@ -1615,9 +1675,6 @@ draw_text = function(op, x0, y0, lyric_scale)
     scale = lyric_scale
   end
   local pen_x, pen_y = op.x + shift + op.ctm.e, op.y + op.ctm.f
-  if math.abs(pen_x) > 1e6 or math.abs(pen_y) > 1e6 then
-    return true
-  end
   if scale ~= 1 then
     SILE.outputter:drawRaw("q " .. fmt(scale) .. " 0 0 1 0 0 cm")
   end
@@ -1637,38 +1694,12 @@ draw_text = function(op, x0, y0, lyric_scale)
   end
   return true
 end
-local draw_image
-draw_image = function(op, x0, y0, directory)
-  if not (sane(op.x + op.ctm.e) and sane(op.y + op.ctm.f) and sane(op.width) and sane(op.height)) then
-    return true
-  end
-  local data = op.href:match("^data:image/png;base64,(.*)$")
-  if not (data) then
-    return false, "image is not base64 PNG"
-  end
-  local png = gabc_util.unbase64(data)
-  if not (png) then
-    return false, "invalid base64 image"
-  end
-  local name = directory .. "/image-" .. gabc_sha1(png) .. ".png"
-  if not (file_exists(name)) then
-    assert(atomic_write(name, png))
-  end
-  local px
-  px = function(x, y)
-    return x0 + DIRECT_SCALE * (op.ctm.a * x + op.ctm.c * y + op.ctm.e)
-  end
-  local py
-  py = function(x, y)
-    return y0 + DIRECT_SCALE * (op.ctm.b * x + op.ctm.d * y + op.ctm.f)
-  end
-  SILE.outputter:drawImage(name, px(op.x, op.y), py(op.x, op.y), DIRECT_SCALE * op.width, DIRECT_SCALE * op.height, 1)
-  return true
-end
 local draw_direct
-draw_direct = function(parsed, x0, y0, lyric_scale, directory)
+draw_direct = function(parsed, x0, y0, lyric_scale)
   local width = parsed.width * DIRECT_SCALE
   local height = parsed.height * DIRECT_SCALE
+  local ox = x0 - DIRECT_SCALE * parsed.minx
+  local oy = y0 - DIRECT_SCALE * parsed.miny
   SILE.outputter:drawRaw(table.concat({
     "q",
     fmt(x0),
@@ -1683,51 +1714,36 @@ draw_direct = function(parsed, x0, y0, lyric_scale, directory)
     local ok, err = true, nil
     local _exp_0 = op.kind
     if "path" == _exp_0 then
-      ok, err = draw_path(op, x0, y0)
+      ok, err = draw_path(op, ox, oy)
     elseif "line" == _exp_0 then
-      ok, err = draw_line(op, x0, y0)
+      ok, err = draw_line(op, ox, oy)
     elseif "rect" == _exp_0 then
-      ok, err = draw_rect(op, x0, y0)
+      ok, err = draw_rect(op, ox, oy)
     elseif "text" == _exp_0 then
-      ok, err = draw_text(op, x0, y0, lyric_scale)
-    elseif "image" == _exp_0 then
-      ok, err = draw_image(op, x0, y0, directory)
+      ok, err = draw_text(op, ox, oy, lyric_scale)
     elseif "use" == _exp_0 then
-      local def = parsed.defs[op.id]
-      if not (def) then
+      local info = parsed.glyphs and parsed.glyphs[op.id]
+      if not info then
         ok, err = false, "missing glyph definition " .. tostring(op.id)
+      elseif info.empty then
+        ok = true
+      elseif not info.font_path then
+        ok, err = false, "glyph not in the music font: " .. tostring(op.id)
       else
-        local paths = glyph_paths(def)
-        if not paths then
-          ok, err = false, "unsupported glyph content " .. tostring(op.id)
-        elseif #paths == 0 then
-          ok = true
-        else
-          local key = glyph_key(op.id, def, paths)
-          local font_path, code, x_offset = music_store:lookup(key)
-          if font_path then
-            local options = SILE.font.loadDefaults({
-              size = gabc_musicfont.SIZE_PT
-            })
-            options.family = ""
-            options.filename = font_path
-            local glyph_color = parse_color(paths[1].fill) or BLACK
-            SILE.outputter:setColor(SILE.types.color({
-              r = glyph_color[1] / 255,
-              g = glyph_color[2] / 255,
-              b = glyph_color[3] / 255
-            }))
-            SILE.outputter:setFont(options)
-            SILE.outputter:setCursor(x0 + DIRECT_SCALE * (op.ctm.a * op.x + op.ctm.c * op.y + op.ctm.e + (x_offset or 0)), y0 + DIRECT_SCALE * (op.ctm.b * op.x + op.ctm.d * op.y + op.ctm.f))
-            SILE.outputter:drawHbox({
-              glyphString = {
-                code
-              }
-            }, 0)
-          else
-            ok, err = false, "glyph not in the music font: " .. tostring(op.id)
-          end
-        end
+        SILE.outputter:setColor(SILE.types.color({
+          r = info.color[1] / 255,
+          g = info.color[2] / 255,
+          b = info.color[3] / 255
+        }))
+        SILE.outputter:setFont(info.options)
+        SILE.outputter:setCursor(ox + DIRECT_SCALE * (op.ctm.a * op.x + op.ctm.c * op.y + op.ctm.e + (info.x_offset or 0)), oy + DIRECT_SCALE * (op.ctm.b * op.x + op.ctm.d * op.y + op.ctm.f))
+        SILE.outputter:drawRaw("/Span <</ActualText ()>> BDC")
+        SILE.outputter:drawHbox({
+          glyphString = {
+            info.code
+          }
+        }, 0)
+        SILE.outputter:drawRaw("EMC")
       end
     end
     if not (ok) then
@@ -1737,43 +1753,71 @@ draw_direct = function(parsed, x0, y0, lyric_scale, directory)
   SILE.outputter:drawRaw("Q")
   return true
 end
-local direct_slice
-direct_slice = function(svg, directory)
-  local parsed, err = gabc_svg.parse(svg)
-  if not (parsed) then
-    return nil, err
+local slice_cache = {
+  key = nil,
+  document = nil,
+  reason = nil
+}
+local prepare_slice
+prepare_slice = function(key, svg, directory)
+  if key and slice_cache.key == key then
+    return slice_cache.document, slice_cache.reason
   end
-  if not (parsed.width and parsed.height) then
+  local document, err = gabc_svg.parse_document(svg)
+  local reason = err
+  if document then
+    for id in pairs(document.defs) do
+      if gabc_svg.is_nabc(id) then
+        reason = "NABC glyphs are left to the external renderer"
+      end
+    end
+    local _list_1 = document.ops
+    for _index_0 = 1, #_list_1 do
+      local op = _list_1[_index_0]
+      if op.kind == "use" and gabc_svg.is_nabc(op.id) then
+        reason = "NABC glyphs are left to the external renderer"
+      end
+    end
+    if not (reason) then
+      local prepared, perr = prepare_music(document, directory)
+      if not (prepared) then
+        reason = perr
+      end
+    end
+  end
+  slice_cache = {
+    key = key,
+    document = document,
+    reason = reason
+  }
+  return document, reason
+end
+local direct_slice
+direct_slice = function(svg, directory, path)
+  local key = path and (path:gsub("%-%d+%.svg$", "")) or nil
+  local document, reason = prepare_slice(key, svg, directory)
+  if not (document and not reason) then
+    return nil, reason
+  end
+  local window = gabc_svg.viewbox(svg)
+  if not (window.width > 0 and window.height > 0) then
     return nil, "slice without width or height"
   end
-  for id in pairs(parsed.defs) do
-    if gabc_svg.is_nabc(id) then
-      return nil, "NABC glyphs are left to the external renderer"
+  local ops = gabc_svg.select(document, window.minx, window.miny, window.width, window.height)
+  for _index_0 = 1, #ops do
+    local op = ops[_index_0]
+    if op.kind == "image" then
+      return nil, "image"
     end
   end
-  local _list_1 = parsed.ops
-  for _index_0 = 1, #_list_1 do
-    local op = _list_1[_index_0]
-    if op.kind == "use" and gabc_svg.is_nabc(op.id) then
-      return nil, "NABC glyphs are left to the external renderer"
-    end
-  end
-  local prepared, perr = prepare_music(parsed, directory)
-  if not (prepared) then
-    return nil, perr
-  end
-  local _list_2 = parsed.ops
-  for _index_0 = 1, #_list_2 do
-    local op = _list_2[_index_0]
-    if op.kind == "path" then
-      local subpaths, path_err = gabc_svg.parse_path(op.d)
-      if not (subpaths) then
-        return nil, path_err
-      end
-      op.subpaths = subpaths
-    end
-  end
-  return parsed
+  return {
+    minx = window.minx,
+    miny = window.miny,
+    width = window.width,
+    height = window.height,
+    glyphs = document.glyphs,
+    ops = ops
+  }
 end
 local insert_direct_system
 insert_direct_system = function(path, width, lyric_scale)
@@ -1786,9 +1830,11 @@ insert_direct_system = function(path, width, lyric_scale)
     return false
   end
   local directory = (path:match("^(.*)/[^/]*$")) or "."
-  local parsed, err = direct_slice(svg, directory)
+  local parsed, err = direct_slice(svg, directory, path)
   if not (parsed) then
-    SU.warn("gabc: renderer=direct: " .. tostring(err) .. "; repli sur le rendu externe")
+    if err and err ~= "image" then
+      SU.warn("gabc: renderer=direct: " .. tostring(err) .. "; repli sur le rendu externe")
+    end
     return false
   end
   local height = parsed.height * DIRECT_SCALE
@@ -1799,7 +1845,7 @@ insert_direct_system = function(path, width, lyric_scale)
     outputYourself = function(node, typesetter, _)
       local cursor_x = typesetter.frame.state.cursorX:tonumber()
       local cursor_y = typesetter.frame.state.cursorY:tonumber()
-      local ok, draw_err = draw_direct(parsed, cursor_x, cursor_y - height, lyric_scale, directory)
+      local ok, draw_err = draw_direct(parsed, cursor_x, cursor_y - height, lyric_scale)
       if not ok then
         SU.warn("gabc: renderer=direct: " .. tostring(draw_err))
       end
@@ -1829,21 +1875,23 @@ insert_system = function(path, width, renderer, left, dropcap, word_end, lyric_s
     direct_done = insert_direct_system(path, width, lyric_scale)
     if not (direct_done) then
       local fallback = (path:gsub("%.svg$", "")) .. ".fallback.pdf"
-      local lyric = nil
-      if lyric_scale and lyric_scale ~= 1 then
-        local handle = io.open(path, "rb")
-        local svg_text = handle and handle:read("*a")
-        if handle then
-          handle:close()
+      if not (file_exists(fallback)) then
+        local lyric = nil
+        if lyric_scale and lyric_scale ~= 1 then
+          local handle = io.open(path, "rb")
+          local svg_text = handle and handle:read("*a")
+          if handle then
+            handle:close()
+          end
+          if svg_text then
+            lyric = {
+              scale = lyric_scale,
+              sentinel = gabc_pdf.sentinel_for(svg_text)
+            }
+          end
         end
-        if svg_text then
-          lyric = {
-            scale = lyric_scale,
-            sentinel = gabc_pdf.sentinel_for(svg_text)
-          }
-        end
+        convert_pdf(path, fallback, lyric)
       end
-      convert_pdf(path, fallback, lyric)
       path = fallback
     end
   end

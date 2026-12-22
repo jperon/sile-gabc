@@ -569,20 +569,145 @@ local supported_tags = {
   tspan = true,
   image = true
 }
-M.parse = function(source)
+M.bounds_of_points = function(points)
+  local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+  for _index_0 = 1, #points do
+    local point = points[_index_0]
+    local x, y = point[1], point[2]
+    if x < x0 then
+      x0 = x
+    end
+    if y < y0 then
+      y0 = y
+    end
+    if x > x1 then
+      x1 = x
+    end
+    if y > y1 then
+      y1 = y
+    end
+  end
+  if x0 == math.huge then
+    return nil
+  end
+  return {
+    x0 = x0,
+    y0 = y0,
+    x1 = x1,
+    y1 = y1
+  }
+end
+M.subpath_bounds = function(subpaths)
+  local points = { }
+  for _index_0 = 1, #subpaths do
+    local subpath = subpaths[_index_0]
+    for _index_1 = 1, #subpath do
+      local segment = subpath[_index_1]
+      if segment.x ~= nil then
+        points[#points + 1] = {
+          segment.x,
+          segment.y
+        }
+      end
+      if segment.x1 ~= nil then
+        points[#points + 1] = {
+          segment.x1,
+          segment.y1
+        }
+      end
+      if segment.x2 ~= nil then
+        points[#points + 1] = {
+          segment.x2,
+          segment.y2
+        }
+      end
+    end
+  end
+  return M.bounds_of_points(points)
+end
+M.union_bounds = function(a, b)
+  if not (b) then
+    return a
+  end
+  if not (a) then
+    return b
+  end
+  return {
+    x0 = math.min(a.x0, b.x0),
+    y0 = math.min(a.y0, b.y0),
+    x1 = math.max(a.x1, b.x1),
+    y1 = math.max(a.y1, b.y1)
+  }
+end
+M.transform_bounds = function(matrix, bounds)
+  if not (bounds) then
+    return nil
+  end
+  local points = { }
+  local _list_0 = {
+    bounds.x0,
+    bounds.x1
+  }
+  for _index_0 = 1, #_list_0 do
+    local x = _list_0[_index_0]
+    local _list_1 = {
+      bounds.y0,
+      bounds.y1
+    }
+    for _index_1 = 1, #_list_1 do
+      local y = _list_1[_index_1]
+      points[#points + 1] = {
+        matrix.a * x + matrix.c * y + matrix.e,
+        matrix.b * x + matrix.d * y + matrix.f
+      }
+    end
+  end
+  return M.bounds_of_points(points)
+end
+M.bounds_intersect = function(bounds, left, top, right, bottom)
+  return bounds.x1 >= left and bounds.x0 <= right and bounds.y1 >= top and bounds.y0 <= bottom
+end
+local def_bounds
+def_bounds = function(document, id)
+  local cached = document.def_bounds[id]
+  if cached ~= nil then
+    return cached
+  end
+  local bounds = nil
+  local def = document.defs[id]
+  if def then
+    local collect = nil
+    collect = function(node, matrix)
+      local _list_0 = node.children
+      for _index_0 = 1, #_list_0 do
+        local child = _list_0[_index_0]
+        if child.tag == "path" then
+          local subpaths = M.parse_path(child.attrs.d or "")
+          local piece = M.transform_bounds(matrix, M.subpath_bounds(subpaths))
+          bounds = M.union_bounds(bounds, piece)
+        elseif child.tag == "g" then
+          local inner = M.parse_transform(child.attrs.transform)
+          if inner then
+            collect(child, M.multiply(matrix, inner))
+          end
+        end
+      end
+    end
+    collect(def, (M.parse_transform(def.attrs.transform) or M.identity()))
+  end
+  document.def_bounds[id] = bounds or false
+  return bounds
+end
+M.parse_document = function(source)
   local root, err = M.parse_xml(source)
   if not (root) then
     return nil, err
   end
-  local minx, miny = 0, 0
-  if root.attrs.viewBox then
-    local vx, vy = root.attrs.viewBox:match("([%-%d%.]+)%s+([%-%d%.]+)")
-    minx, miny = tonumber(vx) or 0, tonumber(vy) or 0
-  end
-  local result = {
+  local document = {
     width = tonumber(root.attrs.width),
     height = tonumber(root.attrs.height),
     defs = { },
+    def_bounds = { },
     ops = { }
   }
   local unsupported = nil
@@ -606,7 +731,7 @@ M.parse = function(source)
       for _index_0 = 1, #_list_0 do
         local child = _list_0[_index_0]
         if child.attrs.id then
-          result.defs[child.attrs.id] = child
+          document.defs[child.attrs.id] = child
         end
       end
       return 
@@ -624,41 +749,75 @@ M.parse = function(source)
         return 
       end
       local href = (node.attrs["xlink:href"] or node.attrs.href or ""):gsub("^#", "")
-      result.ops[#result.ops + 1] = {
+      local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+      local bounds = def_bounds(document, href)
+      if bounds then
+        bounds = M.transform_bounds(here, {
+          x0 = bounds.x0 + x,
+          y0 = bounds.y0 + y,
+          x1 = bounds.x1 + x,
+          y1 = bounds.y1 + y
+        })
+      end
+      document.ops[#document.ops + 1] = {
         kind = "use",
         id = href,
-        x = tonumber(node.attrs.x) or 0,
-        y = tonumber(node.attrs.y) or 0,
-        ctm = M.multiply(here, use_matrix)
+        x = x,
+        y = y,
+        ctm = M.multiply(here, use_matrix),
+        bounds = bounds
       }
     elseif node.tag == "path" then
-      result.ops[#result.ops + 1] = {
+      local subpaths = M.parse_path(node.attrs.d or "")
+      document.ops[#document.ops + 1] = {
         kind = "path",
         d = node.attrs.d or "",
         fill = node.attrs.fill or "black",
         fill_rule = node.attrs["fill-rule"],
-        ctm = here
+        ctm = here,
+        subpaths = subpaths,
+        bounds = M.transform_bounds(here, M.subpath_bounds(subpaths))
       }
     elseif node.tag == "rect" then
-      result.ops[#result.ops + 1] = {
+      local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+      local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+      document.ops[#document.ops + 1] = {
         kind = "rect",
-        x = tonumber(node.attrs.x) or 0,
-        y = tonumber(node.attrs.y) or 0,
-        width = tonumber(node.attrs.width) or 0,
-        height = tonumber(node.attrs.height) or 0,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
         fill = node.attrs.fill or "black",
-        ctm = here
+        ctm = here,
+        bounds = M.transform_bounds(here, {
+          x0 = x,
+          y0 = y,
+          x1 = x + width,
+          y1 = y + height
+        })
       }
     elseif node.tag == "line" then
-      result.ops[#result.ops + 1] = {
+      local x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
+      local x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
+      document.ops[#document.ops + 1] = {
         kind = "line",
-        x1 = tonumber(node.attrs.x1) or 0,
-        y1 = tonumber(node.attrs.y1) or 0,
-        x2 = tonumber(node.attrs.x2) or 0,
-        y2 = tonumber(node.attrs.y2) or 0,
+        x1 = x1,
+        y1 = y1,
+        x2 = x2,
+        y2 = y2,
         stroke = node.attrs.stroke or "black",
         stroke_width = tonumber(node.attrs["stroke-width"]) or 1,
-        ctm = here
+        ctm = here,
+        bounds = M.transform_bounds(here, M.bounds_of_points({
+          {
+            x1,
+            y1
+          },
+          {
+            x2,
+            y2
+          }
+        }))
       }
     elseif node.tag == "image" then
       local href = node.attrs["xlink:href"] or node.attrs.href
@@ -666,14 +825,22 @@ M.parse = function(source)
         unsupported = "image without a PNG data URI"
         return 
       end
-      result.ops[#result.ops + 1] = {
+      local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+      local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+      document.ops[#document.ops + 1] = {
         kind = "image",
         href = href,
-        x = tonumber(node.attrs.x) or 0,
-        y = tonumber(node.attrs.y) or 0,
-        width = tonumber(node.attrs.width) or 0,
-        height = tonumber(node.attrs.height) or 0,
-        ctm = here
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        ctm = here,
+        bounds = M.transform_bounds(here, {
+          x0 = x,
+          y0 = y,
+          x1 = x + width,
+          y1 = y + height
+        })
       }
     elseif node.tag == "text" then
       if not (M.is_translation(here)) then
@@ -688,14 +855,13 @@ M.parse = function(source)
           local child = _list_0[_index_0]
           if child.tag == "tspan" then
             local style = child.attrs.style or inherited.style or ""
-            local span = {
+            spans[#spans + 1] = {
               text = child.text,
               style = style,
               x = tonumber(child.attrs.x),
               dy = child.attrs.dy,
               class = child.attrs.class or ""
             }
-            spans[#spans + 1] = span
             collect(child, inherited)
           elseif child.tag == "text" or child.tag == "g" then
             collect(child, inherited)
@@ -710,33 +876,95 @@ M.parse = function(source)
       if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6 then
         return 
       end
-      result.ops[#result.ops + 1] = {
+      local size = tonumber(node.attrs["font-size"]) or 12
+      local length = 0
+      for _index_0 = 1, #spans do
+        local span = spans[_index_0]
+        length = length + #span.text
+      end
+      document.ops[#document.ops + 1] = {
         kind = "text",
         x = text_x,
         y = text_y,
         anchor = node.attrs["text-anchor"] or "start",
         family = node.attrs["font-family"] or "",
-        size = tonumber(node.attrs["font-size"]) or 12,
+        size = size,
         style = node.attrs.style or "",
         class = node.attrs.class or "",
         letter_spacing = tonumber(node.attrs["letter-spacing"]) or 0,
         spans = spans,
-        ctm = here
+        ctm = here,
+        bounds = {
+          x0 = origin_x - size,
+          y0 = origin_y - 1.5 * size,
+          x1 = origin_x + (length + 1) * size,
+          y1 = origin_y + 0.8 * size
+        }
       }
     end
   end
-  walk(root, {
-    a = 1,
-    b = 0,
-    c = 0,
-    d = 1,
-    e = -minx,
-    f = -miny
-  })
+  walk(root, M.identity())
   if unsupported then
     return nil, unsupported
   end
-  return result
+  return document
+end
+M.viewbox = function(source)
+  local head = (source or ""):match("<svg[^>]*>")
+  if not (head) then
+    return {
+      minx = 0,
+      miny = 0,
+      width = 0,
+      height = 0
+    }
+  end
+  local minx, miny, width, height = 0, 0, nil, nil
+  local viewbox = head:match('viewBox="([^"]+)"')
+  if viewbox then
+    minx, miny, width, height = viewbox:match("([%-%d%.eE]+)%s+([%-%d%.eE]+)%s+([%-%d%.eE]+)%s+([%-%d%.eE]+)")
+    minx, miny = tonumber(minx) or 0, tonumber(miny) or 0
+    width, height = tonumber(width), tonumber(height)
+  end
+  width = width or tonumber(head:match('width="([%d%.]+)"'))
+  height = height or tonumber(head:match('height="([%d%.]+)"'))
+  return {
+    minx = minx,
+    miny = miny,
+    width = width or 0,
+    height = height or 0
+  }
+end
+M.select = function(document, minx, miny, width, height, margin)
+  margin = margin or 8
+  local left, top = minx - margin, miny - margin
+  local right, bottom = minx + width + margin, miny + height + margin
+  local selected = { }
+  local _list_0 = document.ops
+  for _index_0 = 1, #_list_0 do
+    local op = _list_0[_index_0]
+    if not op.bounds or M.bounds_intersect(op.bounds, left, top, right, bottom) then
+      selected[#selected + 1] = op
+    end
+  end
+  return selected
+end
+M.parse = function(source)
+  local document, err = M.parse_document(source)
+  if not (document) then
+    return nil, err
+  end
+  local window = M.viewbox(source)
+  return {
+    width = document.width,
+    height = document.height,
+    minx = window.minx,
+    miny = window.miny,
+    window_width = window.width,
+    window_height = window.height,
+    defs = document.defs,
+    ops = M.select(document, window.minx, window.miny, window.width, window.height)
+  }
 end
 M.is_nabc = function(id)
   return ((id or ""):match("^Nabc%-")) ~= nil

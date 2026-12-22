@@ -154,6 +154,32 @@ describe "gabc_svg.parse", ->
       parsed = assert svg.parse '<svg><image xlink:href="data:image/png;base64,AAAA" x="1" y="2" width="3" height="4"/></svg>'
       assert.are.equal "image", parsed.ops[1].kind
 
+describe "gabc_svg.select", ->
+   it "keeps only the operations touching the slice window", ->
+      source = '<svg width="100" height="50" viewBox="0 0 100 50">' ..
+         '<g transform="translate(0,10)"><rect x="1" y="1" width="5" height="5"/></g>' ..
+         '<g transform="translate(0,200)"><rect x="1" y="1" width="5" height="5"/></g>' ..
+         '<g transform="translate(0,300)"><text x="1" y="1">loin</text></g>' ..
+         '</svg>'
+      parsed = assert svg.parse source
+      assert.are.equal 1, #parsed.ops
+      assert.are.equal "rect", parsed.ops[1].kind
+      assert.are.equal 10, parsed.ops[1].ctm.f
+
+   it "keeps an element straddling the window edge", ->
+      -- starts above the window and reaches into it
+      source = '<svg width="100" height="50" viewBox="0 0 100 50">' ..
+         '<rect x="1" y="-8" width="5" height="20"/></svg>'
+      parsed = assert svg.parse source
+      assert.are.equal 1, #parsed.ops
+
+   it "reads the viewBox window", ->
+      window = svg.viewbox '<svg width="400" height="65" viewBox="0 120 400 65">'
+      assert.are.equal 0, window.minx
+      assert.are.equal 120, window.miny
+      assert.are.equal 400, window.width
+      assert.are.equal 65, window.height
+
 describe "gabc_svg.is_nabc", ->
    it "recognizes the NABC glyph corpus", ->
       assert.is_true svg.is_nabc "Nabc-gregall-ta"

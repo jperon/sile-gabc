@@ -362,22 +362,90 @@ supported_tags = {
    line: true, text: true, tspan: true, image: true
 }
 
--- Walk the tree with the current transform and collect the drawing
--- operations in document order. Defs are gathered by id for the glyph font.
-M.parse = (source) ->
+-- Axis-aligned box { x0, y0, x1, y1 } of points { { x, y }, ... }, nil if none.
+M.bounds_of_points = (points) ->
+   x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+   for point in *points
+      x, y = point[1], point[2]
+      x0 = x if x < x0
+      y0 = y if y < y0
+      x1 = x if x > x1
+      y1 = y if y > y1
+   return nil if x0 == math.huge
+   { x0: x0, y0: y0, x1: x1, y1: y1 }
+
+-- Box of parsed path segments (control points included: conservative).
+M.subpath_bounds = (subpaths) ->
+   points = {}
+   for subpath in *subpaths
+      for segment in *subpath
+         if segment.x != nil
+            points[#points + 1] = { segment.x, segment.y }
+         if segment.x1 != nil
+            points[#points + 1] = { segment.x1, segment.y1 }
+         if segment.x2 != nil
+            points[#points + 1] = { segment.x2, segment.y2 }
+   M.bounds_of_points points
+
+M.union_bounds = (a, b) ->
+   return a unless b
+   return b unless a
+   {
+      x0: math.min(a.x0, b.x0)
+      y0: math.min(a.y0, b.y0)
+      x1: math.max(a.x1, b.x1)
+      y1: math.max(a.y1, b.y1)
+   }
+
+M.transform_bounds = (matrix, bounds) ->
+   return nil unless bounds
+   points = {}
+   for x in *{ bounds.x0, bounds.x1 }
+      for y in *{ bounds.y0, bounds.y1 }
+         points[#points + 1] = {
+            matrix.a * x + matrix.c * y + matrix.e
+            matrix.b * x + matrix.d * y + matrix.f
+         }
+   M.bounds_of_points points
+
+M.bounds_intersect = (bounds, left, top, right, bottom) ->
+   bounds.x1 >= left and bounds.x0 <= right and
+      bounds.y1 >= top and bounds.y0 <= bottom
+
+-- Box of one glyph definition, in the definition's own coordinates (its
+-- transform applied), cached per document. nil for an empty definition.
+def_bounds = (document, id) ->
+   cached = document.def_bounds[id]
+   return cached if cached ~= nil
+   bounds = nil
+   def = document.defs[id]
+   if def
+      collect = nil
+      collect = (node, matrix) ->
+         for child in *node.children
+            if child.tag == "path"
+               subpaths = M.parse_path child.attrs.d or ""
+               piece = M.transform_bounds matrix, M.subpath_bounds(subpaths)
+               bounds = M.union_bounds bounds, piece
+            elseif child.tag == "g"
+               inner = M.parse_transform child.attrs.transform
+               collect child, M.multiply(matrix, inner) if inner
+      collect def, (M.parse_transform(def.attrs.transform) or M.identity())
+   document.def_bounds[id] = bounds or false
+   bounds
+
+-- Read the whole SVG once into the drawing operations of the score, with
+-- their boxes in the file's own coordinates. Every slice of a piece holds
+-- the same operations and differs only by its viewBox, so this is the part
+-- worth caching (see init.moon): M.select then keeps the window.
+M.parse_document = (source) ->
    root, err = M.parse_xml source
    return nil, err unless root
-   -- The slice keeps the score's coordinates and clips them with its
-   -- viewBox: everything is drawn in viewBox-local coordinates, like an
-   -- inserted image of the slice.
-   minx, miny = 0, 0
-   if root.attrs.viewBox
-      vx, vy = root.attrs.viewBox\match "([%-%d%.]+)%s+([%-%d%.]+)"
-      minx, miny = tonumber(vx) or 0, tonumber(vy) or 0
-   result = {
+   document = {
       width: tonumber root.attrs.width
       height: tonumber root.attrs.height
       defs: {}
+      def_bounds: {}
       ops: {}
    }
    unsupported = nil
@@ -395,7 +463,7 @@ M.parse = (source) ->
       if node.tag == "defs"
          for child in *node.children
             if child.attrs.id
-               result.defs[child.attrs.id] = child
+               document.defs[child.attrs.id] = child
          return
       if node.tag == "g" or node.tag == "svg"
          for child in *node.children
@@ -406,53 +474,58 @@ M.parse = (source) ->
             unsupported = "use transform '" .. tostring(node.attrs.transform) .. "'"
             return
          href = (node.attrs["xlink:href"] or node.attrs.href or "")\gsub "^#", ""
-         result.ops[#result.ops + 1] = {
-            kind: "use", id: href
-            x: tonumber(node.attrs.x) or 0
-            y: tonumber(node.attrs.y) or 0
+         x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+         bounds = def_bounds document, href
+         if bounds
+            bounds = M.transform_bounds here, {
+               x0: bounds.x0 + x, y0: bounds.y0 + y
+               x1: bounds.x1 + x, y1: bounds.y1 + y
+            }
+         document.ops[#document.ops + 1] = {
+            kind: "use", id: href, x: x, y: y
             ctm: M.multiply here, use_matrix
+            bounds: bounds
          }
       elseif node.tag == "path"
-         result.ops[#result.ops + 1] = {
+         subpaths = M.parse_path node.attrs.d or ""
+         document.ops[#document.ops + 1] = {
             kind: "path", d: node.attrs.d or ""
             fill: node.attrs.fill or "black"
             fill_rule: node.attrs["fill-rule"]
             ctm: here
+            subpaths: subpaths
+            bounds: M.transform_bounds(here, M.subpath_bounds(subpaths))
          }
       elseif node.tag == "rect"
-         result.ops[#result.ops + 1] = {
-            kind: "rect"
-            x: tonumber(node.attrs.x) or 0
-            y: tonumber(node.attrs.y) or 0
-            width: tonumber(node.attrs.width) or 0
-            height: tonumber(node.attrs.height) or 0
+         x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+         width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+         document.ops[#document.ops + 1] = {
+            kind: "rect", x: x, y: y, width: width, height: height
             fill: node.attrs.fill or "black"
             ctm: here
+            bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
          }
       elseif node.tag == "line"
-         result.ops[#result.ops + 1] = {
-            kind: "line"
-            x1: tonumber(node.attrs.x1) or 0
-            y1: tonumber(node.attrs.y1) or 0
-            x2: tonumber(node.attrs.x2) or 0
-            y2: tonumber(node.attrs.y2) or 0
+         x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
+         x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
+         document.ops[#document.ops + 1] = {
+            kind: "line", x1: x1, y1: y1, x2: x2, y2: y2
             stroke: node.attrs.stroke or "black"
             stroke_width: tonumber(node.attrs["stroke-width"]) or 1
             ctm: here
+            bounds: M.transform_bounds here, M.bounds_of_points { { x1, y1 }, { x2, y2 } }
          }
       elseif node.tag == "image"
          href = node.attrs["xlink:href"] or node.attrs.href
          unless href and href\match "^data:image/png;base64,"
             unsupported = "image without a PNG data URI"
             return
-         result.ops[#result.ops + 1] = {
-            kind: "image"
-            href: href
-            x: tonumber(node.attrs.x) or 0
-            y: tonumber(node.attrs.y) or 0
-            width: tonumber(node.attrs.width) or 0
-            height: tonumber(node.attrs.height) or 0
+         x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+         width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+         document.ops[#document.ops + 1] = {
+            kind: "image", href: href, x: x, y: y, width: width, height: height
             ctm: here
+            bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
          }
       elseif node.tag == "text"
          unless M.is_translation here
@@ -464,47 +537,101 @@ M.parse = (source) ->
             for child in *element.children
                if child.tag == "tspan"
                   style = child.attrs.style or inherited.style or ""
-                  span = {
+                  spans[#spans + 1] = {
                      text: child.text
                      style: style
                      x: tonumber child.attrs.x
                      dy: child.attrs.dy
                      class: child.attrs.class or ""
                   }
-                  spans[#spans + 1] = span
                   collect child, inherited
                elseif child.tag == "text" or child.tag == "g"
                   collect child, inherited
          collect node, {}
          text_x = tonumber(node.attrs.x) or 0
          text_y = tonumber(node.attrs.y) or 0
+         origin_x = here.a * text_x + here.c * text_y + here.e
+         origin_y = here.b * text_x + here.d * text_y + here.f
          -- The engine emits 2^53-1 as "no position" for a repeated directive:
          -- rsvg clips it far off the page, and drawing it would overflow
          -- libtexpdf's fixed point coordinates.
-         origin_x = here.a * text_x + here.c * text_y + here.e
-         origin_y = here.b * text_x + here.d * text_y + here.f
          return if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6
-         result.ops[#result.ops + 1] = {
+         size = tonumber(node.attrs["font-size"]) or 12
+         length = 0
+         for span in *spans
+            length += #span.text
+         document.ops[#document.ops + 1] = {
             kind: "text"
             x: text_x
             y: text_y
             anchor: node.attrs["text-anchor"] or "start"
             family: node.attrs["font-family"] or ""
-            size: tonumber(node.attrs["font-size"]) or 12
+            size: size
             style: node.attrs.style or ""
             class: node.attrs.class or ""
             letter_spacing: tonumber(node.attrs["letter-spacing"]) or 0
             spans: spans
             ctm: here
+            -- Conservative: full glyph box, the whole text to the right
+            -- (anchor start), one em of margin for accents and jambages.
+            bounds: {
+               x0: origin_x - size
+               y0: origin_y - 1.5 * size
+               x1: origin_x + (length + 1) * size
+               y1: origin_y + 0.8 * size
+            }
          }
-      -- Anything else inside a known container is walked by its parent.
-   walk root, { a: 1, b: 0, c: 0, d: 1, e: -minx, f: -miny }
+   walk root, M.identity()
    return nil, unsupported if unsupported
-   result
+   document
+
+-- The slice's viewBox window { minx, miny, width, height } (the file's own
+-- coordinates), read from the root tag without parsing the whole SVG.
+M.viewbox = (source) ->
+   head = (source or "")\match "<svg[^>]*>"
+   return { minx: 0, miny: 0, width: 0, height: 0 } unless head
+   minx, miny, width, height = 0, 0, nil, nil
+   viewbox = head\match 'viewBox="([^"]+)"'
+   if viewbox
+      minx, miny, width, height = viewbox\match(
+         "([%-%d%.eE]+)%s+([%-%d%.eE]+)%s+([%-%d%.eE]+)%s+([%-%d%.eE]+)")
+      minx, miny = tonumber(minx) or 0, tonumber(miny) or 0
+      width, height = tonumber(width), tonumber(height)
+   width = width or tonumber(head\match 'width="([%d%.]+)"')
+   height = height or tonumber(head\match 'height="([%d%.]+)"')
+   { minx: minx, miny: miny, width: width or 0, height: height or 0 }
+
+-- The operations touching a window, in document order. An element whose box
+-- does not reach the window (with a margin for what straddles it) is left
+-- out: the engine's slices all hold the whole score.
+M.select = (document, minx, miny, width, height, margin) ->
+   margin = margin or 8
+   left, top = minx - margin, miny - margin
+   right, bottom = minx + width + margin, miny + height + margin
+   selected = {}
+   for op in *document.ops
+      if not op.bounds or M.bounds_intersect(op.bounds, left, top, right, bottom)
+         selected[#selected + 1] = op
+   selected
+
+-- One slice: its document and the operations of its window.
+M.parse = (source) ->
+   document, err = M.parse_document source
+   return nil, err unless document
+   window = M.viewbox source
+   {
+      width: document.width
+      height: document.height
+      minx: window.minx
+      miny: window.miny
+      window_width: window.width
+      window_height: window.height
+      defs: document.defs
+      ops: M.select document, window.minx, window.miny, window.width, window.height
+   }
 
 -- Whether an id belongs to the NABC glyph corpus (drawn from a different
 -- font-data set; the direct renderer leaves those slices to rsvg).
 M.is_nabc = (id) -> ((id or "")\match "^Nabc%-") != nil
 
 M
-
