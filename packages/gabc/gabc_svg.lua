@@ -1,3 +1,4 @@
+local gabc_pdf = require("gabc_pdf")
 local M = { }
 M.identity = function()
   return {
@@ -123,10 +124,9 @@ tokenize_path = function(d)
       tokens[#tokens + 1] = char
       position = position + 1
     else
-      local rest = d:sub(position)
-      local number = rest:match("^[-+]?%d*%.?%d+[eE][-+]?%d+") or rest:match("^[-+]?%d*%.?%d+") or rest:match("^[-+]?%d+%.?")
+      local number = d:match("^[-+]?%d*%.?%d+[eE][-+]?%d+", position) or d:match("^[-+]?%d*%.?%d+", position) or d:match("^[-+]?%d+%.?", position)
       if not (number) then
-        return nil, "bad path number near '" .. rest:sub(1, 12) .. "'"
+        return nil, "bad path number near '" .. d:sub(position, position + 11) .. "'"
       end
       tokens[#tokens + 1] = tonumber(number)
       position = position + #number
@@ -427,6 +427,19 @@ M.parse_path = function(d)
   end
   return subpaths
 end
+local utf8_char
+utf8_char = function(code)
+  if code < 0x80 then
+    return string.char(code)
+  end
+  if code < 0x800 then
+    return string.char(0xC0 + math.floor(code / 64), 0x80 + code % 64)
+  end
+  if code < 0x10000 then
+    return string.char(0xE0 + math.floor(code / 4096), 0x80 + math.floor(code / 64) % 64, 0x80 + code % 64)
+  end
+  return string.char(0xF0 + math.floor(code / 262144), 0x80 + math.floor(code / 4096) % 64, 0x80 + math.floor(code / 64) % 64, 0x80 + code % 64)
+end
 M.decode_entities = function(text)
   if not (text and text:find("&", 1, true)) then
     return text
@@ -449,15 +462,67 @@ M.decode_entities = function(text)
     end
     local hex = entity:match("^#x(%x+)$")
     if hex then
-      return string.char(tonumber(hex, 16))
+      return utf8_char(tonumber(hex, 16))
     end
     local decimal = entity:match("^#(%d+)$")
     if decimal then
-      return string.char(tonumber(decimal))
+      return utf8_char(tonumber(decimal))
     end
     return "&" .. entity .. ";"
   end)
 end
+local BLACK = {
+  0,
+  0,
+  0
+}
+local sentinel_colors = { }
+local _list_0 = gabc_pdf.SENTINELS
+for _index_0 = 1, #_list_0 do
+  local sentinel = _list_0[_index_0]
+  sentinel_colors[sentinel] = true
+end
+local parse_color
+parse_color = function(text)
+  text = (text or ""):match("^%s*(.-)%s*$")
+  if text == "none" or text == "transparent" then
+    return nil, true
+  end
+  if text == "" or text == "black" or text == "#000" or text == "#000000" or sentinel_colors[text] then
+    return BLACK, true
+  end
+  if text == "white" or text == "#fff" or text == "#ffffff" then
+    return {
+      255,
+      255,
+      255
+    }, true
+  end
+  local hex = text:match("^#(%x%x%x%x?%x?%x?)$")
+  if hex then
+    if #hex == 3 then
+      local r, g, b = hex:match("(%x)(%x)(%x)")
+      hex = r .. r .. g .. g .. b .. b
+    end
+    local rgb = gabc_pdf.hex_rgb("#" .. hex)
+    return {
+      rgb[1] * 255,
+      rgb[2] * 255,
+      rgb[3] * 255
+    }, true
+  end
+  local r, g, b = text:match("^rgb%(%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*%)$")
+  if r then
+    return {
+      tonumber(r),
+      tonumber(g),
+      tonumber(b)
+    }, true
+  end
+  return nil, false
+end
+M.parse_color = parse_color
+M.BLACK = BLACK
 M.parse_xml = function(source)
   local root = nil
   local stack = { }
@@ -494,29 +559,22 @@ M.parse_xml = function(source)
         _continue_0 = true
         break
       end
-      local gt = source:find(">", lt + 1, true)
-      if not (gt) then
-        return nil, "unterminated tag"
-      end
-      local quoted = source:sub(lt + 1, gt - 1)
-      if quoted:find('"', 1, true or quoted:find("'", 1, true)) then
-        gt = lt + 1
-        local quote = nil
-        while gt <= length do
-          local char = source:sub(gt, gt)
-          if quote then
-            if char == quote then
-              quote = nil
-            end
-          elseif char == '"' or char == "'" then
-            quote = char
-          elseif char == ">" then
-            break
-          end
-          gt = gt + 1
-        end
-        if gt > length then
+      local gt = nil
+      local scan = lt + 1
+      while not gt do
+        local found = source:find("[\"'>]", scan)
+        if not (found) then
           return nil, "unterminated tag"
+        end
+        local char = source:sub(found, found)
+        if char == ">" then
+          gt = found
+        else
+          local closing = source:find(char, found + 1, true)
+          if not (closing) then
+            return nil, "unterminated tag"
+          end
+          scan = closing + 1
         end
       end
       local raw = source:sub(lt + 1, gt - 1)
@@ -651,18 +709,18 @@ M.transform_bounds = function(matrix, bounds)
     return nil
   end
   local points = { }
-  local _list_0 = {
+  local _list_1 = {
     bounds.x0,
     bounds.x1
   }
-  for _index_0 = 1, #_list_0 do
-    local x = _list_0[_index_0]
-    local _list_1 = {
+  for _index_0 = 1, #_list_1 do
+    local x = _list_1[_index_0]
+    local _list_2 = {
       bounds.y0,
       bounds.y1
     }
-    for _index_1 = 1, #_list_1 do
-      local y = _list_1[_index_1]
+    for _index_1 = 1, #_list_2 do
+      local y = _list_2[_index_1]
       points[#points + 1] = {
         matrix.a * x + matrix.c * y + matrix.e,
         matrix.b * x + matrix.d * y + matrix.f
@@ -681,18 +739,25 @@ def_bounds = function(document, id)
     return cached
   end
   local bounds = nil
+  local error_message = nil
   local def = document.defs[id]
   if def then
     local collect = nil
     collect = function(node, matrix)
-      local _list_0 = node.children
-      for _index_0 = 1, #_list_0 do
-        local child = _list_0[_index_0]
+      local _list_1 = node.children
+      for _index_0 = 1, #_list_1 do
+        local child = _list_1[_index_0]
+        if error_message then
+          return 
+        end
         if child.tag == "path" then
           local data = child.attrs.d or ""
           local subpaths = document.paths[data]
           if not (subpaths) then
-            subpaths = M.parse_path(data)
+            subpaths, error_message = M.parse_path(data)
+            if not (subpaths) then
+              return 
+            end
             document.paths[data] = subpaths
           end
           local piece = M.transform_bounds(matrix, M.subpath_bounds(subpaths))
@@ -706,6 +771,9 @@ def_bounds = function(document, id)
       end
     end
     collect(def, (M.parse_transform(def.attrs.transform) or M.identity()))
+  end
+  if error_message then
+    return nil, error_message
   end
   document.def_bounds[id] = bounds or false
   return bounds
@@ -740,9 +808,9 @@ M.parse_document = function(source)
     end
     local here = M.multiply(ctm, local_matrix)
     if node.tag == "defs" then
-      local _list_0 = node.children
-      for _index_0 = 1, #_list_0 do
-        local child = _list_0[_index_0]
+      local _list_1 = node.children
+      for _index_0 = 1, #_list_1 do
+        local child = _list_1[_index_0]
         if child.attrs.id then
           document.defs[child.attrs.id] = child
         end
@@ -750,9 +818,9 @@ M.parse_document = function(source)
       return 
     end
     if node.tag == "g" or node.tag == "svg" then
-      local _list_0 = node.children
-      for _index_0 = 1, #_list_0 do
-        local child = _list_0[_index_0]
+      local _list_1 = node.children
+      for _index_0 = 1, #_list_1 do
+        local child = _list_1[_index_0]
         walk(child, here)
       end
     elseif node.tag == "use" then
@@ -763,7 +831,11 @@ M.parse_document = function(source)
       end
       local href = (node.attrs["xlink:href"] or node.attrs.href or ""):gsub("^#", "")
       local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-      local bounds = def_bounds(document, href)
+      local bounds, bounds_err = def_bounds(document, href)
+      if bounds_err then
+        unsupported = bounds_err
+        return 
+      end
       if bounds then
         bounds = M.transform_bounds(here, {
           x0 = bounds.x0 + x,
@@ -784,12 +856,16 @@ M.parse_document = function(source)
       local path_data = node.attrs.d or ""
       local subpaths = document.paths[path_data]
       if not (subpaths) then
-        subpaths = M.parse_path(path_data)
+        local path_err
+        subpaths, path_err = M.parse_path(path_data)
+        if not (subpaths) then
+          unsupported = path_err
+          return 
+        end
         document.paths[path_data] = subpaths
       end
       document.ops[#document.ops + 1] = {
         kind = "path",
-        d = node.attrs.d or "",
         fill = node.attrs.fill or "black",
         fill_rule = node.attrs["fill-rule"],
         ctm = here,
@@ -868,9 +944,9 @@ M.parse_document = function(source)
       local spans = { }
       local collect = nil
       collect = function(element, inherited)
-        local _list_0 = element.children
-        for _index_0 = 1, #_list_0 do
-          local child = _list_0[_index_0]
+        local _list_1 = element.children
+        for _index_0 = 1, #_list_1 do
+          local child = _list_1[_index_0]
           if child.tag == "tspan" then
             local style = child.attrs.style or inherited.style or ""
             spans[#spans + 1] = {
@@ -958,31 +1034,14 @@ M.select = function(document, minx, miny, width, height, margin)
   local left, top = minx - margin, miny - margin
   local right, bottom = minx + width + margin, miny + height + margin
   local selected = { }
-  local _list_0 = document.ops
-  for _index_0 = 1, #_list_0 do
-    local op = _list_0[_index_0]
+  local _list_1 = document.ops
+  for _index_0 = 1, #_list_1 do
+    local op = _list_1[_index_0]
     if not op.bounds or M.bounds_intersect(op.bounds, left, top, right, bottom) then
       selected[#selected + 1] = op
     end
   end
   return selected
-end
-M.parse = function(source)
-  local document, err = M.parse_document(source)
-  if not (document) then
-    return nil, err
-  end
-  local window = M.viewbox(source)
-  return {
-    width = document.width,
-    height = document.height,
-    minx = window.minx,
-    miny = window.miny,
-    window_width = window.width,
-    window_height = window.height,
-    defs = document.defs,
-    ops = M.select(document, window.minx, window.miny, window.width, window.height)
-  }
 end
 M.is_nabc = function(id)
   return ((id or ""):match("^Nabc%-")) ~= nil

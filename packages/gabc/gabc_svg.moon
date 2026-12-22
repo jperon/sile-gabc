@@ -11,6 +11,8 @@
 --
 -- Plain Lua, no SILE dependency: unit-tested under bare LuaJIT.
 
+gabc_pdf = require "gabc_pdf"
+
 M = {}
 
 -- Affine matrix { a, b, c, d, e, f }: x' = a x + c y + e, y' = b x + d y + f.
@@ -90,11 +92,11 @@ tokenize_path = (d) ->
          tokens[#tokens + 1] = char
          position += 1
       else
-         rest = d\sub position
-         number = rest\match("^[-+]?%d*%.?%d+[eE][-+]?%d+") or
-            rest\match("^[-+]?%d*%.?%d+") or rest\match("^[-+]?%d+%.?")
+         -- Anchored at `position`: no copy of the rest of the string.
+         number = d\match("^[-+]?%d*%.?%d+[eE][-+]?%d+", position) or
+            d\match("^[-+]?%d*%.?%d+", position) or d\match("^[-+]?%d+%.?", position)
          unless number
-            return nil, "bad path number near '" .. rest\sub(1, 12) .. "'"
+            return nil, "bad path number near '" .. d\sub(position, position + 11) .. "'"
          tokens[#tokens + 1] = tonumber number
          position += #number
    tokens
@@ -278,6 +280,18 @@ M.parse_path = (d) ->
 -- skipped. Returns the root node { tag, attrs, children, text }.
 
 -- XML entity decoding of text and attribute values.
+-- A Unicode code point as UTF-8 bytes (string.char only takes bytes).
+utf8_char = (code) ->
+   return string.char code if code < 0x80
+   if code < 0x800
+      return string.char 0xC0 + math.floor(code / 64), 0x80 + code % 64
+   if code < 0x10000
+      return string.char 0xE0 + math.floor(code / 4096),
+         0x80 + math.floor(code / 64) % 64, 0x80 + code % 64
+   string.char 0xF0 + math.floor(code / 262144),
+      0x80 + math.floor(code / 4096) % 64, 0x80 + math.floor(code / 64) % 64,
+      0x80 + code % 64
+
 M.decode_entities = (text) ->
    return text unless text and text\find "&", 1, true
    text\gsub "&(#?[%w]+);", (entity) ->
@@ -287,10 +301,40 @@ M.decode_entities = (text) ->
       return '"' if entity == "quot"
       return "'" if entity == "apos"
       hex = entity\match "^#x(%x+)$"
-      return string.char(tonumber(hex, 16)) if hex
+      return utf8_char(tonumber(hex, 16)) if hex
       decimal = entity\match "^#(%d+)$"
-      return string.char(tonumber(decimal)) if decimal
+      return utf8_char(tonumber(decimal)) if decimal
       "&" .. entity .. ";"
+
+-- Colour attribute to an RGB triplet and whether it is understood. nil for
+-- no paint ("none"); the lyric sentinel colours are drawn black, like the
+-- PDF rewrite of the rsvg path does.
+BLACK = { 0, 0, 0 }
+
+sentinel_colors = {}
+for sentinel in *gabc_pdf.SENTINELS
+   sentinel_colors[sentinel] = true
+
+parse_color = (text) ->
+   text = (text or "")\match "^%s*(.-)%s*$"
+   return nil, true if text == "none" or text == "transparent"
+   return BLACK, true if text == "" or text == "black" or text == "#000" or
+      text == "#000000" or sentinel_colors[text]
+   return { 255, 255, 255 }, true if text == "white" or text == "#fff" or
+      text == "#ffffff"
+   hex = text\match "^#(%x%x%x%x?%x?%x?)$"
+   if hex
+      if #hex == 3
+         r, g, b = hex\match "(%x)(%x)(%x)"
+         hex = r .. r .. g .. g .. b .. b
+      rgb = gabc_pdf.hex_rgb "#" .. hex
+      return { rgb[1] * 255, rgb[2] * 255, rgb[3] * 255 }, true
+   r, g, b = text\match "^rgb%(%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*%)$"
+   return { tonumber(r), tonumber(g), tonumber(b) }, true if r
+   nil, false
+
+M.parse_color = parse_color
+M.BLACK = BLACK
 
 M.parse_xml = (source) ->
    root = nil
@@ -315,25 +359,20 @@ M.parse_xml = (source) ->
          return nil, "unterminated declaration" unless closing
          position = closing + 2
          continue
-      -- Find the closing '>': the fast path takes the first one when the
-      -- tag holds no quoted '>' (an odd quote count before it means one is
-      -- inside a value: scan again, quote-aware).
-      gt = source\find ">", lt + 1, true
-      return nil, "unterminated tag" unless gt
-      quoted = source\sub(lt + 1, gt - 1)
-      if quoted\find '"', 1, true or quoted\find "'", 1, true
-         gt = lt + 1
-         quote = nil
-         while gt <= length
-            char = source\sub gt, gt
-            if quote
-               quote = nil if char == quote
-            elseif char == '"' or char == "'"
-               quote = char
-            elseif char == ">"
-               break
-            gt += 1
-         return nil, "unterminated tag" if gt > length
+      -- Find the closing '>', hopping from one delimiter to the next and
+      -- skipping quoted values (their '>' is not the end of the tag).
+      gt = nil
+      scan = lt + 1
+      while not gt
+         found = source\find "[\"'>]", scan
+         return nil, "unterminated tag" unless found
+         char = source\sub found, found
+         if char == ">"
+            gt = found
+         else
+            closing = source\find char, found + 1, true
+            return nil, "unterminated tag" unless closing
+            scan = closing + 1
       raw = source\sub lt + 1, gt - 1
       if raw\sub(1, 1) == "/"
          unless stack[#stack] and stack[#stack].tag == raw\sub(2)\match "^%s*([^%s]+)"
@@ -424,16 +463,20 @@ def_bounds = (document, id) ->
    cached = document.def_bounds[id]
    return cached if cached ~= nil
    bounds = nil
+   error_message = nil
    def = document.defs[id]
    if def
       collect = nil
       collect = (node, matrix) ->
          for child in *node.children
+            return if error_message
             if child.tag == "path"
                data = child.attrs.d or ""
                subpaths = document.paths[data]
                unless subpaths
-                  subpaths = M.parse_path data
+                  subpaths, error_message = M.parse_path data
+                  -- Never cache an error: another window would read it back.
+                  return unless subpaths
                   document.paths[data] = subpaths
                piece = M.transform_bounds matrix, M.subpath_bounds(subpaths)
                bounds = M.union_bounds bounds, piece
@@ -441,6 +484,7 @@ def_bounds = (document, id) ->
                inner = M.parse_transform child.attrs.transform
                collect child, M.multiply(matrix, inner) if inner
       collect def, (M.parse_transform(def.attrs.transform) or M.identity())
+   return nil, error_message if error_message
    document.def_bounds[id] = bounds or false
    bounds
 
@@ -486,7 +530,10 @@ M.parse_document = (source) ->
             return
          href = (node.attrs["xlink:href"] or node.attrs.href or "")\gsub "^#", ""
          x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-         bounds = def_bounds document, href
+         bounds, bounds_err = def_bounds document, href
+         if bounds_err
+            unsupported = bounds_err
+            return
          if bounds
             bounds = M.transform_bounds here, {
                x0: bounds.x0 + x, y0: bounds.y0 + y
@@ -503,10 +550,13 @@ M.parse_document = (source) ->
          path_data = node.attrs.d or ""
          subpaths = document.paths[path_data]
          unless subpaths
-            subpaths = M.parse_path path_data
+            subpaths, path_err = M.parse_path path_data
+            unless subpaths
+               unsupported = path_err
+               return
             document.paths[path_data] = subpaths
          document.ops[#document.ops + 1] = {
-            kind: "path", d: node.attrs.d or ""
+            kind: "path"
             fill: node.attrs.fill or "black"
             fill_rule: node.attrs["fill-rule"]
             ctm: here
@@ -630,22 +680,6 @@ M.select = (document, minx, miny, width, height, margin) ->
       if not op.bounds or M.bounds_intersect(op.bounds, left, top, right, bottom)
          selected[#selected + 1] = op
    selected
-
--- One slice: its document and the operations of its window.
-M.parse = (source) ->
-   document, err = M.parse_document source
-   return nil, err unless document
-   window = M.viewbox source
-   {
-      width: document.width
-      height: document.height
-      minx: window.minx
-      miny: window.miny
-      window_width: window.width
-      window_height: window.height
-      defs: document.defs
-      ops: M.select document, window.minx, window.miny, window.width, window.height
-   }
 
 -- Whether an id belongs to the NABC glyph corpus (drawn from a different
 -- font-data set; the direct renderer leaves those slices to rsvg).

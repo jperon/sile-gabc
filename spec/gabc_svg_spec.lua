@@ -1,4 +1,18 @@
 local svg = require("gabc_svg")
+local read_slice
+read_slice = function(source)
+  local document, err = svg.parse_document(source)
+  if not (document) then
+    return nil, err
+  end
+  local window = svg.viewbox(source)
+  return {
+    width = document.width,
+    height = document.height,
+    defs = document.defs,
+    ops = svg.select(document, window.minx, window.miny, window.width, window.height)
+  }
+end
 describe("gabc_svg.parse_transform", function()
   it("composes translate and scale in order", function()
     local m = svg.parse_transform("translate(10,20) scale(3)")
@@ -183,7 +197,7 @@ describe("gabc_svg.parse", function()
       </g>
    </svg>]]
   it("flattens the slice into drawing operations with their transforms", function()
-    local parsed = assert(svg.parse(slice))
+    local parsed = assert(read_slice(slice))
     assert.are.equal(100, parsed.width)
     assert.are.equal(50, parsed.height)
     local kinds = { }
@@ -207,36 +221,36 @@ describe("gabc_svg.parse", function()
     return assert.truthy(parsed.defs.Punctum)
   end)
   it("reports an unsupported element", function()
-    local result, err = svg.parse('<svg><circle cx="1"/></svg>')
+    local result, err = read_slice('<svg><circle cx="1"/></svg>')
     assert.is_nil(result)
     return assert.truthy(err:match("circle"))
   end)
   it("reports an image that is not a PNG data URI", function()
-    local result, err = svg.parse('<svg><image href="x.png" width="1" height="1"/></svg>')
+    local result, err = read_slice('<svg><image href="x.png" width="1" height="1"/></svg>')
     assert.is_nil(result)
     return assert.truthy(err:match("image"))
   end)
   it("reports text under a scaling transform", function()
-    local result, err = svg.parse('<svg><g transform="scale(2)"><text x="1">A</text></g></svg>')
+    local result, err = read_slice('<svg><g transform="scale(2)"><text x="1">A</text></g></svg>')
     assert.is_nil(result)
     return assert.truthy(err:match("text"))
   end)
   return it("accepts a PNG data URI image", function()
-    local parsed = assert(svg.parse('<svg><image xlink:href="data:image/png;base64,AAAA" x="1" y="2" width="3" height="4"/></svg>'))
+    local parsed = assert(read_slice('<svg><image xlink:href="data:image/png;base64,AAAA" x="1" y="2" width="3" height="4"/></svg>'))
     return assert.are.equal("image", parsed.ops[1].kind)
   end)
 end)
 describe("gabc_svg.select", function()
   it("keeps only the operations touching the slice window", function()
     local source = '<svg width="100" height="50" viewBox="0 0 100 50">' .. '<g transform="translate(0,10)"><rect x="1" y="1" width="5" height="5"/></g>' .. '<g transform="translate(0,200)"><rect x="1" y="1" width="5" height="5"/></g>' .. '<g transform="translate(0,300)"><text x="1" y="1">loin</text></g>' .. '</svg>'
-    local parsed = assert(svg.parse(source))
+    local parsed = assert(read_slice(source))
     assert.are.equal(1, #parsed.ops)
     assert.are.equal("rect", parsed.ops[1].kind)
     return assert.are.equal(10, parsed.ops[1].ctm.f)
   end)
   it("keeps an element straddling the window edge", function()
     local source = '<svg width="100" height="50" viewBox="0 0 100 50">' .. '<rect x="1" y="-8" width="5" height="20"/></svg>'
-    local parsed = assert(svg.parse(source))
+    local parsed = assert(read_slice(source))
     return assert.are.equal(1, #parsed.ops)
   end)
   return it("reads the viewBox window", function()
@@ -245,6 +259,66 @@ describe("gabc_svg.select", function()
     assert.are.equal(120, window.miny)
     assert.are.equal(400, window.width)
     return assert.are.equal(65, window.height)
+  end)
+end)
+describe("gabc_svg.decode_entities", function()
+  it("encodes code points as UTF-8", function()
+    assert.are.equal("é", svg.decode_entities("&#233;"))
+    assert.are.equal("é", svg.decode_entities("&#xE9;"))
+    assert.are.equal("€", svg.decode_entities("&#8364;"))
+    return assert.are.equal(4, #svg.decode_entities("&#x1F600;"))
+  end)
+  return it("keeps the named entities and leaves unknown ones alone", function()
+    assert.are.equal("a&b<c>", svg.decode_entities("a&amp;b&lt;c&gt;"))
+    return assert.are.equal("&nope;", svg.decode_entities("&nope;"))
+  end)
+end)
+describe("gabc_svg.parse_color", function()
+  it("draws a lyric sentinel as pure black", function()
+    local color, known = svg.parse_color("#010203")
+    assert.is_true(known)
+    return assert.are.same({
+      0,
+      0,
+      0
+    }, color)
+  end)
+  it("reads hex and rgb colours", function()
+    assert.are.same({
+      221,
+      0,
+      0
+    }, svg.parse_color("#d00"))
+    assert.are.same({
+      0,
+      0,
+      255
+    }, svg.parse_color("#0000ff"))
+    return assert.are.same({
+      1,
+      2,
+      3
+    }, svg.parse_color("rgb(1, 2, 3)"))
+  end)
+  return it("reports no paint and unknown colours", function()
+    local color, known = svg.parse_color("none")
+    assert.is_nil(color)
+    assert.is_true(known)
+    color, known = svg.parse_color("chartreuse")
+    assert.is_nil(color)
+    return assert.is_false(known)
+  end)
+end)
+describe("gabc_svg.parse_document", function()
+  it("refuses a piece with an unreadable path", function()
+    local result, err = svg.parse_document('<svg width="10" height="10"><path d="M0 0 X"/></svg>')
+    assert.is_nil(result)
+    return assert.truthy(err:match("bad path number"))
+  end)
+  return it("refuses a piece whose glyph definition has an unreadable path", function()
+    local result, err = svg.parse_document('<svg width="10" height="10">' .. '<defs><g id="A"><path d="M0 0 X"/></g></defs><use xlink:href="#A"/></svg>')
+    assert.is_nil(result)
+    return assert.truthy(err:match("bad path number"))
   end)
 end)
 return describe("gabc_svg.is_nabc", function()

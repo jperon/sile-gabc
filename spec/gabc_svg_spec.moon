@@ -3,6 +3,19 @@
 
 svg = require "gabc_svg"
 
+-- What the package uses: the whole document, its window and the operations
+-- of that window.
+read_slice = (source) ->
+   document, err = svg.parse_document source
+   return nil, err unless document
+   window = svg.viewbox source
+   {
+      width: document.width
+      height: document.height
+      defs: document.defs
+      ops: svg.select document, window.minx, window.miny, window.width, window.height
+   }
+
 describe "gabc_svg.parse_transform", ->
    it "composes translate and scale in order", ->
       m = svg.parse_transform "translate(10,20) scale(3)"
@@ -118,7 +131,7 @@ describe "gabc_svg.parse", ->
    </svg>]]
 
    it "flattens the slice into drawing operations with their transforms", ->
-      parsed = assert svg.parse slice
+      parsed = assert read_slice slice
       assert.are.equal 100, parsed.width
       assert.are.equal 50, parsed.height
       kinds = {}
@@ -136,22 +149,22 @@ describe "gabc_svg.parse", ->
       assert.truthy parsed.defs.Punctum
 
    it "reports an unsupported element", ->
-      result, err = svg.parse '<svg><circle cx="1"/></svg>'
+      result, err = read_slice '<svg><circle cx="1"/></svg>'
       assert.is_nil result
       assert.truthy err\match "circle"
 
    it "reports an image that is not a PNG data URI", ->
-      result, err = svg.parse '<svg><image href="x.png" width="1" height="1"/></svg>'
+      result, err = read_slice '<svg><image href="x.png" width="1" height="1"/></svg>'
       assert.is_nil result
       assert.truthy err\match "image"
 
    it "reports text under a scaling transform", ->
-      result, err = svg.parse '<svg><g transform="scale(2)"><text x="1">A</text></g></svg>'
+      result, err = read_slice '<svg><g transform="scale(2)"><text x="1">A</text></g></svg>'
       assert.is_nil result
       assert.truthy err\match "text"
 
    it "accepts a PNG data URI image", ->
-      parsed = assert svg.parse '<svg><image xlink:href="data:image/png;base64,AAAA" x="1" y="2" width="3" height="4"/></svg>'
+      parsed = assert read_slice '<svg><image xlink:href="data:image/png;base64,AAAA" x="1" y="2" width="3" height="4"/></svg>'
       assert.are.equal "image", parsed.ops[1].kind
 
 describe "gabc_svg.select", ->
@@ -161,7 +174,7 @@ describe "gabc_svg.select", ->
          '<g transform="translate(0,200)"><rect x="1" y="1" width="5" height="5"/></g>' ..
          '<g transform="translate(0,300)"><text x="1" y="1">loin</text></g>' ..
          '</svg>'
-      parsed = assert svg.parse source
+      parsed = assert read_slice source
       assert.are.equal 1, #parsed.ops
       assert.are.equal "rect", parsed.ops[1].kind
       assert.are.equal 10, parsed.ops[1].ctm.f
@@ -170,7 +183,7 @@ describe "gabc_svg.select", ->
       -- starts above the window and reaches into it
       source = '<svg width="100" height="50" viewBox="0 0 100 50">' ..
          '<rect x="1" y="-8" width="5" height="20"/></svg>'
-      parsed = assert svg.parse source
+      parsed = assert read_slice source
       assert.are.equal 1, #parsed.ops
 
    it "reads the viewBox window", ->
@@ -179,6 +192,48 @@ describe "gabc_svg.select", ->
       assert.are.equal 120, window.miny
       assert.are.equal 400, window.width
       assert.are.equal 65, window.height
+
+describe "gabc_svg.decode_entities", ->
+   it "encodes code points as UTF-8", ->
+      assert.are.equal "é", svg.decode_entities "&#233;"
+      assert.are.equal "é", svg.decode_entities "&#xE9;"
+      assert.are.equal "€", svg.decode_entities "&#8364;"
+      assert.are.equal 4, #svg.decode_entities "&#x1F600;"
+
+   it "keeps the named entities and leaves unknown ones alone", ->
+      assert.are.equal "a&b<c>", svg.decode_entities "a&amp;b&lt;c&gt;"
+      assert.are.equal "&nope;", svg.decode_entities "&nope;"
+
+describe "gabc_svg.parse_color", ->
+   it "draws a lyric sentinel as pure black", ->
+      color, known = svg.parse_color "#010203"
+      assert.is_true known
+      assert.are.same { 0, 0, 0 }, color
+
+   it "reads hex and rgb colours", ->
+      assert.are.same { 221, 0, 0 }, svg.parse_color "#d00"
+      assert.are.same { 0, 0, 255 }, svg.parse_color "#0000ff"
+      assert.are.same { 1, 2, 3 }, svg.parse_color "rgb(1, 2, 3)"
+
+   it "reports no paint and unknown colours", ->
+      color, known = svg.parse_color "none"
+      assert.is_nil color
+      assert.is_true known
+      color, known = svg.parse_color "chartreuse"
+      assert.is_nil color
+      assert.is_false known
+
+describe "gabc_svg.parse_document", ->
+   it "refuses a piece with an unreadable path", ->
+      result, err = svg.parse_document '<svg width="10" height="10"><path d="M0 0 X"/></svg>'
+      assert.is_nil result
+      assert.truthy err\match "bad path number"
+
+   it "refuses a piece whose glyph definition has an unreadable path", ->
+      result, err = svg.parse_document '<svg width="10" height="10">' ..
+         '<defs><g id="A"><path d="M0 0 X"/></g></defs><use xlink:href="#A"/></svg>'
+      assert.is_nil result
+      assert.truthy err\match "bad path number"
 
 describe "gabc_svg.is_nabc", ->
    it "recognizes the NABC glyph corpus", ->
