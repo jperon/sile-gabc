@@ -225,49 +225,122 @@ utf8_chars = (text) ->
       chars[#chars + 1] = char
    chars
 
+-- First name of a CSS font list, unquoted: "'EB Garamond', serif" gives
+-- "EB Garamond".
+font_family = (value) ->
+   return nil if not value
+   name = value\match "^%s*([^,]+)"
+   return nil unless name
+   name = name\gsub("^%s*['\"]", "")\gsub("['\"]%s*$", "")\match "^%s*(.-)%s*$"
+   if name == "" then nil else name
+
+-- CSS font-weight as SILE's number: "bold" is 700, "normal" 400.
+font_weight = (value) ->
+   return nil if not value
+   value = value\match "^%s*(.-)%s*$"
+   return 700 if value == "bold"
+   return 400 if value == "normal"
+   tonumber value
+
+-- Texts of the spans of one <text>, whitespace processed over the whole
+-- element as SVG says: newlines and tabs become spaces, runs collapse, the
+-- edges of the <text> are trimmed, and a space between two pieces is kept
+-- once when visible text sits on both sides. librsvg instead trims every
+-- <tspan> separately, which glues "son." and "ii." together; xml:space=
+-- "preserve" keeps its own text as is.
+span_texts = (spans) ->
+   texts = {}
+   pending = false -- whitespace seen since the last visible piece
+   seen = false -- visible text already emitted
+   last_space = false -- the last emitted character is a space
+   for span in *spans
+      pieces = {}
+      emit = (piece) ->
+         pieces[#pieces + 1] = piece
+         last_space = piece\match(" $") != nil
+      text = span.text\gsub "[\t\n\r]", " "
+      if span.xml_space == "preserve"
+         if pending and seen and not last_space and not text\match "^ "
+            emit " "
+         pending = false
+         if text != ""
+            emit text
+            seen = true
+      else
+         pos = 1
+         while true
+            first, last = text\find "%S+", pos
+            break unless first
+            if (pending or first > pos) and seen and not last_space
+               emit " "
+            pending = false
+            emit text\sub first, last
+            seen = true
+            pos = last + 1
+         pending = true if text\sub(pos)\match "%s"
+      texts[#texts + 1] = table.concat pieces
+   texts
+
 -- Collect the characters of a <text> element with their effective style,
 -- in order, and the layout events (an absolute x or a baseline shift) that
--- break a shaping run.
+-- break a shaping run. The style of a span is its own, then the <text>'s
+-- style, then the <text>'s attributes (as in CSS: style beats attribute).
 text_atoms = (op) ->
    atoms = {}
-   base_size = op.size
-   for span in *op.spans
+   text_fields = style_fields op.style
+   base_size = parse_css_length(text_fields["font-size"], op.size) or op.size
+   base_family = font_family(text_fields["font-family"]) or font_family(op.family)
+   base_style = text_fields["font-style"] or "normal"
+   base_weight = font_weight(text_fields["font-weight"]) or 400
+   base_variant = text_fields["font-variant"]
+   texts = span_texts op.spans
+   for index, span in ipairs op.spans
       fields = style_fields span.style
       size = parse_css_length(fields["font-size"], base_size) or base_size
-      style = fields["font-style"] or "normal"
-      weight = tonumber(fields["font-weight"]) or 400
-      color = parse_color fields.fill or style_fields(op.style).fill
+      style = fields["font-style"] or base_style
+      weight = font_weight(fields["font-weight"]) or base_weight
+      variant = fields["font-variant"] or base_variant
+      family = font_family(fields["font-family"]) or base_family
+      color = parse_color fields.fill or text_fields.fill
+      text = texts[index]
       dy = parse_css_length span.dy, size
       atoms[#atoms + 1] = { kind: "dy", value: dy } if dy
       atoms[#atoms + 1] = { kind: "x", value: span.x } if span.x
-      family = op.family
-      for char in *utf8_chars span.text
+      for char in *utf8_chars text
          atoms[#atoms + 1] = {
             kind: "char", char: char, family: family, size: size
-            style: style, weight: weight, color: color
+            style: style, weight: weight, variant: variant, color: color
          }
    atoms
 
-font_options = (family, size_px, style, weight) ->
+font_options = (family, size_px, style, weight, variant) ->
    options = SILE.font.loadDefaults { size: size_px * DIRECT_SCALE }
    if family and family != ""
       options.family = family
       options.filename = nil
    options.style = style or "normal"
    options.weight = weight or 400
+   -- HarfBuzz has no variant option: small caps are the smcp feature.
+   if variant and variant\match "small%-caps"
+      features = options.features or ""
+      options.features = features == "" and "+smcp" or features .. ",+smcp"
    options
 
 -- Shape the characters into runs; a run is broken by a font change, an
 -- absolute x or a baseline shift. Returns the runs (with their shaped items
--- and the colour of each item) and the layout events.
+-- and the colour of each item) and the layout events. Cached on the operation:
+-- the fallback check shapes a slice before drawing it, and drawing must not
+-- shape it a second time.
 shape_text = (op) ->
+   return op.shaped_events if op.shaped_events
    atoms = text_atoms op
    events = {}
    text_run = nil
    colors = {}
    flush = ->
       if text_run
-         text_run.options = font_options text_run.family, text_run.size, text_run.style, text_run.weight
+         text_run.options = font_options text_run.family, text_run.size,
+            text_run.style, text_run.weight, text_run.variant
          text_run.items = SILE.shaper\shapeToken text_run.text, text_run.options
          text_run.width = 0
          -- Letter spacing: pango adds it to every glyph advance.
@@ -288,17 +361,30 @@ shape_text = (op) ->
          events[#events + 1] = atom
          continue
       if not text_run or text_run.family != atom.family or text_run.size != atom.size or
-            text_run.style != atom.style or text_run.weight != atom.weight
+            text_run.style != atom.style or text_run.weight != atom.weight or
+            text_run.variant != atom.variant
          flush!
          text_run = {
             kind: "run", family: atom.family, size: atom.size
-            style: atom.style, weight: atom.weight, text: ""
+            style: atom.style, weight: atom.weight, variant: atom.variant, text: ""
          }
       text_run.text = text_run.text .. atom.char
       for byte = 1, #atom.char
          colors[#text_run.text - #atom.char + byte] = atom.color
    flush!
+   op.shaped_events = events
    events
+
+-- The first visible cluster shaped to glyph 0 (the font has no glyph for it),
+-- with the family of its run: the direct renderer would draw .notdef instead.
+-- Whitespace is left out: it has no ink and a font may map it to 0.
+missing_glyph = (events) ->
+   for event in *events
+      if event.kind == "run"
+         for item in *event.items
+            if item.gid == 0 and item.text and item.text\match "%S"
+               return item.text, event.family
+   nil
 
 -- The colour of the glyph starting at byte offset `index` (0-based cluster).
 text_run_color = (text_run, index) ->
@@ -493,6 +579,16 @@ direct_slice = (svg, directory, path) ->
       -- libtexpdf would re-encode the image: keep the external renderer's
       -- compact one, silently.
       return nil, "image" if op.kind == "image"
+   -- A missing glyph (gid 0) would be drawn as .notdef without a word: let
+   -- the external renderer, which does font fallback, take the slice. The runs
+   -- are shaped here and cached on the operation, so drawing them later costs
+   -- nothing extra.
+   for op in *ops
+      if op.kind == "text"
+         char, family = missing_glyph shape_text op
+         if char
+            return nil, "missing glyph \"" .. char .. "\" in font \"" ..
+               tostring(family) .. "\""
    {
       minx: window.minx
       miny: window.miny

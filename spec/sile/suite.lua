@@ -281,6 +281,32 @@ local DIRECT_SVG = table.concat({
   '</g>',
   '</svg>'
 })
+local DIRECT_TEXT_SVG = table.concat({
+  '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">',
+  '<g class="chantLine" transform="translate(10,20)">',
+  '<line x1="0" y1="0" x2="180" y2="0" stroke="#000" stroke-width="0.6"></line>',
+  '<text x="1" y="30" class="lyric" text-anchor="start" font-family="FreeMono" font-size="12">',
+  '<tspan style="font-family: \'FreeSerif\';fill: #c00000;">℣.</tspan></text>',
+  '<text x="1" y="50" class="lyric" text-anchor="start" font-family="FreeSerif" style="font-style: italic;font-weight: bold;font-size: 20px;font-variant: small-caps;">',
+  '<tspan>B</tspan></text>',
+  '<text x="1" y="70" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan> C </tspan></text>',
+  '<text x="1" y="90" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan>son. </tspan><tspan>ii.</tspan></text>',
+  '<text x="1" y="110" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan>son. </tspan><tspan> ii.</tspan></text>',
+  '<text x="1" y="130" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan>son.</tspan><tspan>ii.</tspan></text>',
+  '</g></svg>'
+})
+local DIRECT_MISSING_SVG = table.concat({
+  '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">',
+  '<g class="chantLine" transform="translate(10,20)">',
+  '<line x1="0" y1="0" x2="180" y2="0" stroke="#000" stroke-width="0.6"></line>',
+  '<text x="1" y="30" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan style="font-family: \'FreeMono\';">℣.</tspan></text>',
+  '</g></svg>'
+})
 local STUB_SERIES = {
   {
     lines = 2,
@@ -568,6 +594,132 @@ scenario("renderer-direct-fallback", function()
     end
   end
   return assert_truthy(found, "fallback PDF")
+end)
+scenario("renderer-direct-text", function()
+  local directory = "tmp/spec-sile/cache-direct-text"
+  os.execute("rm -rf " .. directory)
+  local shaped = { }
+  local real_shape = SILE.shaper.shapeToken
+  SILE.shaper.shapeToken = function(self, text, options)
+    shaped[#shaped + 1] = {
+      text = text,
+      family = options.family,
+      style = options.style,
+      weight = options.weight,
+      size = options.size,
+      features = options.features
+    }
+    return real_shape(self, text, options)
+  end
+  local ok, failure = pcall(function()
+    return with_stub_engine((function()
+      return I.render_gabc("(c4) A(f) (::)\n", {
+        renderer = "direct",
+        cache = directory,
+        width = "200pt",
+        async = false
+      }, gabc_self)
+    end), DIRECT_TEXT_SVG, {
+      {
+        top = 0,
+        bottom = 40
+      }
+    })
+  end)
+  SILE.shaper.shapeToken = real_shape
+  if not (ok) then
+    error(failure)
+  end
+  local sign = nil
+  for _index_0 = 1, #shaped do
+    local entry = shaped[_index_0]
+    if entry.text:find("℣", 1, true) then
+      sign = entry
+    end
+  end
+  assert_truthy(sign, "versicle shaped")
+  assert_equal("FreeSerif", sign.family, "tspan family used")
+  local letter = nil
+  for _index_0 = 1, #shaped do
+    local entry = shaped[_index_0]
+    if entry.text == "B" then
+      letter = entry
+    end
+  end
+  assert_truthy(letter, "styled text shaped")
+  assert_equal("FreeSerif", letter.family, "text family inherited")
+  assert_equal("italic", letter.style, "text style inherited")
+  assert_equal(700, letter.weight, "bold text weight")
+  assert_close(15, letter.size, "text style size")
+  assert_match("%+smcp", letter.features, "small caps feature")
+  local spaced = nil
+  for _index_0 = 1, #shaped do
+    local entry = shaped[_index_0]
+    if entry.text:find("C", 1, true) then
+      spaced = entry
+    end
+  end
+  assert_truthy(spaced, "spaced text shaped")
+  assert_equal("C", spaced.text, "span text trimmed")
+  local joined = { }
+  for _index_0 = 1, #shaped do
+    local entry = shaped[_index_0]
+    joined[entry.text] = true
+  end
+  assert_truthy(joined["son. ii."], "one space between tspans")
+  assert_truthy(joined["son.ii."], "no space without whitespace")
+  local lfs = require("lfs")
+  local fallback = false
+  for entry in lfs.dir(directory) do
+    if entry:match("%.fallback%.pdf$") then
+      fallback = true
+    end
+  end
+  return assert_equal(false, fallback, "no fallback with a full font")
+end)
+scenario("renderer-direct-missing-glyph", function()
+  local directory = "tmp/spec-sile/cache-direct-missing"
+  os.execute("rm -rf " .. directory)
+  local warnings = { }
+  local real_warn = SU.warn
+  SU.warn = function(message)
+    warnings[#warnings + 1] = tostring(message)
+  end
+  local ok, failure = pcall(function()
+    return with_stub_engine((function()
+      return I.render_gabc("(c4) A(f) (::)\n", {
+        renderer = "direct",
+        cache = directory,
+        width = "200pt",
+        async = false
+      }, gabc_self)
+    end), DIRECT_MISSING_SVG, {
+      {
+        top = 0,
+        bottom = 40
+      }
+    })
+  end)
+  SU.warn = real_warn
+  if not (ok) then
+    error(failure)
+  end
+  local lfs = require("lfs")
+  local fallback = false
+  for entry in lfs.dir(directory) do
+    if entry:match("%.fallback%.pdf$") then
+      fallback = true
+    end
+  end
+  assert_truthy(fallback, "missing glyph falls back")
+  local named = false
+  for _index_0 = 1, #warnings do
+    local message = warnings[_index_0]
+    if message:match("missing glyph") and message:find("℣", 1, true) and message:find("FreeMono", 1, true) then
+      named = true
+    end
+  end
+  return assert_truthy(named, "warning names the character and the font")
 end)
 scenario("renderer-default-image", function()
   local directory = "tmp/spec-sile/cache-default-image"
