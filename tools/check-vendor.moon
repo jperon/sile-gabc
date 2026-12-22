@@ -69,14 +69,17 @@ systems = (preference) ->
       { bar_break_preference: preference })
    assert(out, message)
    #count, out
-historical = systems(0)
+historical, historical_svg = systems(0)
 preferred, preferred_svg = systems(3)
-assert(preferred != historical, string.format(
-   "barbreakpreference should change the breaks (0: %d system(s), 3: %d)",
+-- À largeur 400 les deux préférences donnent le même nombre de systèmes :
+-- c'est la coupure choisie qui change, la préférée tombant après la maior.
+assert(preferred == historical, string.format(
+   "barbreakpreference should not change the system count at width 400 (0: %d, 3: %d)",
    historical, preferred))
 assert(bars.ending_bars(preferred_svg)[1] == "bar@maior",
-   "the preferred break should fall after the maior")
-print string.format("bar break preference OK: %d system(s) at 0, %d at 3",
-   historical, preferred)
+   "the preferred break should fall after the maior, got " ..
+      tostring(bars.ending_bars(preferred_svg)[1]))
+print string.format("bar break preference OK: %d system(s) at 0 and 3, first break %q -> %q",
+   historical, bars.ending_bars(historical_svg)[1], bars.ending_bars(preferred_svg)[1])
 
 os.exit(failures == 0 and 0 or 1)

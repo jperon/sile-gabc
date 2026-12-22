@@ -53,8 +53,6 @@ systems = function(preference)
 end
 local historical, historical_svg = systems(0)
 local preferred, preferred_svg = systems(3)
--- À largeur 400 les deux préférences donnent le même nombre de systèmes :
--- c'est la coupure choisie qui change, la préférée tombant après la maior.
 assert(preferred == historical, string.format("barbreakpreference should not change the system count at width 400 (0: %d, 3: %d)", historical, preferred))
 assert(bars.ending_bars(preferred_svg)[1] == "bar@maior", "the preferred break should fall after the maior, got " .. tostring(bars.ending_bars(preferred_svg)[1]))
 print(string.format("bar break preference OK: %d system(s) at 0 and 3, first break %q -> %q", historical, bars.ending_bars(historical_svg)[1], bars.ending_bars(preferred_svg)[1]))
