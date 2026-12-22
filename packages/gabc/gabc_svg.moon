@@ -315,19 +315,25 @@ M.parse_xml = (source) ->
          return nil, "unterminated declaration" unless closing
          position = closing + 2
          continue
-      -- Find the closing '>' outside quotes.
-      gt = lt + 1
-      quote = nil
-      while gt <= length
-         char = source\sub gt, gt
-         if quote
-            quote = nil if char == quote
-         elseif char == '"' or char == "'"
-            quote = char
-         elseif char == ">"
-            break
-         gt += 1
-      return nil, "unterminated tag" if gt > length
+      -- Find the closing '>': the fast path takes the first one when the
+      -- tag holds no quoted '>' (an odd quote count before it means one is
+      -- inside a value: scan again, quote-aware).
+      gt = source\find ">", lt + 1, true
+      return nil, "unterminated tag" unless gt
+      quoted = source\sub(lt + 1, gt - 1)
+      if quoted\find '"', 1, true or quoted\find "'", 1, true
+         gt = lt + 1
+         quote = nil
+         while gt <= length
+            char = source\sub gt, gt
+            if quote
+               quote = nil if char == quote
+            elseif char == '"' or char == "'"
+               quote = char
+            elseif char == ">"
+               break
+            gt += 1
+         return nil, "unterminated tag" if gt > length
       raw = source\sub lt + 1, gt - 1
       if raw\sub(1, 1) == "/"
          unless stack[#stack] and stack[#stack].tag == raw\sub(2)\match "^%s*([^%s]+)"
@@ -424,7 +430,11 @@ def_bounds = (document, id) ->
       collect = (node, matrix) ->
          for child in *node.children
             if child.tag == "path"
-               subpaths = M.parse_path child.attrs.d or ""
+               data = child.attrs.d or ""
+               subpaths = document.paths[data]
+               unless subpaths
+                  subpaths = M.parse_path data
+                  document.paths[data] = subpaths
                piece = M.transform_bounds matrix, M.subpath_bounds(subpaths)
                bounds = M.union_bounds bounds, piece
             elseif child.tag == "g"
@@ -446,6 +456,7 @@ M.parse_document = (source) ->
       height: tonumber root.attrs.height
       defs: {}
       def_bounds: {}
+      paths: {}
       ops: {}
    }
    unsupported = nil
@@ -487,7 +498,13 @@ M.parse_document = (source) ->
             bounds: bounds
          }
       elseif node.tag == "path"
-         subpaths = M.parse_path node.attrs.d or ""
+         -- The engine inlines the same glyph outlines in every system: parse
+         -- each distinct `d` once per document.
+         path_data = node.attrs.d or ""
+         subpaths = document.paths[path_data]
+         unless subpaths
+            subpaths = M.parse_path path_data
+            document.paths[path_data] = subpaths
          document.ops[#document.ops + 1] = {
             kind: "path", d: node.attrs.d or ""
             fill: node.attrs.fill or "black"

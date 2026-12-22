@@ -494,23 +494,30 @@ M.parse_xml = function(source)
         _continue_0 = true
         break
       end
-      local gt = lt + 1
-      local quote = nil
-      while gt <= length do
-        local char = source:sub(gt, gt)
-        if quote then
-          if char == quote then
-            quote = nil
-          end
-        elseif char == '"' or char == "'" then
-          quote = char
-        elseif char == ">" then
-          break
-        end
-        gt = gt + 1
-      end
-      if gt > length then
+      local gt = source:find(">", lt + 1, true)
+      if not (gt) then
         return nil, "unterminated tag"
+      end
+      local quoted = source:sub(lt + 1, gt - 1)
+      if quoted:find('"', 1, true or quoted:find("'", 1, true)) then
+        gt = lt + 1
+        local quote = nil
+        while gt <= length do
+          local char = source:sub(gt, gt)
+          if quote then
+            if char == quote then
+              quote = nil
+            end
+          elseif char == '"' or char == "'" then
+            quote = char
+          elseif char == ">" then
+            break
+          end
+          gt = gt + 1
+        end
+        if gt > length then
+          return nil, "unterminated tag"
+        end
       end
       local raw = source:sub(lt + 1, gt - 1)
       if raw:sub(1, 1) == "/" then
@@ -682,7 +689,12 @@ def_bounds = function(document, id)
       for _index_0 = 1, #_list_0 do
         local child = _list_0[_index_0]
         if child.tag == "path" then
-          local subpaths = M.parse_path(child.attrs.d or "")
+          local data = child.attrs.d or ""
+          local subpaths = document.paths[data]
+          if not (subpaths) then
+            subpaths = M.parse_path(data)
+            document.paths[data] = subpaths
+          end
           local piece = M.transform_bounds(matrix, M.subpath_bounds(subpaths))
           bounds = M.union_bounds(bounds, piece)
         elseif child.tag == "g" then
@@ -708,6 +720,7 @@ M.parse_document = function(source)
     height = tonumber(root.attrs.height),
     defs = { },
     def_bounds = { },
+    paths = { },
     ops = { }
   }
   local unsupported = nil
@@ -768,7 +781,12 @@ M.parse_document = function(source)
         bounds = bounds
       }
     elseif node.tag == "path" then
-      local subpaths = M.parse_path(node.attrs.d or "")
+      local path_data = node.attrs.d or ""
+      local subpaths = document.paths[path_data]
+      if not (subpaths) then
+        subpaths = M.parse_path(path_data)
+        document.paths[path_data] = subpaths
+      end
       document.ops[#document.ops + 1] = {
         kind = "path",
         d = node.attrs.d or "",
