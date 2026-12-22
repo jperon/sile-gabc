@@ -460,11 +460,8 @@ return {
   pending = pending,
   mark_stop = mark_stop,
   stopped = stopped,
-  process_alive = process_alive,
-  worker_pids = worker_pids,
   requeue_dead = requeue_dead,
   wait_for = wait_for,
   stop_workers = stop_workers,
-  worker = worker,
-  sleep = sleep
+  worker = worker
 }

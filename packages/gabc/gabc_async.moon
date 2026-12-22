@@ -354,11 +354,8 @@ worker = (directory, id, render) ->
    :pending
    :mark_stop
    :stopped
-   :process_alive
-   :worker_pids
    :requeue_dead
    :wait_for
    :stop_workers
    :worker
-   :sleep
 }
