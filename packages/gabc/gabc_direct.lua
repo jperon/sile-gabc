@@ -327,13 +327,52 @@ font_weight = function(value)
   end
   return tonumber(value)
 end
-local span_text
-span_text = function(span, preserve)
-  local text = span.text:gsub("[\t\n\r]", " ")
-  if preserve then
-    return text
+local span_texts
+span_texts = function(spans)
+  local texts = { }
+  local pending = false
+  local seen = false
+  local last_space = false
+  for _index_0 = 1, #spans do
+    local span = spans[_index_0]
+    local pieces = { }
+    local emit
+    emit = function(piece)
+      pieces[#pieces + 1] = piece
+      last_space = piece:match(" $") ~= nil
+    end
+    local text = span.text:gsub("[\t\n\r]", " ")
+    if span.xml_space == "preserve" then
+      if pending and seen and not last_space and not text:match("^ ") then
+        emit(" ")
+      end
+      pending = false
+      if text ~= "" then
+        emit(text)
+        seen = true
+      end
+    else
+      local pos = 1
+      while true do
+        local first, last = text:find("%S+", pos)
+        if not (first) then
+          break
+        end
+        if (pending or first > pos) and seen and not last_space then
+          emit(" ")
+        end
+        pending = false
+        emit(text:sub(first, last))
+        seen = true
+        pos = last + 1
+      end
+      if text:sub(pos):match("%s") then
+        pending = true
+      end
+    end
+    texts[#texts + 1] = table.concat(pieces)
   end
-  return text:gsub("%s+", " "):match("^%s*(.-)%s*$")
+  return texts
 end
 local text_atoms
 text_atoms = function(op)
@@ -344,9 +383,8 @@ text_atoms = function(op)
   local base_style = text_fields["font-style"] or "normal"
   local base_weight = font_weight(text_fields["font-weight"]) or 400
   local base_variant = text_fields["font-variant"]
-  local _list_0 = op.spans
-  for _index_0 = 1, #_list_0 do
-    local span = _list_0[_index_0]
+  local texts = span_texts(op.spans)
+  for index, span in ipairs(op.spans) do
     local fields = style_fields(span.style)
     local size = parse_css_length(fields["font-size"], base_size) or base_size
     local style = fields["font-style"] or base_style
@@ -354,8 +392,7 @@ text_atoms = function(op)
     local variant = fields["font-variant"] or base_variant
     local family = font_family(fields["font-family"]) or base_family
     local color = parse_color(fields.fill or text_fields.fill)
-    local preserve = span.xml_space == "preserve"
-    local text = span_text(span, preserve)
+    local text = texts[index]
     local dy = parse_css_length(span.dy, size)
     if dy then
       atoms[#atoms + 1] = {
@@ -369,9 +406,9 @@ text_atoms = function(op)
         value = span.x
       }
     end
-    local _list_1 = utf8_chars(text)
-    for _index_1 = 1, #_list_1 do
-      local char = _list_1[_index_1]
+    local _list_0 = utf8_chars(text)
+    for _index_0 = 1, #_list_0 do
+      local char = _list_0[_index_0]
       atoms[#atoms + 1] = {
         kind = "char",
         char = char,

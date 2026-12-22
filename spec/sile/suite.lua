@@ -282,7 +282,7 @@ local DIRECT_SVG = table.concat({
   '</svg>'
 })
 local DIRECT_TEXT_SVG = table.concat({
-  '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">',
+  '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">',
   '<g class="chantLine" transform="translate(10,20)">',
   '<line x1="0" y1="0" x2="180" y2="0" stroke="#000" stroke-width="0.6"></line>',
   '<text x="1" y="30" class="lyric" text-anchor="start" font-family="FreeMono" font-size="12">',
@@ -291,6 +291,12 @@ local DIRECT_TEXT_SVG = table.concat({
   '<tspan>B</tspan></text>',
   '<text x="1" y="70" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
   '<tspan> C </tspan></text>',
+  '<text x="1" y="90" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan>son. </tspan><tspan>ii.</tspan></text>',
+  '<text x="1" y="110" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan>son. </tspan><tspan> ii.</tspan></text>',
+  '<text x="1" y="130" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">',
+  '<tspan>son.</tspan><tspan>ii.</tspan></text>',
   '</g></svg>'
 })
 local DIRECT_MISSING_SVG = table.concat({
@@ -655,6 +661,13 @@ scenario("renderer-direct-text", function()
   end
   assert_truthy(spaced, "spaced text shaped")
   assert_equal("C", spaced.text, "span text trimmed")
+  local joined = { }
+  for _index_0 = 1, #shaped do
+    local entry = shaped[_index_0]
+    joined[entry.text] = true
+  end
+  assert_truthy(joined["son. ii."], "one space between tspans")
+  assert_truthy(joined["son.ii."], "no space without whitespace")
   local lfs = require("lfs")
   local fallback = false
   for entry in lfs.dir(directory) do

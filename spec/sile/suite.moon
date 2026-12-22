@@ -258,7 +258,7 @@ DIRECT_SVG = table.concat {
 -- lacks it), and a second <text> whose style (italic, bold, 20px) must be
 -- inherited by its span. The second slice puts ℣ in a family without it.
 DIRECT_TEXT_SVG = table.concat {
-   '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">'
+   '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">'
    '<g class="chantLine" transform="translate(10,20)">'
    '<line x1="0" y1="0" x2="180" y2="0" stroke="#000" stroke-width="0.6"></line>'
    '<text x="1" y="30" class="lyric" text-anchor="start" font-family="FreeMono" font-size="12">'
@@ -267,6 +267,14 @@ DIRECT_TEXT_SVG = table.concat {
    '<tspan>B</tspan></text>'
    '<text x="1" y="70" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">'
    '<tspan> C </tspan></text>'
+   -- The space between two tspans belongs to the whole <text>: one space
+   -- when either side carries it, none when neither does.
+   '<text x="1" y="90" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">'
+   '<tspan>son. </tspan><tspan>ii.</tspan></text>'
+   '<text x="1" y="110" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">'
+   '<tspan>son. </tspan><tspan> ii.</tspan></text>'
+   '<text x="1" y="130" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">'
+   '<tspan>son.</tspan><tspan>ii.</tspan></text>'
    '</g></svg>'
 }
 
@@ -525,13 +533,20 @@ scenario "renderer-direct-text", ->
    assert_equal 700, letter.weight, "bold text weight"
    assert_close 15, letter.size, "text style size"
    assert_match "%+smcp", letter.features, "small caps feature"
-   -- Default SVG whitespace handling trims a span's text; the parser keeps
-   -- what it is given and the direct renderer applies the rule.
+   -- Default SVG whitespace handling trims the edges of the <text>; the
+   -- parser keeps what it is given and the direct renderer applies the rule.
    spaced = nil
    for entry in *shaped
       spaced = entry if entry.text\find "C", 1, true
    assert_truthy spaced, "spaced text shaped"
    assert_equal "C", spaced.text, "span text trimmed"
+   -- The space between tspans is processed over the whole <text>, as the
+   -- SVG spec says (librsvg trims each tspan and would glue them).
+   joined = {}
+   for entry in *shaped
+      joined[entry.text] = true
+   assert_truthy joined["son. ii."], "one space between tspans"
+   assert_truthy joined["son.ii."], "no space without whitespace"
    -- A family that has the sign needs no fallback.
    lfs = require "lfs"
    fallback = false

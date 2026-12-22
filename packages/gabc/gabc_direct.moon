@@ -242,13 +242,44 @@ font_weight = (value) ->
    return 400 if value == "normal"
    tonumber value
 
--- Text of a span as SVG renders it: xml:space="preserve" keeps it, otherwise
--- newlines and tabs become spaces, runs collapse and the edges are trimmed
--- (librsvg does the same, per text chunk).
-span_text = (span, preserve) ->
-   text = span.text\gsub "[\t\n\r]", " "
-   return text if preserve
-   text\gsub("%s+", " ")\match "^%s*(.-)%s*$"
+-- Texts of the spans of one <text>, whitespace processed over the whole
+-- element as SVG says: newlines and tabs become spaces, runs collapse, the
+-- edges of the <text> are trimmed, and a space between two pieces is kept
+-- once when visible text sits on both sides. librsvg instead trims every
+-- <tspan> separately, which glues "son." and "ii." together; xml:space=
+-- "preserve" keeps its own text as is.
+span_texts = (spans) ->
+   texts = {}
+   pending = false -- whitespace seen since the last visible piece
+   seen = false -- visible text already emitted
+   last_space = false -- the last emitted character is a space
+   for span in *spans
+      pieces = {}
+      emit = (piece) ->
+         pieces[#pieces + 1] = piece
+         last_space = piece\match(" $") != nil
+      text = span.text\gsub "[\t\n\r]", " "
+      if span.xml_space == "preserve"
+         if pending and seen and not last_space and not text\match "^ "
+            emit " "
+         pending = false
+         if text != ""
+            emit text
+            seen = true
+      else
+         pos = 1
+         while true
+            first, last = text\find "%S+", pos
+            break unless first
+            if (pending or first > pos) and seen and not last_space
+               emit " "
+            pending = false
+            emit text\sub first, last
+            seen = true
+            pos = last + 1
+         pending = true if text\sub(pos)\match "%s"
+      texts[#texts + 1] = table.concat pieces
+   texts
 
 -- Collect the characters of a <text> element with their effective style,
 -- in order, and the layout events (an absolute x or a baseline shift) that
@@ -262,7 +293,8 @@ text_atoms = (op) ->
    base_style = text_fields["font-style"] or "normal"
    base_weight = font_weight(text_fields["font-weight"]) or 400
    base_variant = text_fields["font-variant"]
-   for span in *op.spans
+   texts = span_texts op.spans
+   for index, span in ipairs op.spans
       fields = style_fields span.style
       size = parse_css_length(fields["font-size"], base_size) or base_size
       style = fields["font-style"] or base_style
@@ -270,8 +302,7 @@ text_atoms = (op) ->
       variant = fields["font-variant"] or base_variant
       family = font_family(fields["font-family"]) or base_family
       color = parse_color fields.fill or text_fields.fill
-      preserve = span.xml_space == "preserve"
-      text = span_text span, preserve
+      text = texts[index]
       dy = parse_css_length span.dy, size
       atoms[#atoms + 1] = { kind: "dy", value: dy } if dy
       atoms[#atoms + 1] = { kind: "x", value: span.x } if span.x
