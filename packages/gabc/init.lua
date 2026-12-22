@@ -1665,56 +1665,16 @@ package.registerCommands = function(self)
   end), "Internal: async engraving worker")
   return self:registerCommand("gabcsetup", (function(options, _)
     options = normalize_options(options)
-    local names = {
-      width = "width",
-      notescale = "notescale",
-      textscale = "textscale",
-      lyricwidthscale = "lyricwidthscale",
-      lyricletterspacing = "lyricletterspacing",
-      annotationscale = "annotationscale",
-      targetlines = "targetlines",
-      targetlinesminscale = "targetlinesminscale",
-      targetlinesmaxscale = "targetlinesmaxscale",
-      survey = "survey",
-      surveymaxpasses = "surveymaxpasses",
-      fontsize = "fontsize",
-      stafflinecolor = "stafflinecolor",
-      annotationcolor = "annotationcolor",
-      cache = "cache",
-      async = "async",
-      jobs = "jobs",
-      asyncvariants = "asyncvariants",
-      initial = "initial",
-      initialimage = "initialimage",
-      initialmargin = "initialmargin",
-      initialheight = "initialheight",
-      initialthreshold = "initialthreshold",
-      initialopening = "initialopening",
-      initialscale = "initialscale",
-      initialxoffset = "initialxoffset",
-      initialyoffset = "initialyoffset",
-      textfont = "textfont",
-      renderer = "renderer",
-      orthography = "orthography",
-      barbreakpreference = "barbreakpreference",
-      linebreaking = "linebreaking",
-      greedystretchlimit = "greedystretchlimit",
-      rubricitalics = "rubricitalics",
-      rubricaltscale = "rubricaltscale",
-      justifybetweensyllables = "justifybetweensyllables",
-      justifywithinwords = "justifywithinwords",
-      hyphenatewithinsyllables = "hyphenatewithinsyllables",
-      pagebreakpreference = "pagebreakpreference"
-    }
-    for name in pairs(dimension_defs) do
+    local names = { }
+    for _index_0 = 1, #setting_names do
+      local name = setting_names[_index_0]
       names[name] = name
     end
     for name, value in pairs(options) do
-      local setting = names[name]
-      if not setting then
+      if not names[name] then
         SU.error("gabcsetup: unknown option '" .. tostring(name) .. "'")
       end
-      SILE.settings:set("gabc." .. setting, value)
+      SILE.settings:set("gabc." .. names[name], value)
     end
   end), "Sets global GABC options")
 end

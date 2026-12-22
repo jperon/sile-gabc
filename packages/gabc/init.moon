@@ -1475,54 +1475,15 @@ package.registerCommands = (self) ->
 
    self\registerCommand "gabcsetup", ((options, _) ->
       options = normalize_options options
-      names = {
-         width: "width"
-         notescale: "notescale"
-         textscale: "textscale"
-         lyricwidthscale: "lyricwidthscale"
-         lyricletterspacing: "lyricletterspacing"
-         annotationscale: "annotationscale"
-         targetlines: "targetlines"
-         targetlinesminscale: "targetlinesminscale"
-         targetlinesmaxscale: "targetlinesmaxscale"
-         survey: "survey"
-         surveymaxpasses: "surveymaxpasses"
-         fontsize: "fontsize"
-         stafflinecolor: "stafflinecolor"
-         annotationcolor: "annotationcolor"
-         cache: "cache"
-         async: "async"
-         jobs: "jobs"
-         asyncvariants: "asyncvariants"
-         initial: "initial"
-         initialimage: "initialimage"
-         initialmargin: "initialmargin"
-         initialheight: "initialheight"
-         initialthreshold: "initialthreshold"
-         initialopening: "initialopening"
-         initialscale: "initialscale"
-         initialxoffset: "initialxoffset"
-         initialyoffset: "initialyoffset"
-         textfont: "textfont"
-         renderer: "renderer"
-         orthography: "orthography"
-         barbreakpreference: "barbreakpreference"
-         linebreaking: "linebreaking"
-         greedystretchlimit: "greedystretchlimit"
-         rubricitalics: "rubricitalics"
-         rubricaltscale: "rubricaltscale"
-         justifybetweensyllables: "justifybetweensyllables"
-         justifywithinwords: "justifywithinwords"
-         hyphenatewithinsyllables: "hyphenatewithinsyllables"
-         pagebreakpreference: "pagebreakpreference"
-      }
-      for name in pairs dimension_defs
+      -- Noms acceptés : ceux des réglages déclarés (setting_names), pour
+      -- qu'une nouvelle option ne soit déclarée qu'une fois.
+      names = {}
+      for name in *setting_names
          names[name] = name
       for name, value in pairs options
-         setting = names[name]
-         if not setting
+         if not names[name]
             SU.error "gabcsetup: unknown option '" .. tostring(name) .. "'"
-         SILE.settings\set "gabc." .. setting, value
+         SILE.settings\set "gabc." .. names[name], value
    ), "Sets global GABC options"
 
 package.documentation = [[
