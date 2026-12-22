@@ -233,6 +233,26 @@ STUB_SVG = table.concat {
 
 STUB_LINES = { { top: 0, bottom: 40 }, { top: 50, bottom: 90 } }
 
+-- A stub SVG the direct renderer can draw completely: a glyph definition
+-- used by a note, a staff line, a lyric text and a second system.
+DIRECT_SVG = table.concat {
+   '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="100" viewBox="0 0 200 100">'
+   '<defs><g id="PunctumQuadratum" class="glyph" transform="scale(0.044444444444444446)">'
+   '<path d="M0 0 L50 0 L50 50 L0 50 Z"></path></g></defs>'
+   '<g class="chantLine" transform="translate(10,20)">'
+   '<line x1="0" y1="0" x2="180" y2="0" stroke="#000" stroke-width="0.6"></line>'
+   '<use xlink:href="#PunctumQuadratum" class=" note" x="20" y="-10"></use>'
+   '<text x="1" y="30" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">'
+   '<tspan>A</tspan></text>'
+   '</g>'
+   '<g class="chantLine" transform="translate(10,60)">'
+   '<use xlink:href="#PunctumQuadratum" class=" note" x="40" y="-10"></use>'
+   '<text x="1" y="20" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">'
+   '<tspan>B</tspan></text>'
+   '</g>'
+   '</svg>'
+}
+
 STUB_SERIES = {
    { lines: 2, scale: 1, width: 200, height: 100 }
    { lines: 3, scale: 0.96328125, width: 200, height: 140 }
@@ -402,6 +422,44 @@ scenario "renderer-sile-image", ->
    assert_equal 13, #fields, "image manifest fields"
    -- Second run: manifest with image geometry (cache hit).
    render_with_engine options, "(c4) V(a) (::)\n"
+
+scenario "renderer-direct", ->
+   directory = "tmp/spec-sile/cache-direct"
+   os.execute "rm -rf " .. directory
+   svg = DIRECT_SVG
+   with_stub_engine ( ->
+      I.render_gabc "(c4) A(f) (::)\n",
+         { renderer: "direct", cache: directory, width: "200pt", async: false }, gabc_self
+   ), svg, { { top: 0, bottom: 40 } }
+   -- The SVG slice is cached like the default renderer's, the manifest is
+   -- direct's own, and the music font sits next to them: no per-system PDF.
+   files = {}
+   lfs = require "lfs"
+   for entry in lfs.dir directory
+      files[#files + 1] = entry
+   has = (pattern) ->
+      for entry in *files
+         return true if entry\match pattern
+      false
+   assert_truthy has("%-1%.svg"), "SVG slice cached"
+   assert_truthy has("%.direct%.manifest$"), "direct manifest"
+   assert_truthy has("^music%-%x+%.ttf$"), "music font"
+   assert_equal false, has("%-1%.pdf"), "no system PDF"
+
+scenario "renderer-direct-fallback", ->
+   directory = "tmp/spec-sile/cache-direct-fallback"
+   os.execute "rm -rf " .. directory
+   svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">' ..
+      '<g class="chantLine" transform="translate(0,10)"><circle cx="5" cy="5" r="3"/></g></svg>'
+   with_stub_engine ( ->
+      I.render_gabc "(c4) A(f) (::)\n",
+         { renderer: "direct", cache: directory, width: "200pt", async: false }, gabc_self
+   ), svg, { { top: 0, bottom: 40 } }
+   -- An unsupported element falls back to the external renderer (rsvg).
+   found = false
+   for entry in lfs.dir directory
+      found = true if entry\match "%.fallback%.pdf$"
+   assert_truthy found, "fallback PDF"
 
 scenario "renderer-default-image", ->
    directory = "tmp/spec-sile/cache-default-image"

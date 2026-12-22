@@ -35,6 +35,7 @@ engine_digest = require "gabc_engine_digest"
 gabc_async = require "gabc_async"
 gabc_bars = require "gabc_bars"
 gabc_pdf = require "gabc_pdf"
+gabc_direct = require "gabc_direct"
 gabc_util = require "gabc_util"
 gabc_options = require "gabc_options"
 
@@ -93,7 +94,7 @@ setting_declarations = {
    { "gabc.initialxoffset", "string or number or nil", nil, "Horizontal offset of the drop cap image; negative = left" }
    { "gabc.initialyoffset", "string or number or nil", nil, "Vertical offset of the drop cap image; positive = down" }
    { "gabc.textfont", "string", "", "Font family for the lyrics; empty = document font" }
-   { "gabc.renderer", "string", "auto", "auto, rsvg or sile (SVG renderer)" }
+   { "gabc.renderer", "string", "auto", "auto, rsvg, sile or direct (SVG renderer)" }
    { "gabc.orthography", "string", "1962", "Latin orthography: 1962 (default) or original" }
    { "gabc.barbreakpreference", "number", 1, "Line break preference after a bar: 0 = historical, 1 = graded by bar weight" }
    { "gabc.linebreaking", "string", "greedy", "Line breaking mode: greedy (default) or optimal" }
@@ -816,12 +817,6 @@ survey_gabc = (source, width, options, base_dir, dimensions) ->
    dropcap_overlay.reset!
    series, passes
 
--- Write one system as a PDF 1.4 file: rsvg-convert renders the SVG
--- (text, <use>, transforms, colours) and Ghostscript rewrites its PDF in a
--- flavour libtexpdf can embed (measured: cairo's PDF 1.7 is rejected by
--- libtexpdf's imagebbox, PDF 1.4 is accepted). 1.4 keeps transparency, so an
--- image with alpha stays a small image + SMask instead of flattening the
--- whole page.
 -- One Ghostscript rewrite of a PDF into the flavour libtexpdf can embed.
 -- `compress` false keeps the content streams plain, for condense_lyrics.
 ghostscript_pdf = (input, output, compress) ->
@@ -833,18 +828,17 @@ ghostscript_pdf = (input, output, compress) ->
       shell_quote(input)
    run command
 
-system_pdf = (svg, svg_path, pdf_path, renderer, lyric) ->
-   -- Both files are cache entries other profiles read while engraving: write
-   -- them under unique temporary names and rename once complete, so a reader
-   -- never embeds a truncated SVG or PDF (see gabc_util.atomic_write).
-   assert atomic_write svg_path, svg
-   if renderer == "sile"
-      return svg_path
+-- Convert one stored SVG slice to a PDF 1.4 file: rsvg-convert renders it
+-- (text, <use>, transforms, colours) and Ghostscript rewrites its PDF in a
+-- flavour libtexpdf can embed (measured: cairo's PDF 1.7 is rejected by
+-- libtexpdf's imagebbox, PDF 1.4 is accepted). 1.4 keeps transparency, so an
+-- image with alpha stays a small image + SMask instead of flattening the
+-- whole page. With a lyric scale, the first Ghostscript pass keeps the
+-- streams plain so condense_lyrics can rewrite the text matrices in place; a
+-- second one compresses the result.
+convert_pdf = (svg_path, pdf_path, lyric) ->
    raw_pdf = temporary_path (pdf_path\gsub "%.pdf$", ".rsvg.pdf")
    pdf_temporary = temporary_path pdf_path
-   -- With a lyric scale, the first Ghostscript pass keeps the streams plain
-   -- so condense_lyrics can rewrite the text matrices in place; a second one
-   -- compresses the result. Without it, one pass, compressed.
    condense = lyric and lyric.scale and lyric.scale != 1
    intermediate = condense and temporary_path(pdf_path\gsub "%.pdf$", ".gs.pdf") or pdf_temporary
    cleanup = ->
@@ -889,6 +883,15 @@ system_pdf = (svg, svg_path, pdf_path, renderer, lyric) ->
       SU.error "gabc: cannot rename " .. pdf_temporary .. " to " .. pdf_path
    pdf_path
 
+system_pdf = (svg, svg_path, pdf_path, renderer, lyric) ->
+   -- Both files are cache entries other profiles read while engraving: write
+   -- them under unique temporary names and rename once complete, so a reader
+   -- never embeds a truncated SVG or PDF (see gabc_util.atomic_write).
+   assert atomic_write svg_path, svg
+   if renderer == "sile" or renderer == "direct"
+      return svg_path
+   convert_pdf svg_path, pdf_path, lyric
+
 -- Glue and penalty after a system. The page builder rates a break by
 -- (leftover / stretch)^3 and accepts it only below its inf_bad cap. A system
 -- is far taller than a text line, so a paragraph skip's 1pt leaves every
@@ -904,9 +907,26 @@ push_system_break = ->
    SILE.typesetter\pushVglue break_glue
    SILE.call "penalty", { penalty: 0 }
 
-insert_system = (path, width, renderer, left, dropcap, word_end) ->
+insert_system = (path, width, renderer, left, dropcap, word_end, lyric_scale) ->
    SILE.typesetter\leaveHmode!
    left = left or 0
+   direct_done = false
+   if renderer == "direct"
+      direct_done = gabc_direct.insert_system path, width, lyric_scale
+      unless direct_done
+         -- The SVG is outside the direct subset: convert it exactly like the
+         -- default renderer (lyric condensation included) and embed the PDF.
+         fallback = (path\gsub "%.svg$", "") .. ".fallback.pdf"
+         unless file_exists fallback
+            lyric = nil
+            if lyric_scale and lyric_scale != 1
+               handle = io.open path, "rb"
+               svg_text = handle and handle\read "*a"
+               handle\close! if handle
+               if svg_text
+                  lyric = { scale: lyric_scale, sentinel: gabc_pdf.sentinel_for svg_text }
+            convert_pdf path, fallback, lyric
+         path = fallback
    if renderer == "sile"
       -- Scale the slice to the frame width, like the default renderer does
       -- through \img (its natural width is in SVG user units, 4/3 of a pt).
@@ -927,9 +947,9 @@ insert_system = (path, width, renderer, left, dropcap, word_end) ->
                   cursor_y - dropcap.system_height + dropcap.y,
                   dropcap.width, dropcap.height, 1)
          }
-   elseif left <= 0
+   elseif not direct_done and left <= 0
       SILE.call "img", { src: path, width: string.format("%.4fpt", width) }
-   else
+   elseif not direct_done
       -- The slice was widened on the left for the drop cap: draw it at its
       -- natural size shifted left, while claiming only `width` so the system
       -- keeps its place in the frame.
@@ -1146,6 +1166,9 @@ prepare_input = (source, options, dimensions_override, width_override) ->
 cache_key = (options, source, width, dimensions, base_dir) ->
    font_family = sile_font(option(options, "textfont")).family
    renderer = option(options, "renderer") or "auto"
+   -- renderer=direct reuses the default renderer's cache: it draws the same
+   -- SVG slices, only the conversion differs (see render_gabc).
+   renderer = "auto" if renderer == "direct"
    key = gabc_sha1 table.concat {
       VERSION
       engine_digest.digest(root)
@@ -1300,7 +1323,8 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       source, options, dimensions_override, width_override)
    font_family = sile_font(option(options, "textfont")).family
    key = cache_key options, source, width, dimensions, base_dir
-   extension = renderer == "sile" and ".svg" or ".pdf"
+   -- direct caches its SVG slices like sile; the default renderer caches PDFs.
+   extension = (renderer == "sile" or renderer == "direct") and ".svg" or ".pdf"
 
    -- Survey: report every reachable system count in the bounds instead of
    -- inserting systems. The series is cached by key in "<key>.series" (the
@@ -1340,6 +1364,13 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          assert atomic_write dropcap_png, data
 
    manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
+   -- renderer=direct draws the same slices: it reads the default renderer's
+   -- manifest (so an existing cache is reused) but writes its own, never
+   -- touching the default one.
+   manifest_target = manifest
+   if manifest and renderer == "direct"
+      manifest_target = directory .. "/" .. key .. ".direct.manifest"
+      manifest = manifest_target if file_exists manifest_target
    cached = read_manifest manifest, directory, key, extension
    systems = cached.systems
    left_offsets = cached.left_offsets
@@ -1418,7 +1449,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          values[#values + 1] = tostring lettrine_merge_used or "1"
          -- Written last and atomically: the systems are already in place
          -- when the manifest appears, and a reader never parses a partial one.
-         assert atomic_write manifest, table.concat values, " "
+         assert atomic_write manifest_target, table.concat values, " "
    if dropcap_png and image_pages[1]
       image_pages[1].path = dropcap_png
 
@@ -1429,7 +1460,8 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    page_preference = number_option options, "pagebreakpreference", 1
    for index, path in ipairs systems
       insert_system path, width, renderer, left_offsets[index] or 0,
-         index == 1 and image_pages[1] or nil, words[index]
+         index == 1 and image_pages[1] or nil, words[index],
+         lyric_scale_used or number_option(options, "lyricwidthscale", 1)
       -- A break after an important bar is slightly preferable. The penalty
       -- never forces a break (SILE's inf_bad is 10000).
       if index < #systems

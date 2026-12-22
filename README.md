@@ -132,7 +132,7 @@ name: Kyrie III;
 | `jobs` | nombre de cœurs | nombre de workers du pool asynchrone |
 | `asyncvariants` | vide | jeux de bornes `min:max[:passes]` (séparés par des espaces) dont le pool sonde aussi la série et grave chaque compte atteignable (voir « Cache asynchrone ») |
 | `textfont` | police du document | famille de police des paroles |
-| `renderer` | `auto` | `auto`/`rsvg` (conversion externe) ou `sile` (paquet `svg` de SILE) |
+| `renderer` | `auto` | `auto`/`rsvg` (conversion externe), `sile` (paquet `svg` de SILE) ou `direct` (dessin par SILE : paroles en texte, notes en glyphes d'une police musicale générée ; voir « Rendu direct ») |
 | `orthography` | `1962` | orthographe latine du texte lyrique : `1962` (`cœli` → `cæli`, `numquam` → `nunquam`…) ou `original` (celle du GABC) |
 | `barbreakpreference` | `1` | préférence de coupure de ligne après une barre : `0` = coupures historiques du moteur, `1` = graduée par importance de la barre (minor 2, maior 3, finalis 4 ; virgula et minima sans bonus), au-delà = préférence renforcée |
 | `pagebreakpreference` | `1` | préférence de saut de page après la barre qui termine un système : `0` = aucune pénalité ajoutée, `1` = `-50 × (poids − 1)`, au-delà = renforcée ; la pénalité ne force jamais le saut |
@@ -402,6 +402,43 @@ tombent entre deux systèmes sans jamais couper une portée.
 `renderer=sile` force la voie 1 (utile pour un SVG qui n'aurait ni texte, ni
 `<use>`, ni transformation) ; `renderer=rsvg` force la voie 3. Dans la voie 1,
 la lettrine image est dessinée séparément par SILE (voir « Lettrines »).
+
+### Rendu direct (`renderer=direct`)
+
+La voie 3 écrit chaque système comme un petit PDF : chaque système y apporte
+ses propres sous-ensembles de police et redessine ses notes par leurs
+contours. `renderer=direct` dessine la même tranche SVG avec l'outputter de
+SILE, sans conversion externe :
+
+- les paroles, la lettrine texte et l'annotation passent par le shaper de
+  SILE, donc chaque police du document n'est écrite qu'une fois dans le PDF ;
+  la condensation des paroles (`lyricwidthscale`) est une vraie échelle
+  horizontale du texte (`Tz` par une matrice), pas un redessin ;
+- chaque neume devient un glyphe d'une police musicale TrueType générée à
+  partir des `<defs>` de la tranche : chaque dessin de glyphe est écrit une
+  fois dans le programme de police, et chaque note n'est plus qu'un court
+  dessin de texte. Les définitions sont regroupées par tranche ; un glyphe
+  inconnu ouvre une nouvelle police (nommée par le contenu, donc réutilisée
+  d'une exécution à l'autre), jamais réécrite une fois chargée ;
+- les lignes de portée, hampes et barres sont des traits ;
+- chaque tranche ne dessine que ce qui touche sa fenêtre (`viewBox`) : le
+  moteur répète toute la pièce dans chaque tranche, et un élément dont la
+  boîte englobante n'atteint pas la fenêtre (marge comprise) est écarté ;
+- les notes sont encadrées d'un `/Span <</ActualText ()>> BDC … EMC`, si bien
+  que la couche texte ne rend que les paroles.
+
+La clé de cache est celle du rendu par défaut : une tranche SVG déjà gravée
+est réutilisée telle quelle (aucune regravure par le moteur) ; `direct` tient
+son propre manifeste `<clé>.direct.manifest` et ne touche pas au manifeste
+du rendu par défaut. Une tranche qui sort du sous-ensemble SVG connu (élément
+inconnu, texte sous une transformation d'échelle, glyphes NABC) est rendue
+par la voie externe avec un avertissement, système par système ; une tranche
+qui contient une image (lettrine) reprend silencieusement l'ancien rendu, qui
+garde la compression d'origine du PNG.
+
+Limites : NABC et les images de lettrine sont laissés à la voie externe ; le
+rendu direct demande un SVG bien formé du moteur (c'est sa sortie) et la même
+police de texte que librsvg pour les paroles.
 
 La mise à l'échelle des paroles (`lyricwidthscale`) demande une étape de
 plus : librsvg ignore `textLength`/`lengthAdjust`, que le moteur pose sur les

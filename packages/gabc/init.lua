@@ -15,6 +15,7 @@ local engine_digest = require("gabc_engine_digest")
 local gabc_async = require("gabc_async")
 local gabc_bars = require("gabc_bars")
 local gabc_pdf = require("gabc_pdf")
+local gabc_direct = require("gabc_direct")
 local gabc_util = require("gabc_util")
 local gabc_options = require("gabc_options")
 local VERSION = "sile-gabc/0.1.9"
@@ -185,7 +186,7 @@ local setting_declarations = {
     "gabc.renderer",
     "string",
     "auto",
-    "auto, rsvg or sile (SVG renderer)"
+    "auto, rsvg, sile or direct (SVG renderer)"
   },
   {
     "gabc.orthography",
@@ -1019,12 +1020,8 @@ ghostscript_pdf = function(input, output, compress)
   command = command .. " -sOutputFile=" .. shell_quote(output) .. " " .. shell_quote(input)
   return run(command)
 end
-local system_pdf
-system_pdf = function(svg, svg_path, pdf_path, renderer, lyric)
-  assert(atomic_write(svg_path, svg))
-  if renderer == "sile" then
-    return svg_path
-  end
+local convert_pdf
+convert_pdf = function(svg_path, pdf_path, lyric)
   local raw_pdf = temporary_path((pdf_path:gsub("%.pdf$", ".rsvg.pdf")))
   local pdf_temporary = temporary_path(pdf_path)
   local condense = lyric and lyric.scale and lyric.scale ~= 1
@@ -1084,6 +1081,14 @@ system_pdf = function(svg, svg_path, pdf_path, renderer, lyric)
   end
   return pdf_path
 end
+local system_pdf
+system_pdf = function(svg, svg_path, pdf_path, renderer, lyric)
+  assert(atomic_write(svg_path, svg))
+  if renderer == "sile" or renderer == "direct" then
+    return svg_path
+  end
+  return convert_pdf(svg_path, pdf_path, lyric)
+end
 local push_system_break
 push_system_break = function()
   local stretch = SILE.typesetter.frame:getTargetLength():tonumber() or 0
@@ -1097,9 +1102,34 @@ push_system_break = function()
   })
 end
 local insert_system
-insert_system = function(path, width, renderer, left, dropcap, word_end)
+insert_system = function(path, width, renderer, left, dropcap, word_end, lyric_scale)
   SILE.typesetter:leaveHmode()
   left = left or 0
+  local direct_done = false
+  if renderer == "direct" then
+    direct_done = gabc_direct.insert_system(path, width, lyric_scale)
+    if not (direct_done) then
+      local fallback = (path:gsub("%.svg$", "")) .. ".fallback.pdf"
+      if not (file_exists(fallback)) then
+        local lyric = nil
+        if lyric_scale and lyric_scale ~= 1 then
+          local handle = io.open(path, "rb")
+          local svg_text = handle and handle:read("*a")
+          if handle then
+            handle:close()
+          end
+          if svg_text then
+            lyric = {
+              scale = lyric_scale,
+              sentinel = gabc_pdf.sentinel_for(svg_text)
+            }
+          end
+        end
+        convert_pdf(path, fallback, lyric)
+      end
+      path = fallback
+    end
+  end
   if renderer == "sile" then
     SILE.call("svg", {
       src = path,
@@ -1117,12 +1147,12 @@ insert_system = function(path, width, renderer, left, dropcap, word_end)
         end
       })
     end
-  elseif left <= 0 then
+  elseif not direct_done and left <= 0 then
     SILE.call("img", {
       src = path,
       width = string.format("%.4fpt", width)
     })
-  else
+  elseif not direct_done then
     local full_width = width + left
     local box_width, box_height = SILE.outputter:getImageSize(path, 1)
     local height = box_height * full_width / box_width
@@ -1337,6 +1367,9 @@ local cache_key
 cache_key = function(options, source, width, dimensions, base_dir)
   local font_family = sile_font(option(options, "textfont")).family
   local renderer = option(options, "renderer") or "auto"
+  if renderer == "direct" then
+    renderer = "auto"
+  end
   local key = gabc_sha1(table.concat({
     VERSION,
     engine_digest.digest(root),
@@ -1483,7 +1516,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   source, options, width, dimensions, renderer, directory, use_manifest = prepare_input(source, options, dimensions_override, width_override)
   local font_family = sile_font(option(options, "textfont")).family
   local key = cache_key(options, source, width, dimensions, base_dir)
-  local extension = renderer == "sile" and ".svg" or ".pdf"
+  local extension = (renderer == "sile" or renderer == "direct") and ".svg" or ".pdf"
   if boolean_option(options, "survey") then
     local lo, hi = targetlines_bounds_options(options)
     local budget = number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)
@@ -1524,6 +1557,13 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     end
   end
   local manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
+  local manifest_target = manifest
+  if manifest and renderer == "direct" then
+    manifest_target = directory .. "/" .. key .. ".direct.manifest"
+    if file_exists(manifest_target) then
+      manifest = manifest_target
+    end
+  end
   local cached = read_manifest(manifest, directory, key, extension)
   local systems = cached.systems
   local left_offsets = cached.left_offsets
@@ -1602,7 +1642,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
       end
       values[#values + 1] = tostring(lettrine_systems_used or "1")
       values[#values + 1] = tostring(lettrine_merge_used or "1")
-      assert(atomic_write(manifest, table.concat(values, " ")))
+      assert(atomic_write(manifest_target, table.concat(values, " ")))
     end
   end
   if dropcap_png and image_pages[1] then
@@ -1612,7 +1652,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   SILE.settings:set("document.parindent", SILE.types.node.glue())
   local page_preference = number_option(options, "pagebreakpreference", 1)
   for index, path in ipairs(systems) do
-    insert_system(path, width, renderer, left_offsets[index] or 0, index == 1 and image_pages[1] or nil, words[index])
+    insert_system(path, width, renderer, left_offsets[index] or 0, index == 1 and image_pages[1] or nil, words[index], lyric_scale_used or number_option(options, "lyricwidthscale", 1))
     if index < #systems then
       local penalty = gabc_bars.page_penalty(bars[index], page_preference)
       if penalty then
