@@ -95,6 +95,47 @@ return describe("gabc_async", function()
     assert.is_nil(lfs.attributes(taken))
     return assert.is_nil(lfs.attributes(directory .. "/a.task"))
   end)
+  it("requeues a piece once, then fails it by name", function()
+    async.enqueue(directory, task("a"))
+    local handle = assert(io.open(directory .. "/worker-1.pid", "w"))
+    handle:write("999999")
+    handle:close()
+    async.take(directory, 1)
+    assert.are.equal(1, async.requeue_dead(directory))
+    async.take(directory, 1)
+    assert.are.equal(0, async.requeue_dead(directory))
+    assert.is_nil(lfs.attributes(directory .. "/a.task"))
+    local failed = async.errors(directory)
+    assert.are.equal(1, #failed)
+    return assert.is_true(failed[1].message:match("a") ~= nil)
+  end)
+  it("succeeds when every key settled even without a live worker", function()
+    local _list_0 = {
+      "a",
+      "b"
+    }
+    for _index_0 = 1, #_list_0 do
+      local key = _list_0[_index_0]
+      local handle = assert(io.open(directory .. "/" .. key .. ".done", "w"))
+      handle:close()
+    end
+    local ticks = 0
+    local clock
+    clock = function()
+      ticks = ticks + 1
+      return os.time() + ((function()
+        if ticks > 1 then
+          return 11
+        else
+          return 0
+        end
+      end)())
+    end
+    return assert.is_true(async.wait_for(directory, {
+      a = true,
+      b = true
+    }, 1, nil, 0, clock))
+  end)
   it("gives distinct tasks to distinct workers", function()
     async.enqueue(directory, task("a"))
     async.enqueue(directory, task("b"))

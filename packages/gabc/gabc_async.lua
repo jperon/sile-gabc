@@ -195,10 +195,11 @@ local complete
 complete = function(path, ok, err)
   local base = path:gsub("%.task$", "")
   if ok then
-    return write_file(base .. ".done", "")
+    write_file(base .. ".done", "")
   else
-    return write_file(base .. ".error", tostring(err))
+    write_file(base .. ".error", tostring(err))
   end
+  return os.remove(base .. ".requeued")
 end
 local settled
 settled = function(directory, key)
@@ -297,7 +298,11 @@ requeue_dead = function(directory)
       local path = directory .. "/" .. entry
       if file_exists(directory .. "/" .. key .. ".done") or file_exists(directory .. "/" .. key .. ".error") then
         os.remove(path)
+      elseif file_exists(directory .. "/" .. key .. ".requeued") then
+        write_file(directory .. "/" .. key .. ".error", "gabc: worker died twice on " .. key)
+        os.remove(path)
       elseif os.rename(path, directory .. "/" .. key .. ".task") then
+        write_file(directory .. "/" .. key .. ".requeued", "")
         requeued = requeued + 1
       end
     end
@@ -305,7 +310,7 @@ requeue_dead = function(directory)
   return requeued
 end
 local wait_for
-wait_for = function(directory, keys, timeout, report, interval)
+wait_for = function(directory, keys, timeout, report, interval, clock)
   if timeout == nil then
     timeout = WAIT_TIMEOUT
   end
@@ -315,7 +320,10 @@ wait_for = function(directory, keys, timeout, report, interval)
   if interval == nil then
     interval = PROGRESS_INTERVAL
   end
-  local started = os.time()
+  if clock == nil then
+    clock = os.time
+  end
+  local started = clock()
   local last_progress = started
   local last_report = started
   local settled_count = 0
@@ -325,15 +333,32 @@ wait_for = function(directory, keys, timeout, report, interval)
     total = total + 1
     remaining[key] = true
   end
+  local probe
+  probe = function(now)
+    for key in pairs(remaining) do
+      if file_exists(directory .. "/" .. task_key(key) .. ".done") then
+        remaining[key] = nil
+        settled_count = settled_count + 1
+        last_progress = now
+      end
+    end
+    return settled_count == total
+  end
   local last_scan = started - 1
   while true do
-    local now = os.time()
-    if now ~= last_scan then
+    local now = clock()
+    local scanned = now ~= last_scan
+    if scanned then
       last_scan = now
       local failed = errors(directory)
       if #failed > 0 then
         return false, failed[1].message
       end
+    end
+    if probe(now) then
+      return true
+    end
+    if scanned then
       requeue_dead(directory)
       local alive = false
       local _list_0 = worker_pids(directory)
@@ -343,19 +368,14 @@ wait_for = function(directory, keys, timeout, report, interval)
           alive = true
         end
       end
-      if not alive and now - started > 10 then
-        return false, "gabc: async workers exited with " .. (total - settled_count) .. " pieces unfinished"
+      if not (alive) then
+        if probe(now) then
+          return true
+        end
+        if now - started > 10 then
+          return false, "gabc: async workers exited with " .. (total - settled_count) .. " pieces unfinished"
+        end
       end
-    end
-    for key in pairs(remaining) do
-      if file_exists(directory .. "/" .. task_key(key) .. ".done") then
-        remaining[key] = nil
-        settled_count = settled_count + 1
-        last_progress = now
-      end
-    end
-    if settled_count == total then
-      return true
     end
     if report and now - last_report >= interval then
       report(settled_count, total)

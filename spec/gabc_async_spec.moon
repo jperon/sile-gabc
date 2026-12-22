@@ -71,6 +71,30 @@ describe "gabc_async", ->
       assert.is_nil lfs.attributes taken
       assert.is_nil lfs.attributes directory .. "/a.task"
 
+   it "requeues a piece once, then fails it by name", ->
+      async.enqueue directory, task "a"
+      handle = assert io.open directory .. "/worker-1.pid", "w"
+      handle\write "999999"
+      handle\close!
+      async.take directory, 1
+      assert.are.equal 1, async.requeue_dead directory
+      async.take directory, 1
+      assert.are.equal 0, async.requeue_dead directory
+      assert.is_nil lfs.attributes directory .. "/a.task"
+      failed = async.errors directory
+      assert.are.equal 1, #failed
+      assert.is_true failed[1].message\match("a") != nil
+
+   it "succeeds when every key settled even without a live worker", ->
+      for key in *{ "a", "b" }
+         handle = assert io.open directory .. "/" .. key .. ".done", "w"
+         handle\close!
+      ticks = 0
+      clock = ->
+         ticks += 1
+         os.time! + (if ticks > 1 then 11 else 0)
+      assert.is_true async.wait_for directory, { a: true, b: true }, 1, nil, 0, clock
+
    it "gives distinct tasks to distinct workers", ->
       async.enqueue directory, task "a"
       async.enqueue directory, task "b"

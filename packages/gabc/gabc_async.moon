@@ -169,6 +169,7 @@ complete = (path, ok, err) ->
       write_file base .. ".done", ""
    else
       write_file base .. ".error", tostring err
+   os.remove base .. ".requeued"
 
 settled = (directory, key) ->
    base = task_path directory, key
@@ -222,8 +223,10 @@ live_workers = (directory) ->
 
 -- Puts back the tasks taken by a worker that died before settling them: their
 -- id is in the taken file name and in worker-<id>.pid. A key already settled
--- (the worker wrote its result just before dying) is dropped instead. Returns
--- the number of tasks requeued.
+-- (the worker wrote its result just before dying) is dropped instead. A piece
+-- is requeued once: its <key>.requeued marker makes a second death an error
+-- naming the piece, so a GABC that crashes its worker cannot kill the pool.
+-- Returns the number of tasks requeued.
 requeue_dead = (directory) ->
    live = live_workers directory
    requeued = 0
@@ -234,7 +237,12 @@ requeue_dead = (directory) ->
          if file_exists(directory .. "/" .. key .. ".done") or
                file_exists(directory .. "/" .. key .. ".error")
             os.remove path
+         elseif file_exists(directory .. "/" .. key .. ".requeued")
+            write_file directory .. "/" .. key .. ".error",
+               "gabc: worker died twice on " .. key
+            os.remove path
          elseif os.rename path, directory .. "/" .. key .. ".task"
+            write_file directory .. "/" .. key .. ".requeued", ""
             requeued += 1
    requeued
 
@@ -243,8 +251,9 @@ requeue_dead = (directory) ->
 -- worker is gone with tasks unfinished. `report(done, total)` is called at
 -- most every `interval` seconds. The directory is scanned once a second (errors,
 -- workers, dead tasks); between scans only the unsettled keys are probed.
-wait_for = (directory, keys, timeout = WAIT_TIMEOUT, report = nil, interval = PROGRESS_INTERVAL) ->
-   started = os.time!
+-- `clock` is injectable for the specs.
+wait_for = (directory, keys, timeout = WAIT_TIMEOUT, report = nil, interval = PROGRESS_INTERVAL, clock = os.time) ->
+   started = clock!
    last_progress = started
    last_report = started
    settled_count = 0
@@ -253,29 +262,39 @@ wait_for = (directory, keys, timeout = WAIT_TIMEOUT, report = nil, interval = PR
    for key in pairs keys
       total += 1
       remaining[key] = true
-   last_scan = started - 1
-   while true
-      now = os.time!
-      if now != last_scan
-         last_scan = now
-         failed = errors directory
-         if #failed > 0
-            return false, failed[1].message
-         requeue_dead directory
-         alive = false
-         for pid in *worker_pids directory
-            alive = true if process_alive pid
-         if not alive and now - started > 10
-            return false, "gabc: async workers exited with " ..
-               (total - settled_count) .. " pieces unfinished"
-      -- Only .done settles a key here: an .error is reported by the scan
-      -- above, so a failed piece is never mistaken for a success.
+   -- Only .done settles a key here: an .error is reported by the scan, so a
+   -- failed piece is never mistaken for a success. True when all are settled.
+   probe = (now) ->
       for key in pairs remaining
          if file_exists directory .. "/" .. task_key(key) .. ".done"
             remaining[key] = nil
             settled_count += 1
             last_progress = now
-      return true if settled_count == total
+      settled_count == total
+   last_scan = started - 1
+   while true
+      now = clock!
+      scanned = now != last_scan
+      if scanned
+         last_scan = now
+         failed = errors directory
+         if #failed > 0
+            return false, failed[1].message
+      -- Count before looking at the workers: they may finish the last piece
+      -- and exit between two scans, which is a success, not an exit.
+      return true if probe now
+      if scanned
+         requeue_dead directory
+         alive = false
+         for pid in *worker_pids directory
+            alive = true if process_alive pid
+         unless alive
+            -- A worker may have settled a piece between the count and this
+            -- check: count again before concluding.
+            return true if probe now
+            if now - started > 10
+               return false, "gabc: async workers exited with " ..
+                  (total - settled_count) .. " pieces unfinished"
       if report and now - last_report >= interval
          report settled_count, total
          last_report = now
