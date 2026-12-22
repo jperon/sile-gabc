@@ -875,36 +875,42 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     x = offset_option(options, "initialxoffset"),
     y = offset_option(options, "initialyoffset")
   })
-  local svg, lines, err = gabc_engine.render(source, engrave_svg, render_options)
-  local lyric_scale_used = nil
+  local svg, lines, err = nil, nil, nil
   local target = tostring(option(options, "targetlines") or "")
-  if svg and target ~= "" then
-    local targets = { }
-    if target == "-1" then
+  local lo = number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE)
+  local hi = number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE)
+  local base_scale = tonumber(render_options.lyricWidthScale) or 1
+  local base_in_bounds = base_scale >= lo and base_scale <= hi and base_scale >= 0.9 and base_scale <= 1.1
+  local targets = { }
+  if target == "-1" then
+    svg, lines, err = gabc_engine.render(source, engrave_svg, render_options)
+    if svg then
       local count = #(lines or { })
       if count > 1 then
         targets[1] = count - 1
       end
-    else
-      for n in target:gmatch("%d+") do
-        targets[#targets + 1] = tonumber(n)
-      end
     end
-    if #targets > 0 then
-      render_options.targetlines = targets
-      render_options.targetlines_min_scale = number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE)
-      render_options.targetlines_max_scale = number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE)
-      local t_svg, t_lines, t_err = gabc_engine.render(source, engrave_svg, render_options)
-      render_options.targetlines = nil
-      if t_svg and gabc_engine.targetlines_achieved then
-        svg, lines, err = t_svg, t_lines, t_err
-        lyric_scale_used = gabc_engine.lyric_width_scale
-      else
-        svg, lines, err = gabc_engine.render(source, engrave_svg, render_options)
-      end
+  elseif target ~= "" then
+    for n in target:gmatch("%d+") do
+      targets[#targets + 1] = tonumber(n)
     end
   end
-  lyric_scale_used = gabc_engine.lyric_width_scale
+  if not svg and (#targets == 0 or not base_in_bounds) then
+    svg, lines, err = gabc_engine.render(source, engrave_svg, render_options)
+  end
+  if #targets > 0 then
+    render_options.targetlines = targets
+    render_options.targetlines_min_scale = lo
+    render_options.targetlines_max_scale = hi
+    local t_svg, t_lines, t_err = gabc_engine.render(source, engrave_svg, render_options)
+    render_options.targetlines = nil
+    if t_svg and (gabc_engine.targetlines_achieved or base_in_bounds) then
+      svg, lines, err = t_svg, t_lines, t_err
+    else
+      svg, lines, err = gabc_engine.render(source, engrave_svg, render_options)
+    end
+  end
+  local lyric_scale_used = gabc_engine.lyric_width_scale
   local left_overflow = dropcap_overlay.left_overflow()
   local dropcap_svg = dropcap_overlay.image_geometry()
   dropcap_overlay.reset()

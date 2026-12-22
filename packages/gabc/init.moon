@@ -662,32 +662,45 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
       x: offset_option(options, "initialxoffset")
       y: offset_option(options, "initialyoffset")
    }
-   svg, lines, err = gabc_engine.render source, engrave_svg, render_options
+   svg, lines, err = nil, nil, nil
    -- targetlines: the engine scales the lyrics only, within the bounds, to
    -- reach the preferred system count (below 1 condenses, above 1 expands).
    -- "-1" asks for one system fewer than the natural rendering, kept only
    -- when reached.
-   lyric_scale_used = nil
    target = tostring(option(options, "targetlines") or "")
-   if svg and target != ""
-      targets = {}
-      if target == "-1"
+   lo = number_option options, "targetlinesminscale", TARGETLINES_MIN_SCALE
+   hi = number_option options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE
+   base_scale = tonumber(render_options.lyricWidthScale) or 1
+   -- The search starts from the nominal rendering when the base scale is in
+   -- its bounds and in the context's (0.9-1.1); elsewhere it is clamped and
+   -- its fallback could differ from the nominal rendering.
+   base_in_bounds = base_scale >= lo and base_scale <= hi and
+      base_scale >= 0.9 and base_scale <= 1.1
+   targets = {}
+   if target == "-1"
+      -- One system fewer than the natural count: the count is needed first.
+      svg, lines, err = gabc_engine.render source, engrave_svg, render_options
+      if svg
          count = #(lines or {})
          targets[1] = count - 1 if count > 1
+   elseif target != ""
+      for n in target\gmatch "%d+"
+         targets[#targets + 1] = tonumber n
+   -- A numeric target needs no nominal render first: the search does it.
+   if not svg and (#targets == 0 or not base_in_bounds)
+      svg, lines, err = gabc_engine.render source, engrave_svg, render_options
+   if #targets > 0
+      render_options.targetlines = targets
+      render_options.targetlines_min_scale = lo
+      render_options.targetlines_max_scale = hi
+      t_svg, t_lines, t_err = gabc_engine.render source, engrave_svg, render_options
+      render_options.targetlines = nil
+      -- On a miss the engine returns the base rendering: it is exactly the
+      -- nominal one when the base scale was in bounds, else engrave it again.
+      if t_svg and (gabc_engine.targetlines_achieved or base_in_bounds)
+         svg, lines, err = t_svg, t_lines, t_err
       else
-         for n in target\gmatch "%d+"
-            targets[#targets + 1] = tonumber n
-      if #targets > 0
-         render_options.targetlines = targets
-         render_options.targetlines_min_scale = number_option options, "targetlinesminscale", TARGETLINES_MIN_SCALE
-         render_options.targetlines_max_scale = number_option options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE
-         t_svg, t_lines, t_err = gabc_engine.render source, engrave_svg, render_options
-         render_options.targetlines = nil
-         if t_svg and gabc_engine.targetlines_achieved
-            svg, lines, err = t_svg, t_lines, t_err
-            lyric_scale_used = gabc_engine.lyric_width_scale
-         else
-            svg, lines, err = gabc_engine.render source, engrave_svg, render_options
+         svg, lines, err = gabc_engine.render source, engrave_svg, render_options
    -- The scale the engine actually applied (after its bounds), for the PDF
    -- rewrite and the cache: targetlines may have changed it.
    lyric_scale_used = gabc_engine.lyric_width_scale

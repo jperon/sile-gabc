@@ -508,16 +508,16 @@ scenario "targetlines", ->
    assert_equal 0.9, SILE.settings\get("gabc.targetlinesminscale"), "default min scale"
    assert_equal 1.1, SILE.settings\get("gabc.targetlinesmaxscale"), "default max scale"
    -- "-1" asks for one fewer than the natural count (the stub has 2). The
-   -- stub never reaches a target, so the normal render is requested again.
+   -- stub never reaches a target, but the search starts from the nominal
+   -- rendering and hands it back: no third render.
    engine = require "gabc_engine"
    engine.targetlines_achieved = false
    calls = with_stub_engine ->
       I.render_gabc "(c4) A(f) (::)", { targetlines: "-1", renderer: "sile" }, gabc_self
-   assert_equal 3, #calls, "targetlines: base, trial, fallback"
+   assert_equal 2, #calls, "targetlines: base, trial"
    assert_equal 1, calls[2].options.targetlines[1], "target -1 = natural - 1"
    assert_equal 0.9, calls[2].options.targetlines_min_scale, "default min bound"
    assert_equal 1.1, calls[2].options.targetlines_max_scale, "default max bound"
-   assert_equal nil, calls[3].options.targetlines, "fallback without targetlines"
    assert_equal false, SILE.scratch.gabc.targetlines_achieved, "not achieved"
 
 scenario "survey", ->
@@ -591,13 +591,14 @@ scenario "async-variants", ->
    assert_equal 1.08, stub_surveys[2].options.targetlines_max_scale, "extended max"
    assert_equal 24, stub_surveys[2].options.survey_max_passes, "default budget"
    -- STUB_SERIES = { 2, 3 }: the nominal (2) is skipped, 3 is engraved with
-   -- the bounds of its set (initial render, targetlines trial, fallback when
-   -- the stub does not report the target as achieved: three renders). The
-   -- extended set repeats the same counts and renders none of them again.
-   assert_equal 3, #calls, "one variant, three engine renders"
-   assert_equal 3, calls[2].options.targetlines[1], "variant target"
-   assert_equal 0.95, calls[2].options.targetlines_min_scale, "variant min"
-   assert_equal 1.05, calls[2].options.targetlines_max_scale, "variant max"
+   -- the bounds of its set (the targetlines trial alone: it starts from the
+   -- nominal rendering and the stub does not report the target as achieved,
+   -- so its base render is kept). The extended set repeats the same counts
+   -- and renders none of them again.
+   assert_equal 1, #calls, "one variant, one engine render"
+   assert_equal 3, calls[1].options.targetlines[1], "variant target"
+   assert_equal 0.95, calls[1].options.targetlines_min_scale, "variant min"
+   assert_equal 1.05, calls[1].options.targetlines_max_scale, "variant max"
    -- No asyncvariants: nothing to warm.
    task.variants = {}
    calls = with_stub_engine ->
