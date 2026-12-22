@@ -19,12 +19,6 @@ M.multiply = function(m1, m2)
     f = m1.b * m2.e + m1.d * m2.f + m1.f
   }
 end
-M.apply = function(m, x, y)
-  return {
-    m.a * x + m.c * y + m.e,
-    m.b * x + m.d * y + m.f
-  }
-end
 M.is_translation = function(m)
   return math.abs(m.a - 1) < 1e-12 and math.abs(m.b) < 1e-12 and math.abs(m.c) < 1e-12 and math.abs(m.d - 1) < 1e-12
 end

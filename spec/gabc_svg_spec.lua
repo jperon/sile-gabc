@@ -44,23 +44,6 @@ describe("gabc_svg.parse_transform", function()
     return assert.is_nil(svg.parse_transform("skewX(10)"))
   end)
 end)
-describe("gabc_svg.apply", function()
-  return it("maps a point through the matrix", function()
-    local matrix = {
-      a = 2,
-      b = 0,
-      c = 0,
-      d = 3,
-      e = 1,
-      f = -1
-    }
-    local point = svg.apply(matrix, 4, 5)
-    return assert.are.same({
-      9,
-      14
-    }, point)
-  end)
-end)
 describe("gabc_svg.parse_path", function()
   it("reads absolute moves, lines and closes", function()
     local subpaths = assert(svg.parse_path("M10 20 L30 40 Z"))

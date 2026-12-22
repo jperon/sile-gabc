@@ -33,12 +33,6 @@ describe "gabc_svg.parse_transform", ->
    it "rejects an unknown function", ->
       assert.is_nil svg.parse_transform "skewX(10)"
 
-describe "gabc_svg.apply", ->
-   it "maps a point through the matrix", ->
-      matrix = { a: 2, b: 0, c: 0, d: 3, e: 1, f: -1 }
-      point = svg.apply matrix, 4, 5
-      assert.are.same { 9, 14 }, point
-
 describe "gabc_svg.parse_path", ->
    it "reads absolute moves, lines and closes", ->
       subpaths = assert svg.parse_path "M10 20 L30 40 Z"

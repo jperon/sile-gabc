@@ -1220,18 +1220,20 @@ parse_color = function(text)
   local short = text:match("^#(%x%x%x)$")
   if short then
     local r, g, b = short:match("(%x)(%x)(%x)")
+    local rgb = gabc_pdf.hex_rgb("#" .. r .. r .. g .. g .. b .. b)
     return {
-      tonumber(r .. r, 16),
-      tonumber(g .. g, 16),
-      tonumber(b .. b, 16)
+      rgb[1] * 255,
+      rgb[2] * 255,
+      rgb[3] * 255
     }
   end
   local long = text:match("^#(%x%x%x%x%x%x)$")
   if long then
+    local rgb = gabc_pdf.hex_rgb("#" .. long)
     return {
-      tonumber(long:sub(1, 2), 16),
-      tonumber(long:sub(3, 4), 16),
-      tonumber(long:sub(5, 6), 16)
+      rgb[1] * 255,
+      rgb[2] * 255,
+      rgb[3] * 255
     }
   end
   local r, g, b = text:match("^rgb%(%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*%)$")
@@ -1774,7 +1776,7 @@ direct_slice = function(svg, directory)
   return parsed
 end
 local insert_direct_system
-insert_direct_system = function(path, width, left, lyric_scale, word_end)
+insert_direct_system = function(path, width, lyric_scale)
   local handle = io.open(path, "rb")
   local svg = handle and handle:read("*a")
   if handle then
@@ -1824,7 +1826,7 @@ insert_system = function(path, width, renderer, left, dropcap, word_end, lyric_s
   left = left or 0
   local direct_done = false
   if renderer == "direct" then
-    direct_done = insert_direct_system(path, width, left, lyric_scale, word_end)
+    direct_done = insert_direct_system(path, width, lyric_scale)
     if not (direct_done) then
       local fallback = (path:gsub("%.svg$", "")) .. ".fallback.pdf"
       local lyric = nil
