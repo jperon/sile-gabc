@@ -596,26 +596,13 @@ cache_directory = function(options)
 end
 local ensure_directory
 ensure_directory = function(path)
-  local lfs = require("lfs")
-  local attributes = lfs.attributes(path)
-  if attributes and attributes.mode == "directory" then
-    return true
-  end
-  local ok, err = lfs.mkdir(path)
-  if not ok and not (lfs.attributes(path) and lfs.attributes(path).mode == "directory") then
+  local ok, err = gabc_util.ensure_directory(path)
+  if not (ok) then
     SU.error("gabc: cannot create cache directory '" .. path .. "': " .. tostring(err))
   end
   return true
 end
-local file_exists
-file_exists = function(path)
-  local handle = io.open(path, "rb")
-  if handle then
-    handle:close()
-    return true
-  end
-  return false
-end
+local file_exists = gabc_util.file_exists
 local shell_quote = gabc_util.shell_quote
 local atomic_write = gabc_util.atomic_write
 local temporary_path = gabc_util.temporary_path

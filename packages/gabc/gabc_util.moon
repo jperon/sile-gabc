@@ -142,6 +142,27 @@ atomic_write = (path, data) ->
       return nil, "cannot rename " .. temporary .. " to " .. path
    true
 
+-- Existence checks and directory creation shared by the package and the
+-- async pool (pure: lfs and io only).
+file_exists = (path) ->
+   handle = io.open path, "rb"
+   if handle
+      handle\close!
+      return true
+   false
+
+-- Creates `path` when missing; true, or false and the lfs error.
+ensure_directory = (path) ->
+   lfs = require "lfs"
+   attributes = lfs.attributes path
+   return true if attributes and attributes.mode == "directory"
+   ok, err = lfs.mkdir path
+   return true if ok
+   attributes = lfs.attributes path
+   if attributes and attributes.mode == "directory"
+      return true
+   false, err
+
 -- ---------------------------------------------------------------------------
 -- Drop cap images
 -- ---------------------------------------------------------------------------
@@ -404,32 +425,11 @@ base64 = (data) ->
 -- SVG slicing
 -- ---------------------------------------------------------------------------
 
--- Widen a slice's viewBox (and width attribute) on the right, so elements
--- placed at the engraved width are not flush against the clipping edge.
-pad_svg_right = (svg, margin) ->
-   head = svg\match "<svg[^>]*>"
-   if not head
-      return svg
-   width = tonumber(head\match 'width="([%d%.]+)"')
-   viewbox = head\match 'viewBox="([^"]+)"'
-   minx, miny, viewwidth, viewheight = nil, nil, nil, nil
-   if viewbox
-      minx, miny, viewwidth, viewheight = viewbox\match(
-         "([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
-   if not (width and minx)
-      return svg
-   new_head = head\gsub 'width="[^"]*"', 'width="' .. (width + margin) .. '"', 1
-   new_head = new_head\gsub 'viewBox="[^"]*"',
-      'viewBox="' .. minx .. " " .. miny .. " " ..
-      (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1
-   start, stop = svg\find head, 1, true
-   svg\sub(1, start - 1) .. new_head .. svg\sub(stop + 1)
-
--- Widen a slice's viewBox (and width attribute) on the left, so an image
--- drawn at a negative x (over the margin) is not clipped. The content keeps
--- its coordinates: svg x = 0 stays at its place when the slice is drawn with
--- the matching left offset (see insert_system).
-pad_svg_left = (svg, margin) ->
+-- Widen a slice's viewBox (and width attribute) by `margin`, on the right
+-- (side 1) or on the left (side -1, for an image drawn at a negative x). The
+-- content keeps its coordinates: svg x = 0 stays at its place when the slice
+-- is drawn with the matching left offset (see insert_system).
+pad_svg = (svg, margin, side) ->
    if not margin or margin <= 0
       return svg
    head = svg\match "<svg[^>]*>"
@@ -443,12 +443,43 @@ pad_svg_left = (svg, margin) ->
          "([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
    if not (width and minx)
       return svg
+   new_minx = if side < 0 then tonumber(minx) - margin else minx
    new_head = head\gsub 'width="[^"]*"', 'width="' .. (width + margin) .. '"', 1
    new_head = new_head\gsub 'viewBox="[^"]*"',
-      'viewBox="' .. (tonumber(minx) - margin) .. " " .. miny .. " " ..
+      'viewBox="' .. new_minx .. " " .. miny .. " " ..
       (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1
    start, stop = svg\find head, 1, true
    svg\sub(1, start - 1) .. new_head .. svg\sub(stop + 1)
+
+-- Widen a slice's viewBox (and width attribute) on the right, so elements
+-- placed at the engraved width are not flush against the clipping edge.
+pad_svg_right = (svg, margin) -> pad_svg svg, margin, 1
+
+-- Widen a slice's viewBox (and width attribute) on the left, so an image
+-- drawn at a negative x (over the margin) is not clipped.
+pad_svg_left = (svg, margin) -> pad_svg svg, margin, -1
+
+-- Calls `fn(segment, index)` for each chantLine group, where segment is what
+-- belongs to that system: everything after its opening tag up to the next
+-- group (its content, closing tag and any notation emitted after it).
+for_each_system = (svg, fn) ->
+   svg = svg or ""
+   index = 0
+   position = 1
+   while true
+      start, stop = svg\find '<g class="chantLine"', position, true
+      break unless start
+      next_start = svg\find '<g class="chantLine"', stop + 1, true
+      index += 1
+      fn svg\sub(stop + 1, (next_start or #svg + 1) - 1), index
+      position = stop + 1
+
+-- Translate of the first chantLine group (its content's origin), 0, 0 when
+-- absent.
+first_line_translate = (svg) ->
+   x, y = (svg or "")\match(
+      '<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
+   tonumber(x) or 0, tonumber(y) or 0
 
 -- The svg package's minimal renderer ignores <image>. Remove the drop cap
 -- image from a slice and return where it goes in slice coordinates: the
@@ -463,11 +494,10 @@ extract_dropcap_image = (svg, geometry) ->
       return svg, nil
    close_start, close_stop = svg\find "</image>", stop + 1, true
    image_stop = close_stop or stop
-   line_x, line_y = svg\match(
-      '<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
+   line_x, line_y = first_line_translate svg
    return svg\sub(1, start - 1) .. svg\sub(image_stop + 1), {
-      x: (tonumber(line_x) or 0) + geometry.x
-      y: (tonumber(line_y) or 0) + geometry.y
+      x: line_x + geometry.x
+      y: line_y + geometry.y
       width: geometry.width
       height: geometry.height
    }
@@ -479,9 +509,8 @@ extract_dropcap_image = (svg, geometry) ->
 dropcap_extent = (svg, geometry) ->
    if not geometry or not geometry.height or geometry.height <= 0
       return nil
-   _, line_y = svg\match(
-      '<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
-   top = (tonumber(line_y) or 0) + (geometry.y or 0)
+   _, line_y = first_line_translate svg
+   top = line_y + (geometry.y or 0)
    { top: top, bottom: top + geometry.height }
 
 -- Number of systems the drop cap occupies, from its real extent: the first
@@ -520,16 +549,8 @@ rewrite_special_chars = (svg, family) ->
 -- "directive lyric" and are not syllables); a system without lyric text has no
 -- word to continue and counts as ended.
 ending_words = (svg) ->
-   svg = svg or ""
    words = {}
-   index = 0
-   position = 1
-   while true
-      group_start, group_stop = svg\find '<g class="chantLine"', position, true
-      break unless group_start
-      next_start = svg\find '<g class="chantLine"', group_stop + 1, true
-      group = svg\sub group_stop + 1, (next_start or #svg + 1) - 1
-      index += 1
+   for_each_system svg, (group, index) ->
       last = nil
       for classe, contenu in group\gmatch '<text[^>]-class="([^"]*)"[^>]*>(.-)</text>'
          if classe == "lyric"
@@ -537,7 +558,6 @@ ending_words = (svg) ->
             texte = texte\match "^%s*(.-)%s*$"
             last = texte if texte != ""
       words[index] = not (last and last\sub(-1) == "-")
-      position = group_stop + 1
    words
 
 -- Choose a family able to draw the ℣/℟ signs: `family` when the face
@@ -577,6 +597,10 @@ M.decode_png_mask = decode_png_mask
 M.base64 = base64
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
+M.for_each_system = for_each_system
+M.first_line_translate = first_line_translate
+M.file_exists = file_exists
+M.ensure_directory = ensure_directory
 M.extract_dropcap_image = extract_dropcap_image
 M.dropcap_extent = dropcap_extent
 M.dropcap_systemes = dropcap_systemes

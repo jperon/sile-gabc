@@ -30,16 +30,7 @@ execute = function(command)
     return result == true
   end
 end
-local file_exists
-file_exists = function(path)
-  local handle = io.open(path, "rb")
-  if handle then
-    handle:close()
-    return true
-  else
-    return false
-  end
-end
+local file_exists = gabc_util.file_exists
 local read_file
 read_file = function(path)
   local handle = io.open(path, "rb")
@@ -57,15 +48,7 @@ write_file = function(path, data)
   handle:close()
   return true
 end
-local ensure_directory
-ensure_directory = function(path)
-  local attributes = lfs.attributes(path)
-  if attributes and attributes.mode == "directory" then
-    return true
-  end
-  lfs.mkdir(path)
-  return true
-end
+local ensure_directory = gabc_util.ensure_directory
 local entries
 entries = function(directory)
   local list = { }

@@ -129,6 +129,32 @@ atomic_write = function(path, data)
   end
   return true
 end
+local file_exists
+file_exists = function(path)
+  local handle = io.open(path, "rb")
+  if handle then
+    handle:close()
+    return true
+  end
+  return false
+end
+local ensure_directory
+ensure_directory = function(path)
+  local lfs = require("lfs")
+  local attributes = lfs.attributes(path)
+  if attributes and attributes.mode == "directory" then
+    return true
+  end
+  local ok, err = lfs.mkdir(path)
+  if ok then
+    return true
+  end
+  attributes = lfs.attributes(path)
+  if attributes and attributes.mode == "directory" then
+    return true
+  end
+  return false, err
+end
 local PNG_SIGNATURE = "\137PNG\r\n\26\n"
 local u32
 u32 = function(data, position)
@@ -429,28 +455,8 @@ base64 = function(data)
   end
   return table.concat(out)
 end
-local pad_svg_right
-pad_svg_right = function(svg, margin)
-  local head = svg:match("<svg[^>]*>")
-  if not head then
-    return svg
-  end
-  local width = tonumber(head:match('width="([%d%.]+)"'))
-  local viewbox = head:match('viewBox="([^"]+)"')
-  local minx, miny, viewwidth, viewheight = nil, nil, nil, nil
-  if viewbox then
-    minx, miny, viewwidth, viewheight = viewbox:match("([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)%s+([%-%d%.]+)")
-  end
-  if not (width and minx) then
-    return svg
-  end
-  local new_head = head:gsub('width="[^"]*"', 'width="' .. (width + margin) .. '"', 1)
-  new_head = new_head:gsub('viewBox="[^"]*"', 'viewBox="' .. minx .. " " .. miny .. " " .. (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1)
-  local start, stop = svg:find(head, 1, true)
-  return svg:sub(1, start - 1) .. new_head .. svg:sub(stop + 1)
-end
-local pad_svg_left
-pad_svg_left = function(svg, margin)
+local pad_svg
+pad_svg = function(svg, margin, side)
   if not margin or margin <= 0 then
     return svg
   end
@@ -467,10 +473,45 @@ pad_svg_left = function(svg, margin)
   if not (width and minx) then
     return svg
   end
+  local new_minx
+  if side < 0 then
+    new_minx = tonumber(minx) - margin
+  else
+    new_minx = minx
+  end
   local new_head = head:gsub('width="[^"]*"', 'width="' .. (width + margin) .. '"', 1)
-  new_head = new_head:gsub('viewBox="[^"]*"', 'viewBox="' .. (tonumber(minx) - margin) .. " " .. miny .. " " .. (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1)
+  new_head = new_head:gsub('viewBox="[^"]*"', 'viewBox="' .. new_minx .. " " .. miny .. " " .. (tonumber(viewwidth) + margin) .. " " .. viewheight .. '"', 1)
   local start, stop = svg:find(head, 1, true)
   return svg:sub(1, start - 1) .. new_head .. svg:sub(stop + 1)
+end
+local pad_svg_right
+pad_svg_right = function(svg, margin)
+  return pad_svg(svg, margin, 1)
+end
+local pad_svg_left
+pad_svg_left = function(svg, margin)
+  return pad_svg(svg, margin, -1)
+end
+local for_each_system
+for_each_system = function(svg, fn)
+  svg = svg or ""
+  local index = 0
+  local position = 1
+  while true do
+    local start, stop = svg:find('<g class="chantLine"', position, true)
+    if not (start) then
+      break
+    end
+    local next_start = svg:find('<g class="chantLine"', stop + 1, true)
+    index = index + 1
+    fn(svg:sub(stop + 1, (next_start or #svg + 1) - 1), index)
+    position = stop + 1
+  end
+end
+local first_line_translate
+first_line_translate = function(svg)
+  local x, y = (svg or ""):match('<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
+  return tonumber(x) or 0, tonumber(y) or 0
 end
 local extract_dropcap_image
 extract_dropcap_image = function(svg, geometry)
@@ -483,10 +524,10 @@ extract_dropcap_image = function(svg, geometry)
   end
   local close_start, close_stop = svg:find("</image>", stop + 1, true)
   local image_stop = close_stop or stop
-  local line_x, line_y = svg:match('<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
+  local line_x, line_y = first_line_translate(svg)
   return svg:sub(1, start - 1) .. svg:sub(image_stop + 1), {
-    x = (tonumber(line_x) or 0) + geometry.x,
-    y = (tonumber(line_y) or 0) + geometry.y,
+    x = line_x + geometry.x,
+    y = line_y + geometry.y,
     width = geometry.width,
     height = geometry.height
   }
@@ -496,8 +537,8 @@ dropcap_extent = function(svg, geometry)
   if not geometry or not geometry.height or geometry.height <= 0 then
     return nil
   end
-  local _, line_y = svg:match('<g class="chantLine"[^>]*transform="translate%(([^,]+),([^)]+)%)"')
-  local top = (tonumber(line_y) or 0) + (geometry.y or 0)
+  local _, line_y = first_line_translate(svg)
+  local top = line_y + (geometry.y or 0)
   return {
     top = top,
     bottom = top + geometry.height
@@ -541,18 +582,8 @@ rewrite_special_chars = function(svg, family)
 end
 local ending_words
 ending_words = function(svg)
-  svg = svg or ""
   local words = { }
-  local index = 0
-  local position = 1
-  while true do
-    local group_start, group_stop = svg:find('<g class="chantLine"', position, true)
-    if not (group_start) then
-      break
-    end
-    local next_start = svg:find('<g class="chantLine"', group_stop + 1, true)
-    local group = svg:sub(group_stop + 1, (next_start or #svg + 1) - 1)
-    index = index + 1
+  for_each_system(svg, function(group, index)
     local last = nil
     for classe, contenu in group:gmatch('<text[^>]-class="([^"]*)"[^>]*>(.-)</text>') do
       if classe == "lyric" then
@@ -564,8 +595,7 @@ ending_words = function(svg)
       end
     end
     words[index] = not (last and last:sub(-1) == "-")
-    position = group_stop + 1
-  end
+  end)
   return words
 end
 local choose_special_family
@@ -608,6 +638,10 @@ M.decode_png_mask = decode_png_mask
 M.base64 = base64
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
+M.for_each_system = for_each_system
+M.first_line_translate = first_line_translate
+M.file_exists = file_exists
+M.ensure_directory = ensure_directory
 M.extract_dropcap_image = extract_dropcap_image
 M.dropcap_extent = dropcap_extent
 M.dropcap_systemes = dropcap_systemes

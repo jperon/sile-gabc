@@ -2,6 +2,8 @@
 -- and the page break penalty that follows from it. Plain Lua, shared by the
 -- SILE package (init.lua) and the vendored-engine check (tools/check-vendor.lua).
 
+gabc_util = require "gabc_util"
+
 M = {}
 
 -- Importance of a bar, on the engine's exsurge/barbreak.moon scale, except
@@ -30,26 +32,17 @@ classes = {
 -- emitted in order. Only a terminal bar counts: the last notation, or the one
 -- followed by the sole Custos. Any other notation after a bar forgets it.
 M.ending_bars = (svg) ->
-   svg = svg or ""
    bars = {}
-   index = 0
-   position = 1
-   while true
-      group_start, group_stop = svg\find '<g class="chantLine"', position, true
-      bar_start, bar_stop, bar_class = svg\find 'class="ChantNotationElement ([%a]+)"', position
-      break unless group_start or bar_start
-      if group_start and (not bar_start or group_start < bar_start)
-         index = index + 1
-         bars[index] = bars[index] or ""
-         position = group_stop + 1
-      else
+   gabc_util.for_each_system svg, (group, index) ->
+      ending = ""
+      for bar_class in group\gmatch 'class="ChantNotationElement ([%a]+)"'
          name = classes[bar_class]
-         if name and index > 0
-            bars[index] = name
-         elseif bar_class != "Custos" and index > 0
+         if name
+            ending = name
+         elseif bar_class != "Custos"
             -- Notation after the bar: it does not end the system.
-            bars[index] = ""
-         position = bar_stop + 1
+            ending = ""
+      bars[index] = ending
    bars
 
 -- Vertical penalty preferring a page break after `bar`; nil adds nothing.

@@ -393,21 +393,12 @@ cache_directory = (options) ->
    directory
 
 ensure_directory = (path) ->
-   lfs = require "lfs"
-   attributes = lfs.attributes path
-   if attributes and attributes.mode == "directory"
-      return true
-   ok, err = lfs.mkdir path
-   if not ok and not (lfs.attributes(path) and lfs.attributes(path).mode == "directory")
+   ok, err = gabc_util.ensure_directory path
+   unless ok
       SU.error "gabc: cannot create cache directory '" .. path .. "': " .. tostring(err)
    true
 
-file_exists = (path) ->
-   handle = io.open path, "rb"
-   if handle
-      handle\close!
-      return true
-   false
+file_exists = gabc_util.file_exists
 
 shell_quote = gabc_util.shell_quote
 atomic_write = gabc_util.atomic_write

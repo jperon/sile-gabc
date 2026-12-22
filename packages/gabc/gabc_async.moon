@@ -39,13 +39,7 @@ execute = (command) ->
    else
       result == true
 
-file_exists = (path) ->
-   handle = io.open path, "rb"
-   if handle
-      handle\close!
-      true
-   else
-      false
+file_exists = gabc_util.file_exists
 
 read_file = (path) ->
    handle = io.open path, "rb"
@@ -60,11 +54,7 @@ write_file = (path, data) ->
    handle\close!
    true
 
-ensure_directory = (path) ->
-   attributes = lfs.attributes path
-   return true if attributes and attributes.mode == "directory"
-   lfs.mkdir path
-   true
+ensure_directory = gabc_util.ensure_directory
 
 entries = (directory) ->
    list = {}

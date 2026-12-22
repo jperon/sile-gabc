@@ -47,6 +47,14 @@ describe "gabc_bars.ending_bars", ->
    it "returns nothing when there is no group", ->
       assert.are.same {}, bars.ending_bars '<g class="ChantNotationElement FullBar"></g>'
 
+describe "gabc_bars.weights", ->
+   it "agrees with the engine on the bars both know", ->
+      engine = require "exsurge.barbreak"
+      for name, weight in pairs bars.weights
+         assert.are.equal weight, engine.weights[name], name
+      -- The engine also weighs virgula, minimis and minima; the package
+      -- deliberately keeps only the bars worth a page break (see gabc_bars).
+
 describe "gabc_bars.page_penalty", ->
    it "grades the penalty by bar weight", ->
       -- weights: minor/dominican 2, maior 3, finalis 4; penalty = -50*(w-1)
