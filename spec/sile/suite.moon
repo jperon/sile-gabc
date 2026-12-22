@@ -253,6 +253,32 @@ DIRECT_SVG = table.concat {
    '</svg>'
 }
 
+-- Text slices for the direct renderer. The first has a tspan whose own family
+-- (FreeSerif, which has ℣) differs from the <text> attribute (FreeMono, which
+-- lacks it), and a second <text> whose style (italic, bold, 20px) must be
+-- inherited by its span. The second slice puts ℣ in a family without it.
+DIRECT_TEXT_SVG = table.concat {
+   '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">'
+   '<g class="chantLine" transform="translate(10,20)">'
+   '<line x1="0" y1="0" x2="180" y2="0" stroke="#000" stroke-width="0.6"></line>'
+   '<text x="1" y="30" class="lyric" text-anchor="start" font-family="FreeMono" font-size="12">'
+   '<tspan style="font-family: \'FreeSerif\';fill: #c00000;">℣.</tspan></text>'
+   '<text x="1" y="50" class="lyric" text-anchor="start" font-family="FreeSerif" style="font-style: italic;font-weight: bold;font-size: 20px;font-variant: small-caps;">'
+   '<tspan>B</tspan></text>'
+   '<text x="1" y="70" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">'
+   '<tspan> C </tspan></text>'
+   '</g></svg>'
+}
+
+DIRECT_MISSING_SVG = table.concat {
+   '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">'
+   '<g class="chantLine" transform="translate(10,20)">'
+   '<line x1="0" y1="0" x2="180" y2="0" stroke="#000" stroke-width="0.6"></line>'
+   '<text x="1" y="30" class="lyric" text-anchor="start" font-family="FreeSerif" font-size="12">'
+   '<tspan style="font-family: \'FreeMono\';">℣.</tspan></text>'
+   '</g></svg>'
+}
+
 STUB_SERIES = {
    { lines: 2, scale: 1, width: 200, height: 100 }
    { lines: 3, scale: 0.96328125, width: 200, height: 140 }
@@ -460,6 +486,84 @@ scenario "renderer-direct-fallback", ->
    for entry in lfs.dir directory
       found = true if entry\match "%.fallback%.pdf$"
    assert_truthy found, "fallback PDF"
+
+scenario "renderer-direct-text", ->
+   directory = "tmp/spec-sile/cache-direct-text"
+   os.execute "rm -rf " .. directory
+   shaped = {}
+   real_shape = SILE.shaper.shapeToken
+   SILE.shaper.shapeToken = (self, text, options) ->
+      shaped[#shaped + 1] = {
+         text: text
+         family: options.family
+         style: options.style
+         weight: options.weight
+         size: options.size
+         features: options.features
+      }
+      real_shape self, text, options
+   ok, failure = pcall ->
+      with_stub_engine ( ->
+         I.render_gabc "(c4) A(f) (::)\n",
+            { renderer: "direct", cache: directory, width: "200pt", async: false }, gabc_self
+      ), DIRECT_TEXT_SVG, { { top: 0, bottom: 40 } }
+   SILE.shaper.shapeToken = real_shape
+   error failure unless ok
+   -- The tspan's own family wins over the <text> attribute.
+   sign = nil
+   for entry in *shaped
+      sign = entry if entry.text\find "℣", 1, true
+   assert_truthy sign, "versicle shaped"
+   assert_equal "FreeSerif", sign.family, "tspan family used"
+   -- A span without its own style inherits the <text> style.
+   letter = nil
+   for entry in *shaped
+      letter = entry if entry.text == "B"
+   assert_truthy letter, "styled text shaped"
+   assert_equal "FreeSerif", letter.family, "text family inherited"
+   assert_equal "italic", letter.style, "text style inherited"
+   assert_equal 700, letter.weight, "bold text weight"
+   assert_close 15, letter.size, "text style size"
+   assert_match "%+smcp", letter.features, "small caps feature"
+   -- Default SVG whitespace handling trims a span's text; the parser keeps
+   -- what it is given and the direct renderer applies the rule.
+   spaced = nil
+   for entry in *shaped
+      spaced = entry if entry.text\find "C", 1, true
+   assert_truthy spaced, "spaced text shaped"
+   assert_equal "C", spaced.text, "span text trimmed"
+   -- A family that has the sign needs no fallback.
+   lfs = require "lfs"
+   fallback = false
+   for entry in lfs.dir directory
+      fallback = true if entry\match "%.fallback%.pdf$"
+   assert_equal false, fallback, "no fallback with a full font"
+
+scenario "renderer-direct-missing-glyph", ->
+   directory = "tmp/spec-sile/cache-direct-missing"
+   os.execute "rm -rf " .. directory
+   warnings = {}
+   real_warn = SU.warn
+   SU.warn = (message) -> warnings[#warnings + 1] = tostring message
+   ok, failure = pcall ->
+      with_stub_engine ( ->
+         I.render_gabc "(c4) A(f) (::)\n",
+            { renderer: "direct", cache: directory, width: "200pt", async: false }, gabc_self
+      ), DIRECT_MISSING_SVG, { { top: 0, bottom: 40 } }
+   SU.warn = real_warn
+   error failure unless ok
+   -- ℣ has no glyph in FreeMono: the slice goes back to the external renderer.
+   lfs = require "lfs"
+   fallback = false
+   for entry in lfs.dir directory
+      fallback = true if entry\match "%.fallback%.pdf$"
+   assert_truthy fallback, "missing glyph falls back"
+   named = false
+   for message in *warnings
+      if message\match("missing glyph") and message\find("℣", 1, true) and
+            message\find("FreeMono", 1, true)
+         named = true
+   assert_truthy named, "warning names the character and the font"
 
 scenario "renderer-default-image", ->
    directory = "tmp/spec-sile/cache-default-image"

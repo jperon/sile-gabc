@@ -943,26 +943,27 @@ M.parse_document = function(source)
       end
       local spans = { }
       local collect = nil
-      collect = function(element, inherited)
+      collect = function(element, inherited_space)
         local _list_1 = element.children
         for _index_0 = 1, #_list_1 do
           local child = _list_1[_index_0]
           if child.tag == "tspan" then
-            local style = child.attrs.style or inherited.style or ""
+            local space = child.attrs["xml:space"] or inherited_space
             spans[#spans + 1] = {
               text = child.text,
-              style = style,
+              style = child.attrs.style or "",
               x = tonumber(child.attrs.x),
               dy = child.attrs.dy,
-              class = child.attrs.class or ""
+              class = child.attrs.class or "",
+              xml_space = space
             }
-            collect(child, inherited)
+            collect(child, space)
           elseif child.tag == "text" or child.tag == "g" then
-            collect(child, inherited)
+            collect(child, inherited_space)
           end
         end
       end
-      collect(node, { })
+      collect(node, node.attrs["xml:space"])
       local text_x = tonumber(node.attrs.x) or 0
       local text_y = tonumber(node.attrs.y) or 0
       local origin_x = here.a * text_x + here.c * text_y + here.e

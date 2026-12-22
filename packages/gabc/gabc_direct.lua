@@ -297,18 +297,65 @@ utf8_chars = function(text)
   end
   return chars
 end
+local font_family
+font_family = function(value)
+  if not value then
+    return nil
+  end
+  local name = value:match("^%s*([^,]+)")
+  if not (name) then
+    return nil
+  end
+  name = name:gsub("^%s*['\"]", ""):gsub("['\"]%s*$", ""):match("^%s*(.-)%s*$")
+  if name == "" then
+    return nil
+  else
+    return name
+  end
+end
+local font_weight
+font_weight = function(value)
+  if not value then
+    return nil
+  end
+  value = value:match("^%s*(.-)%s*$")
+  if value == "bold" then
+    return 700
+  end
+  if value == "normal" then
+    return 400
+  end
+  return tonumber(value)
+end
+local span_text
+span_text = function(span, preserve)
+  local text = span.text:gsub("[\t\n\r]", " ")
+  if preserve then
+    return text
+  end
+  return text:gsub("%s+", " "):match("^%s*(.-)%s*$")
+end
 local text_atoms
 text_atoms = function(op)
   local atoms = { }
-  local base_size = op.size
+  local text_fields = style_fields(op.style)
+  local base_size = parse_css_length(text_fields["font-size"], op.size) or op.size
+  local base_family = font_family(text_fields["font-family"]) or font_family(op.family)
+  local base_style = text_fields["font-style"] or "normal"
+  local base_weight = font_weight(text_fields["font-weight"]) or 400
+  local base_variant = text_fields["font-variant"]
   local _list_0 = op.spans
   for _index_0 = 1, #_list_0 do
     local span = _list_0[_index_0]
     local fields = style_fields(span.style)
     local size = parse_css_length(fields["font-size"], base_size) or base_size
-    local style = fields["font-style"] or "normal"
-    local weight = tonumber(fields["font-weight"]) or 400
-    local color = parse_color(fields.fill or style_fields(op.style).fill)
+    local style = fields["font-style"] or base_style
+    local weight = font_weight(fields["font-weight"]) or base_weight
+    local variant = fields["font-variant"] or base_variant
+    local family = font_family(fields["font-family"]) or base_family
+    local color = parse_color(fields.fill or text_fields.fill)
+    local preserve = span.xml_space == "preserve"
+    local text = span_text(span, preserve)
     local dy = parse_css_length(span.dy, size)
     if dy then
       atoms[#atoms + 1] = {
@@ -322,8 +369,7 @@ text_atoms = function(op)
         value = span.x
       }
     end
-    local family = op.family
-    local _list_1 = utf8_chars(span.text)
+    local _list_1 = utf8_chars(text)
     for _index_1 = 1, #_list_1 do
       local char = _list_1[_index_1]
       atoms[#atoms + 1] = {
@@ -333,6 +379,7 @@ text_atoms = function(op)
         size = size,
         style = style,
         weight = weight,
+        variant = variant,
         color = color
       }
     end
@@ -340,7 +387,7 @@ text_atoms = function(op)
   return atoms
 end
 local font_options
-font_options = function(family, size_px, style, weight)
+font_options = function(family, size_px, style, weight, variant)
   local options = SILE.font.loadDefaults({
     size = size_px * DIRECT_SCALE
   })
@@ -350,10 +397,17 @@ font_options = function(family, size_px, style, weight)
   end
   options.style = style or "normal"
   options.weight = weight or 400
+  if variant and variant:match("small%-caps") then
+    local features = options.features or ""
+    options.features = features == "" and "+smcp" or features .. ",+smcp"
+  end
   return options
 end
 local shape_text
 shape_text = function(op)
+  if op.shaped_events then
+    return op.shaped_events
+  end
   local atoms = text_atoms(op)
   local events = { }
   local text_run = nil
@@ -361,7 +415,7 @@ shape_text = function(op)
   local flush
   flush = function()
     if text_run then
-      text_run.options = font_options(text_run.family, text_run.size, text_run.style, text_run.weight)
+      text_run.options = font_options(text_run.family, text_run.size, text_run.style, text_run.weight, text_run.variant)
       text_run.items = SILE.shaper:shapeToken(text_run.text, text_run.options)
       text_run.width = 0
       local spacing = (op.letter_spacing or 0) * DIRECT_SCALE
@@ -389,7 +443,7 @@ shape_text = function(op)
         _continue_0 = true
         break
       end
-      if not text_run or text_run.family ~= atom.family or text_run.size ~= atom.size or text_run.style ~= atom.style or text_run.weight ~= atom.weight then
+      if not text_run or text_run.family ~= atom.family or text_run.size ~= atom.size or text_run.style ~= atom.style or text_run.weight ~= atom.weight or text_run.variant ~= atom.variant then
         flush()
         text_run = {
           kind = "run",
@@ -397,6 +451,7 @@ shape_text = function(op)
           size = atom.size,
           style = atom.style,
           weight = atom.weight,
+          variant = atom.variant,
           text = ""
         }
       end
@@ -411,7 +466,24 @@ shape_text = function(op)
     end
   end
   flush()
+  op.shaped_events = events
   return events
+end
+local missing_glyph
+missing_glyph = function(events)
+  for _index_0 = 1, #events do
+    local event = events[_index_0]
+    if event.kind == "run" then
+      local _list_0 = event.items
+      for _index_1 = 1, #_list_0 do
+        local item = _list_0[_index_1]
+        if item.gid == 0 and item.text and item.text:match("%S") then
+          return item.text, event.family
+        end
+      end
+    end
+  end
+  return nil
 end
 local text_run_color
 text_run_color = function(text_run, index)
@@ -664,6 +736,15 @@ direct_slice = function(svg, directory, path)
     local op = ops[_index_0]
     if op.kind == "image" then
       return nil, "image"
+    end
+  end
+  for _index_0 = 1, #ops do
+    local op = ops[_index_0]
+    if op.kind == "text" then
+      local char, family = missing_glyph(shape_text(op))
+      if char then
+        return nil, "missing glyph \"" .. char .. "\" in font \"" .. tostring(family) .. "\""
+      end
     end
   end
   return {
