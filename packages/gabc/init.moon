@@ -1222,8 +1222,10 @@ read_manifest = (manifest, directory, key, extension) ->
    -- overflow (points) of the first one, and for renderer=sile the geometry
    -- of the drop cap image drawn outside the SVG (system height, then x, y,
    -- width, height, all in points from the slice's top-left corner). One bar
-   -- name per system follows, then the lyric scale the engine applied and
-   -- whether a targetlines target was reached (absent in old manifests).
+   -- name per system follows, then the lyric scale the engine applied, the
+   -- targetlines result, one word-end flag per system, and the systems
+   -- occupied by the drop cap and merged in its first slice. Fields are read
+   -- in writing order through a cursor.
    systems = {}
    left_offsets = {}
    image_pages = {}
@@ -1248,8 +1250,12 @@ read_manifest = (manifest, directory, key, extension) ->
       fields = {}
       for field in content\gmatch "%S+"
          fields[#fields + 1] = field
-      count = tonumber fields[1]
-      left = tonumber(fields[2]) or 0
+      cursor = 0
+      next_field = ->
+         cursor += 1
+         fields[cursor]
+      count = tonumber next_field!
+      left = tonumber(next_field!) or 0
       complete = count and count > 0
       for index = 1, count or 0
          path = directory .. "/" .. key .. "-" .. index .. extension
@@ -1259,33 +1265,28 @@ read_manifest = (manifest, directory, key, extension) ->
          systems[index] = path
       if complete
          left_offsets[1] = left
-         has_image = tonumber(fields[3]) != nil
-         if has_image
+         -- The third field is the image height when a drop cap image was
+         -- drawn, a bar name otherwise.
+         image_height = tonumber fields[cursor + 1]
+         if image_height
+            cursor += 1
             image_pages[1] = {
-               system_height: tonumber(fields[3])
-               x: tonumber(fields[4]) or 0
-               y: tonumber(fields[5]) or 0
-               width: tonumber(fields[6]) or 0
-               height: tonumber(fields[7]) or 0
+               system_height: image_height
+               x: tonumber(next_field!) or 0
+               y: tonumber(next_field!) or 0
+               width: tonumber(next_field!) or 0
+               height: tonumber(next_field!) or 0
             }
-         -- One bar name per system follows the image fields ("-" = none).
-         first_bar = has_image and 8 or 3
          for index = 1, count
-            name = fields[first_bar + index - 1]
-            if name and name != "-"
-               bars[index] = name
-         -- Then the applied lyric scale and the targetlines result.
-         lyric_scale_used = tonumber fields[first_bar + count]
-         targetlines_achieved_used = tonumber(fields[first_bar + count + 1]) == 1
-         -- Then one word-end flag per system (absent in old manifests).
+            name = next_field!
+            bars[index] = name if name and name != "-"
+         lyric_scale_used = tonumber next_field!
+         targetlines_achieved_used = tonumber(next_field!) == 1
          for index = 1, count
-            flag = fields[first_bar + count + 1 + index]
-            if flag
-               words[index] = flag == "1"
-         -- Then the systems occupied by the drop cap and those merged in the
-         -- first slice (absent in old manifests).
-         lettrine_systems_used = tonumber fields[first_bar + count + 2 + count]
-         lettrine_merge_used = tonumber fields[first_bar + count + 3 + count]
+            flag = next_field!
+            words[index] = flag == "1" if flag
+         lettrine_systems_used = tonumber next_field!
+         lettrine_merge_used = tonumber next_field!
       else
          systems = {}
    {
