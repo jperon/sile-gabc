@@ -758,8 +758,7 @@ prepare_slice = function(key, svg, directory)
   return document, reason
 end
 local direct_slice
-direct_slice = function(svg, directory, path)
-  local key = path and (path:gsub("%-%d+%.svg$", "")) or nil
+direct_slice = function(svg, directory, key)
   local document, reason = prepare_slice(key, svg, directory)
   if not (document and not reason) then
     return nil, reason
@@ -814,8 +813,8 @@ insert_direct_system = function(path, width, lyric_scale)
   if not (handle) then
     return false
   end
-  local key = path and (path:gsub("%-%d+%.svg$", "")) or nil
-  local svg = nil
+  local key = path:gsub("%-%d+%.svg$", "")
+  local svg
   if key and slice_cache.key == key then
     svg = read_svg_header(handle)
   else
@@ -826,7 +825,7 @@ insert_direct_system = function(path, width, lyric_scale)
     return false
   end
   local directory = (path:match("^(.*)/[^/]*$")) or "."
-  local parsed, err = direct_slice(svg, directory, path)
+  local parsed, err = direct_slice(svg, directory, key)
   if not (parsed) then
     if err and err ~= "image" then
       SU.warn("gabc: renderer=direct: " .. tostring(err) .. "; falling back to the external renderer")
