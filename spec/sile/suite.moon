@@ -235,7 +235,7 @@ STUB_LINES = { { top: 0, bottom: 40 }, { top: 50, bottom: 90 } }
 
 STUB_SERIES = {
    { lines: 2, scale: 1, width: 200, height: 100 }
-   { lines: 3, scale: 0.96, width: 200, height: 140 }
+   { lines: 3, scale: 0.96328125, width: 200, height: 140 }
 }
 
 stub_calls = {}
@@ -493,7 +493,7 @@ scenario "lyric-width", ->
    -- At the defaults the engine emits neither attribute.
    directory = "tmp/spec-sile/cache-lyric-default"
    os.execute "rm -rf " .. directory
-   render_with_engine { renderer: "sile", cache: directory, width: "240pt" }, "(c4) Ký(f)ri(g)e. (::)\n"
+   render_with_engine { renderer: "sile", cache: directory }, "(c4) Ký(f)ri(g)e. (::)\n"
    svg = nil
    for entry in require("lfs").dir directory
       if entry\match "%-1%.svg$"
@@ -519,6 +519,10 @@ scenario "targetlines", ->
    assert_equal 0.9, calls[2].options.targetlines_min_scale, "default min bound"
    assert_equal 1.1, calls[2].options.targetlines_max_scale, "default max bound"
    assert_equal false, SILE.scratch.gabc.targetlines_achieved, "not achieved"
+   -- L'échelle de départ passe au moteur quand elle est demandée.
+   calls = with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)", { targetlines: 3, targetlinesscale: 0.95, renderer: "sile" }, gabc_self
+   assert_equal 0.95, calls[1].options.targetlines_start_scale, "start scale forwarded"
 
 scenario "survey", ->
    -- survey=true fills SILE.scratch.gabc.series from the engine and inserts
@@ -547,7 +551,7 @@ scenario "survey", ->
    assert_equal 1.05, survey.options.targetlines_max_scale, "survey max bound"
    assert_equal 9, survey.options.survey_max_passes, "survey budget"
    assert_equal 2, #SILE.scratch.gabc.series, "series exposed"
-   assert_equal 0.96, SILE.scratch.gabc.series[2].scale, "series scale"
+   assert_equal 0.96328125, SILE.scratch.gabc.series[2].scale, "series scale"
    assert_equal 7, SILE.scratch.gabc.series_passes, "passes exposed"
    assert_equal queue_before, #SILE.typesetter.state.outputQueue,
       "survey inserted a node"
@@ -556,12 +560,54 @@ scenario "survey", ->
       I.render_gabc "(c4) A(f) (::)\n", options, gabc_self
    assert_equal 0, #stub_surveys, "cached survey recomputed"
    assert_equal 2, #SILE.scratch.gabc.series, "cached series"
-   assert_equal 0.96, SILE.scratch.gabc.series[2].scale, "cached scale"
+   assert_equal 0.96328125, SILE.scratch.gabc.series[2].scale, "cached scale"
    -- The bounds are part of the key: new bounds survey again.
    options.targetlinesmaxscale = 1.06
    with_stub_engine ->
       I.render_gabc "(c4) A(f) (::)\n", options, gabc_self
    assert_equal 1, #stub_surveys, "bounds not in the cache key"
+
+scenario "targetlines scale", ->
+   -- targetlinesscale enters the cache key like the other numeric options,
+   -- and the series file round-trips the number exactly: the host reads the
+   -- scale from SILE.scratch.gabc.series whatever its origin.
+   directory = "tmp/spec-sile/cache-targetlines-scale"
+   os.execute "rm -rf " .. directory
+   options = { renderer: "sile", cache: directory }
+   calls = with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", options, gabc_self
+   assert_equal 1, #calls, "first engrave"
+   count = ->
+      total = 0
+      for entry in require("lfs").dir directory
+         total += 1 if entry\match "%.manifest$"
+      total
+   assert_equal 1, count!, "one manifest after the first engrave"
+   calls = with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", { renderer: "sile", cache: directory }, gabc_self
+   assert_equal 0, #calls, "same key hits the cache"
+   assert_equal 1, count!, "still one manifest"
+   options.targetlinesscale = 0.96328125
+   calls = with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", options, gabc_self
+   assert_equal 1, #calls, "targetlinesscale enters the key"
+   -- A survey writes the series; read back, it must give the same doubles so
+   -- that a render seeded from either one shares its cache key.
+   survey_options = { survey: true, cache: directory, width: "200pt" }
+   with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", survey_options, gabc_self
+   computed = SILE.scratch.gabc.series[2].scale
+   with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", survey_options, gabc_self
+   reread = SILE.scratch.gabc.series[2].scale
+   assert_equal computed, reread, "series scale round-trips exactly"
+   seeded = { renderer: "sile", cache: directory, width: "200pt", targetlinesscale: computed }
+   with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", seeded, gabc_self
+   seeded.targetlinesscale = reread
+   calls = with_stub_engine ->
+      I.render_gabc "(c4) A(f) (::)\n", seeded, gabc_self
+   assert_equal 0, #calls, "computed and re-read series share the key"
 
 scenario "async-variants", ->
    -- The worker prewarm surveys each bounds set and engraves every reachable
@@ -599,6 +645,8 @@ scenario "async-variants", ->
    assert_equal 3, calls[1].options.targetlines[1], "variant target"
    assert_equal 0.95, calls[1].options.targetlines_min_scale, "variant min"
    assert_equal 1.05, calls[1].options.targetlines_max_scale, "variant max"
+   -- La série de la sonde donne l'échelle de départ de la recherche.
+   assert_equal 0.96328125, calls[1].options.targetlines_start_scale, "variant start scale"
    -- No asyncvariants: nothing to warm.
    task.variants = {}
    calls = with_stub_engine ->

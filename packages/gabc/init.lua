@@ -80,6 +80,12 @@ local setting_declarations = {
     "Widest lyric scale allowed by targetlines"
   },
   {
+    "gabc.targetlinesscale",
+    "number or nil",
+    nil,
+    "Starting lyric scale of the targetlines search for its first target"
+  },
+  {
     "gabc.survey",
     "boolean",
     false,
@@ -606,7 +612,7 @@ local file_exists = gabc_util.file_exists
 local shell_quote = gabc_util.shell_quote
 local atomic_write = gabc_util.atomic_write
 local temporary_path = gabc_util.temporary_path
-local SERIES_CACHE_VERSION = 1
+local SERIES_CACHE_VERSION = 2
 local read_series
 read_series = function(path, lo, hi, budget)
   local handle = io.open(path, "rb")
@@ -616,19 +622,22 @@ read_series = function(path, lo, hi, budget)
   local content = handle:read("*a")
   handle:close()
   local header = content:match("^([^\n]*)")
-  local version, saved_lo, saved_hi, saved_budget, saved_passes = header:match("^gabc%-series (%d+) ([%d%.]+) ([%d%.]+) (%d+) (%d+)$")
+  local version, saved_lo, saved_hi, saved_budget, saved_passes = header:match("^gabc%-series (%d+) (%S+) (%S+) (%d+) (%d+)$")
   if not (version and tonumber(version) == SERIES_CACHE_VERSION) then
     return nil
   end
   saved_lo, saved_hi = tonumber(saved_lo), tonumber(saved_hi)
   saved_budget, saved_passes = tonumber(saved_budget), tonumber(saved_passes)
+  if not (saved_lo and saved_hi and saved_budget and saved_passes) then
+    return nil
+  end
   if not (saved_lo == lo and saved_hi == hi and saved_budget == budget) then
     return nil
   end
   local series = { }
   local body = content:match("^[^\n]*\n(.*)$" or "")
   for line in body:gmatch("[^\n]+") do
-    local entry_lines, scale, entry_width, entry_height = line:match("^(%d+) ([%d%.]+) ([%d%.]+) ([%d%.]+)$")
+    local entry_lines, scale, entry_width, entry_height = line:match("^(%d+) (%S+) (%S+) (%S+)$")
     if not (entry_lines) then
       return nil
     end
@@ -638,6 +647,9 @@ read_series = function(path, lo, hi, budget)
       width = tonumber(entry_width),
       height = tonumber(entry_height)
     }
+    if not (entry.scale and entry.width and entry.height) then
+      return nil
+    end
     if not (entry.lines > 0 and entry.scale >= lo - 1e-9 and entry.scale <= hi + 1e-9) then
       return nil
     end
@@ -651,11 +663,11 @@ end
 local write_series
 write_series = function(path, series, passes, lo, hi, budget)
   local values = {
-    string.format("gabc-series %d %.6f %.6f %d %d", SERIES_CACHE_VERSION, lo, hi, budget, passes)
+    string.format("gabc-series %d %.17g %.17g %d %d", SERIES_CACHE_VERSION, lo, hi, budget, passes)
   }
   for _index_0 = 1, #series do
     local entry = series[_index_0]
-    values[#values + 1] = string.format("%d %.6f %.6f %.6f", entry.lines, entry.scale, entry.width or 0, entry.height or 0)
+    values[#values + 1] = string.format("%d %.17g %.17g %.17g", entry.lines, entry.scale, entry.width or 0, entry.height or 0)
   end
   return atomic_write(path, table.concat(values, "\n") .. "\n")
 end
@@ -842,6 +854,7 @@ prepare_engine = function(source, width, options, base_dir, dimensions)
     line_breaking = option(options, "linebreaking") or "greedy",
     lyricWidthScale = lyric_width_scale,
     lyricLetterSpacing = lyric_letter_spacing,
+    targetlines_start_scale = number_option(options, "targetlinesscale", nil),
     annotationScale = annotation_scale
   }
   local rubric_italics = boolean_option(options, "rubricitalics")
@@ -1337,6 +1350,7 @@ cache_key = function(options, source, width, dimensions, base_dir)
     tostring(option(options, "targetlines") or ""),
     tostring(number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE)),
     tostring(number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE)),
+    tostring(number_option(options, "targetlinesscale", nil)),
     tostring(boolean_option(options, "survey") == true),
     tostring(number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)),
     tostring(fontsize_pt(options) or "engine"),
@@ -1369,7 +1383,6 @@ cache_key = function(options, source, width, dimensions, base_dir)
 end
 local read_manifest
 read_manifest = function(manifest, directory, key, extension)
-  manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
   local systems = { }
   local left_offsets = { }
   local image_pages = { }
@@ -1661,6 +1674,7 @@ prewarm_variants = function(task, self)
         variant.targetlines = tostring(entry.lines)
         variant.targetlinesminscale = bounds.min
         variant.targetlinesmaxscale = bounds.max
+        variant.targetlinesscale = entry.scale
         render_gabc(task.source, variant, self, task.base_dir, task.dimensions, task.width)
         SILE.typesetter.state.outputQueue = { }
         SILE.typesetter.state.nodes = { }

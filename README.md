@@ -112,6 +112,7 @@ name: Kyrie III;
 | `targetlines` | | nombre de systèmes visé par le moteur, qui n'agit que sur les paroles : `N`, liste `N1,N2` (préférée d'abord) ou `-1` (un système de moins que le rendu naturel) ; vide = inactif |
 | `targetlinesminscale` | `0.9` | borne basse de l'échelle des paroles pour `targetlines` et `survey` (condensation) |
 | `targetlinesmaxscale` | `1.1` | borne haute de l'échelle des paroles pour `targetlines` et `survey` (dilatation) |
+| `targetlinesscale` | | échelle de départ de la recherche `targetlines` pour sa première cible (un nombre déjà connu de la sonde) ; vide = recherche normale |
 | `survey` | `false` | sonde au lieu de graver : relève tous les nombres de systèmes atteignables dans les bornes et, pour chacun, l'échelle la plus proche de 1 ; la série est dans `SILE.scratch.gabc.series`, rien n'est inséré dans le document |
 | `surveymaxpasses` | `24` | nombre maximal de mises en page d'une sonde (1–64) |
 | `fontsize` | `document` | taille de la partition : `document` suit `font.size` du document, `engine` garde les tailles du moteur (12/18), ou une longueur SILE explicite (`12pt`) ; les facteurs `textscale`, `notescale`, `staffsize` s'appliquent ensuite |

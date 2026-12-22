@@ -273,7 +273,7 @@ local STUB_SERIES = {
   },
   {
     lines = 3,
-    scale = 0.96,
+    scale = 0.96328125,
     width = 200,
     height = 140
   }
@@ -580,8 +580,7 @@ scenario("lyric-width", function()
   os.execute("rm -rf " .. directory)
   render_with_engine({
     renderer = "sile",
-    cache = directory,
-    width = "240pt"
+    cache = directory
   }, "(c4) Ký(f)ri(g)e. (::)\n")
   svg = nil
   for entry in require("lfs").dir(directory) do
@@ -608,7 +607,15 @@ scenario("targetlines", function()
   assert_equal(1, calls[2].options.targetlines[1], "target -1 = natural - 1")
   assert_equal(0.9, calls[2].options.targetlines_min_scale, "default min bound")
   assert_equal(1.1, calls[2].options.targetlines_max_scale, "default max bound")
-  return assert_equal(false, SILE.scratch.gabc.targetlines_achieved, "not achieved")
+  assert_equal(false, SILE.scratch.gabc.targetlines_achieved, "not achieved")
+  calls = with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)", {
+      targetlines = 3,
+      targetlinesscale = 0.95,
+      renderer = "sile"
+    }, gabc_self)
+  end)
+  return assert_equal(0.95, calls[1].options.targetlines_start_scale, "start scale forwarded")
 end)
 scenario("survey", function()
   assert_equal(false, SILE.settings:get("gabc.survey"), "default survey")
@@ -636,7 +643,7 @@ scenario("survey", function()
   assert_equal(1.05, survey.options.targetlines_max_scale, "survey max bound")
   assert_equal(9, survey.options.survey_max_passes, "survey budget")
   assert_equal(2, #SILE.scratch.gabc.series, "series exposed")
-  assert_equal(0.96, SILE.scratch.gabc.series[2].scale, "series scale")
+  assert_equal(0.96328125, SILE.scratch.gabc.series[2].scale, "series scale")
   assert_equal(7, SILE.scratch.gabc.series_passes, "passes exposed")
   assert_equal(queue_before, #SILE.typesetter.state.outputQueue, "survey inserted a node")
   with_stub_engine(function()
@@ -644,12 +651,76 @@ scenario("survey", function()
   end)
   assert_equal(0, #stub_surveys, "cached survey recomputed")
   assert_equal(2, #SILE.scratch.gabc.series, "cached series")
-  assert_equal(0.96, SILE.scratch.gabc.series[2].scale, "cached scale")
+  assert_equal(0.96328125, SILE.scratch.gabc.series[2].scale, "cached scale")
   options.targetlinesmaxscale = 1.06
   with_stub_engine(function()
     return I.render_gabc("(c4) A(f) (::)\n", options, gabc_self)
   end)
   return assert_equal(1, #stub_surveys, "bounds not in the cache key")
+end)
+scenario("targetlines scale", function()
+  local directory = "tmp/spec-sile/cache-targetlines-scale"
+  os.execute("rm -rf " .. directory)
+  local options = {
+    renderer = "sile",
+    cache = directory
+  }
+  local calls = with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", options, gabc_self)
+  end)
+  assert_equal(1, #calls, "first engrave")
+  local count
+  count = function()
+    local total = 0
+    for entry in require("lfs").dir(directory) do
+      if entry:match("%.manifest$") then
+        total = total + 1
+      end
+    end
+    return total
+  end
+  assert_equal(1, count(), "one manifest after the first engrave")
+  calls = with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", {
+      renderer = "sile",
+      cache = directory
+    }, gabc_self)
+  end)
+  assert_equal(0, #calls, "same key hits the cache")
+  assert_equal(1, count(), "still one manifest")
+  options.targetlinesscale = 0.96328125
+  calls = with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", options, gabc_self)
+  end)
+  assert_equal(1, #calls, "targetlinesscale enters the key")
+  local survey_options = {
+    survey = true,
+    cache = directory,
+    width = "200pt"
+  }
+  with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", survey_options, gabc_self)
+  end)
+  local computed = SILE.scratch.gabc.series[2].scale
+  with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", survey_options, gabc_self)
+  end)
+  local reread = SILE.scratch.gabc.series[2].scale
+  assert_equal(computed, reread, "series scale round-trips exactly")
+  local seeded = {
+    renderer = "sile",
+    cache = directory,
+    width = "200pt",
+    targetlinesscale = computed
+  }
+  with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", seeded, gabc_self)
+  end)
+  seeded.targetlinesscale = reread
+  calls = with_stub_engine(function()
+    return I.render_gabc("(c4) A(f) (::)\n", seeded, gabc_self)
+  end)
+  return assert_equal(0, #calls, "computed and re-read series share the key")
 end)
 scenario("async-variants", function()
   local directory = "tmp/spec-sile/cache-variants"
@@ -693,6 +764,7 @@ scenario("async-variants", function()
   assert_equal(3, calls[1].options.targetlines[1], "variant target")
   assert_equal(0.95, calls[1].options.targetlines_min_scale, "variant min")
   assert_equal(1.05, calls[1].options.targetlines_max_scale, "variant max")
+  assert_equal(0.96328125, calls[1].options.targetlines_start_scale, "variant start scale")
   task.variants = { }
   calls = with_stub_engine(function()
     return I.prewarm_variants(task, gabc_self)

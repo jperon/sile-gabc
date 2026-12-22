@@ -76,6 +76,7 @@ setting_declarations = {
    { "gabc.targetlines", "string", "", "Target number of systems: N, a list N1,N2 (preferred first) or -1 (one fewer than the natural count); empty = off" }
    { "gabc.targetlinesminscale", "number", TARGETLINES_MIN_SCALE, "Narrowest lyric scale allowed by targetlines" }
    { "gabc.targetlinesmaxscale", "number", TARGETLINES_MAX_SCALE, "Widest lyric scale allowed by targetlines" }
+   { "gabc.targetlinesscale", "number or nil", nil, "Starting lyric scale of the targetlines search for its first target" }
    { "gabc.survey", "boolean", false, "Survey the reachable system counts instead of engraving; the series is in SILE.scratch.gabc.series" }
    { "gabc.surveymaxpasses", "number", SURVEY_MAX_PASSES, "Layout budget of a survey" }
    { "gabc.fontsize", "string", "document", "Score text size: document (font.size), engine (12/18) or a SILE length" }
@@ -407,8 +408,10 @@ temporary_path = gabc_util.temporary_path
 -- Survey cache: "<key>.series" next to the engraved systems. The header
 -- records the bounds and budget the series was computed with (both are also
 -- in the key); one "lines scale width height" line follows per reachable
--- count. A malformed or stale file is a miss, never an error.
-SERIES_CACHE_VERSION = 1
+-- count, every number written with %.17g so it reads back as the same double
+-- (the scale seeds the search and enters its cache key). A malformed or stale
+-- file is a miss, never an error.
+SERIES_CACHE_VERSION = 2
 
 read_series = (path, lo, hi, budget) ->
    handle = io.open path, "rb"
@@ -416,15 +419,16 @@ read_series = (path, lo, hi, budget) ->
    content = handle\read "*a"
    handle\close!
    header = content\match "^([^\n]*)"
-   version, saved_lo, saved_hi, saved_budget, saved_passes = header\match "^gabc%-series (%d+) ([%d%.]+) ([%d%.]+) (%d+) (%d+)$"
+   version, saved_lo, saved_hi, saved_budget, saved_passes = header\match "^gabc%-series (%d+) (%S+) (%S+) (%d+) (%d+)$"
    return nil unless version and tonumber(version) == SERIES_CACHE_VERSION
    saved_lo, saved_hi = tonumber(saved_lo), tonumber(saved_hi)
    saved_budget, saved_passes = tonumber(saved_budget), tonumber(saved_passes)
+   return nil unless saved_lo and saved_hi and saved_budget and saved_passes
    return nil unless saved_lo == lo and saved_hi == hi and saved_budget == budget
    series = {}
    body = content\match "^[^\n]*\n(.*)$" or ""
    for line in body\gmatch "[^\n]+"
-      entry_lines, scale, entry_width, entry_height = line\match "^(%d+) ([%d%.]+) ([%d%.]+) ([%d%.]+)$"
+      entry_lines, scale, entry_width, entry_height = line\match "^(%d+) (%S+) (%S+) (%S+)$"
       return nil unless entry_lines
       entry = {
          lines: tonumber entry_lines
@@ -432,6 +436,7 @@ read_series = (path, lo, hi, budget) ->
          width: tonumber entry_width
          height: tonumber entry_height
       }
+      return nil unless entry.scale and entry.width and entry.height
       return nil unless entry.lines > 0 and entry.scale >= lo - 1e-9 and
          entry.scale <= hi + 1e-9
       series[#series + 1] = entry
@@ -439,10 +444,10 @@ read_series = (path, lo, hi, budget) ->
    series, saved_passes
 
 write_series = (path, series, passes, lo, hi, budget) ->
-   values = { string.format "gabc-series %d %.6f %.6f %d %d",
+   values = { string.format "gabc-series %d %.17g %.17g %d %d",
       SERIES_CACHE_VERSION, lo, hi, budget, passes }
    for entry in *series
-      values[#values + 1] = string.format "%d %.6f %.6f %.6f",
+      values[#values + 1] = string.format "%d %.17g %.17g %.17g",
          entry.lines, entry.scale, entry.width or 0, entry.height or 0
    atomic_write path, table.concat(values, "\n") .. "\n"
 
@@ -626,6 +631,9 @@ prepare_engine = (source, width, options, base_dir, dimensions) ->
       -- defaults. See its docs/agents/lyric-width.md.
       lyricWidthScale: lyric_width_scale
       lyricLetterSpacing: lyric_letter_spacing
+      -- Échelle de départ de la recherche targetlines pour sa première cible
+      -- (la sonde la connaît déjà), nil = recherche normale.
+      targetlines_start_scale: number_option(options, "targetlinesscale", nil)
       -- Annotation above the drop cap: font-size factor (default 1).
       annotationScale: annotation_scale
    }
@@ -1151,6 +1159,7 @@ cache_key = (options, source, width, dimensions, base_dir) ->
       tostring(option(options, "targetlines") or "")
       tostring(number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE))
       tostring(number_option(options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE))
+      tostring(number_option(options, "targetlinesscale", nil))
       tostring(boolean_option(options, "survey") == true)
       tostring(number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES))
       tostring(fontsize_pt(options) or "engine")
@@ -1192,7 +1201,6 @@ read_manifest = (manifest, directory, key, extension) ->
    -- width, height, all in points from the slice's top-left corner). One bar
    -- name per system follows, then the lyric scale the engine applied and
    -- whether a targetlines target was reached (absent in old manifests).
-   manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
    systems = {}
    left_offsets = {}
    image_pages = {}
@@ -1481,6 +1489,8 @@ prewarm_variants = (task, self) ->
          variant.targetlines = tostring entry.lines
          variant.targetlinesminscale = bounds.min
          variant.targetlinesmaxscale = bounds.max
+         -- La sonde a déjà l'échelle de ce compte : la recherche la reprend.
+         variant.targetlinesscale = entry.scale
          render_gabc task.source, variant, self, task.base_dir, task.dimensions, task.width
          -- The worker document has no use for the typeset systems; drop them
          -- between variants so a long series stays memory-bounded.
