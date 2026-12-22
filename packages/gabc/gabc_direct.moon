@@ -7,7 +7,9 @@
 -- written once in the whole document), and each musical glyph becomes a glyph
 -- of a music font generated from the slice's <defs> (each glyph program once,
 -- drawn by its code). Staff lines, stems and bars are plain rules. A slice
--- outside the known SVG subset is left to the external renderer.
+-- outside the known SVG subset is left to the external renderer (with a
+-- warning, except for a slice with an image: libtexpdf would re-encode it,
+-- so the external renderer keeps the image as is, silently).
 --
 -- The engine writes the whole piece in every slice and shows one system
 -- through its viewBox: one document is parsed per piece and each slice draws
@@ -23,20 +25,6 @@ M = {}
 
 atomic_write = gabc_util.atomic_write
 file_exists = gabc_util.file_exists
-
--- ---------------------------------------------------------------------------
--- Direct renderer
--- ---------------------------------------------------------------------------
--- The default renderer turns each system into a small PDF (rsvg +
--- Ghostscript) embedded as a Form XObject: every system then carries its own
--- font subsets and redraws its notes as paths. The direct renderer draws the
--- SVG slice with SILE's own outputter instead: lyrics, drop cap and
--- annotation go through SILE's shaper (each face is written once in the whole
--- document), and each musical glyph becomes a glyph of a music font generated
--- from the slice's <defs> (each glyph program once, drawn by its code).
--- Staff lines, stems and bars are plain rules; the drop cap image is drawn by
--- SILE's image outputter. A slice outside the known SVG subset falls back to
--- the external renderer, with a warning.
 
 DIRECT_SCALE = 0.75 -- SVG user units (CSS px) to points: 96/72
 BLACK = gabc_svg.BLACK
@@ -536,7 +524,7 @@ insert_direct_system = (path, width, lyric_scale) ->
       outputYourself: (node, typesetter, _) ->
          cursor_x = typesetter.frame.state.cursorX\tonumber!
          cursor_y = typesetter.frame.state.cursorY\tonumber!
-         ok, draw_err = draw_direct parsed, cursor_x, cursor_y - height, lyric_scale
+         draw_direct parsed, cursor_x, cursor_y - height, lyric_scale
          typesetter.frame\advanceWritingDirection node.width
    }
    true

@@ -701,7 +701,7 @@ insert_direct_system = function(path, width, lyric_scale)
     outputYourself = function(node, typesetter, _)
       local cursor_x = typesetter.frame.state.cursorX:tonumber()
       local cursor_y = typesetter.frame.state.cursorY:tonumber()
-      local ok, draw_err = draw_direct(parsed, cursor_x, cursor_y - height, lyric_scale)
+      draw_direct(parsed, cursor_x, cursor_y - height, lyric_scale)
       return typesetter.frame:advanceWritingDirection(node.width)
     end
   })
