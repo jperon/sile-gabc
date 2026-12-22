@@ -488,6 +488,18 @@ open_mask = gabc_util.open_mask
 decode_png_mask = gabc_util.decode_png_mask
 base64 = gabc_util.base64
 
+-- One-entry caches of the drop cap image, shared by every render of the
+-- process: the decoded mask (keyed by image data and mask options) and the
+-- cache key (keyed by image data).
+image_mask_cache = nil
+image_key_cache = nil
+
+copy_image = (image) ->
+   copy = {}
+   for name, value in pairs image
+      copy[name] = value
+   copy
+
 -- A source is either raw PNG data or a path, looked up next to the GABC file
 -- first, then through SILE's input paths, then the current directory.
 read_image_source = (source, base_dir) ->
@@ -520,15 +532,24 @@ image_loader = (base_dir, options) ->
       if not data
          return nil
       options = options or {}
+      threshold = number_option options, "initialthreshold", 128
+      opening = number_option options, "initialopening", 0
+      -- One-entry cache keyed by the image data itself: a file edited on disk
+      -- is read again and misses. The engine gets a shallow copy, so it
+      -- cannot alter the cached table's fields.
+      cached = image_mask_cache
+      if cached and cached.data == data and cached.threshold == threshold and
+            cached.opening == opening
+         return copy_image cached.image
       decoded, err = decode_png_mask data, {
-         threshold: number_option(options, "initialthreshold", 128)
-         opening: number_option(options, "initialopening", 0)
+         :threshold, :opening
       }
       if not decoded
          SU.warn "gabc: lettrine image ignorée : " .. tostring(err)
          return nil
       decoded.href = "data:image/png;base64," .. base64(data)
-      decoded
+      image_mask_cache = { :data, :threshold, :opening, image: decoded }
+      copy_image decoded
 
 image_cache_key = (options, base_dir) ->
    source = option options, "initialimage"
@@ -536,7 +557,11 @@ image_cache_key = (options, base_dir) ->
       return ""
    data = read_image_source source, base_dir
    if data
-      return tostring(source) .. ":" .. gabc_sha1(data)
+      cached = image_key_cache
+      return cached.value if cached and cached.data == data
+      value = tostring(source) .. ":" .. gabc_sha1(data)
+      image_key_cache = { :data, :value }
+      return value
    tostring source
 
 -- ---------------------------------------------------------------------------

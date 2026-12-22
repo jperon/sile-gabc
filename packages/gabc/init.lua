@@ -699,6 +699,16 @@ local sliding_filter = gabc_util.sliding_filter
 local open_mask = gabc_util.open_mask
 local decode_png_mask = gabc_util.decode_png_mask
 local base64 = gabc_util.base64
+local image_mask_cache = nil
+local image_key_cache = nil
+local copy_image
+copy_image = function(image)
+  local copy = { }
+  for name, value in pairs(image) do
+    copy[name] = value
+  end
+  return copy
+end
 local read_image_source
 read_image_source = function(source, base_dir)
   if source:sub(1, #PNG_SIGNATURE) == PNG_SIGNATURE then
@@ -739,16 +749,28 @@ image_loader = function(base_dir, options)
       return nil
     end
     options = options or { }
+    local threshold = number_option(options, "initialthreshold", 128)
+    local opening = number_option(options, "initialopening", 0)
+    local cached = image_mask_cache
+    if cached and cached.data == data and cached.threshold == threshold and cached.opening == opening then
+      return copy_image(cached.image)
+    end
     local decoded, err = decode_png_mask(data, {
-      threshold = number_option(options, "initialthreshold", 128),
-      opening = number_option(options, "initialopening", 0)
+      threshold = threshold,
+      opening = opening
     })
     if not decoded then
       SU.warn("gabc: lettrine image ignorée : " .. tostring(err))
       return nil
     end
     decoded.href = "data:image/png;base64," .. base64(data)
-    return decoded
+    image_mask_cache = {
+      data = data,
+      threshold = threshold,
+      opening = opening,
+      image = decoded
+    }
+    return copy_image(decoded)
   end
 end
 local image_cache_key
@@ -759,7 +781,16 @@ image_cache_key = function(options, base_dir)
   end
   local data = read_image_source(source, base_dir)
   if data then
-    return tostring(source) .. ":" .. gabc_sha1(data)
+    local cached = image_key_cache
+    if cached and cached.data == data then
+      return cached.value
+    end
+    local value = tostring(source) .. ":" .. gabc_sha1(data)
+    image_key_cache = {
+      data = data,
+      value = value
+    }
+    return value
   end
   return tostring(source)
 end
