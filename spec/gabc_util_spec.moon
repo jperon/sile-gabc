@@ -55,6 +55,27 @@ describe "gabc_util.split_header", ->
       assert.are.equal "a;\n", header
       assert.are.equal "", body
 
+   it "agrees with the engine's implementation on the corpus", ->
+      -- The package keeps its copy (loading the engine in every spec is too
+      -- slow); this checks the two never drift.
+      engine = require "gabc_engine"
+      lfs = require "lfs"
+      check = (label, source) ->
+         expected_header, expected_body = engine.split_header source
+         header, body = u.split_header source
+         assert.are.equal expected_header, header, label
+         assert.are.equal expected_body, body, label
+      for directory in *{ "vendor/gabc/test/corpus", "examples" }
+         for entry in lfs.dir directory
+            if entry\match "%.gabc$"
+               path = directory .. "/" .. entry
+               handle = assert io.open path, "rb"
+               source = handle\read "*a"
+               handle\close!
+               check path, source
+      for source in *{ "", "abc", "%%", "%%\n", "\n%%\n", "a;\r\n%%\r\nb", "x\n  %%%\r\n y" }
+         check string.format("%q", source), source
+
 describe "gabc_util.normalize_options", ->
    it "returns the same table when there is no alias", ->
       options = { width: "10pt" }

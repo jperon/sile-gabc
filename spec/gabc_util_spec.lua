@@ -60,11 +60,51 @@ describe("gabc_util.split_header", function()
     assert.are.equal("a;\r\n", header)
     return assert.are.equal("\nbody", body)
   end)
-  return it("does not split on an inline % or a %% at end of input", function()
+  it("does not split on an inline % or a %% at end of input", function()
     assert.are.equal("a%%b\nbody", (u.split_header("a%%b\nbody")))
     local header, body = u.split_header("a;\n%%")
     assert.are.equal("a;\n", header)
     return assert.are.equal("", body)
+  end)
+  return it("agrees with the engine's implementation on the corpus", function()
+    local engine = require("gabc_engine")
+    local lfs = require("lfs")
+    local check
+    check = function(label, source)
+      local expected_header, expected_body = engine.split_header(source)
+      local header, body = u.split_header(source)
+      assert.are.equal(expected_header, header, label)
+      return assert.are.equal(expected_body, body, label)
+    end
+    local _list_0 = {
+      "vendor/gabc/test/corpus",
+      "examples"
+    }
+    for _index_0 = 1, #_list_0 do
+      local directory = _list_0[_index_0]
+      for entry in lfs.dir(directory) do
+        if entry:match("%.gabc$") then
+          local path = directory .. "/" .. entry
+          local handle = assert(io.open(path, "rb"))
+          local source = handle:read("*a")
+          handle:close()
+          check(path, source)
+        end
+      end
+    end
+    local _list_1 = {
+      "",
+      "abc",
+      "%%",
+      "%%\n",
+      "\n%%\n",
+      "a;\r\n%%\r\nb",
+      "x\n  %%%\r\n y"
+    }
+    for _index_0 = 1, #_list_1 do
+      local source = _list_1[_index_0]
+      check(string.format("%q", source), source)
+    end
   end)
 end)
 describe("gabc_util.normalize_options", function()
