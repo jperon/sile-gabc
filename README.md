@@ -462,7 +462,9 @@ dimensions, de la couleur, de la lettrine, de l'orthographe, des préférences
 de coupure, de la police et du rendu. Elle inclut aussi une empreinte SHA1 du
 contenu des modules Lua du moteur (`vendor/gabc`, hors `test/` et `tools/`) et
 du paquet (`packages/gabc`), calculée une fois par processus : une mise à jour
-du sous-module ou du paquet invalide le cache d'elle-même. Les systèmes
+du sous-module ou du paquet invalide le cache d'elle-même. Les modules qui ne
+font que dessiner les tranches en cache (`gabc_direct`, `gabc_svg`,
+`gabc_musicfont`) en sont exclus. Les systèmes
 gravés sont conservés dans `tmp-gabc/<clé>-<n>.pdf` avec un manifeste
 `<clé>.manifest` : une seconde compilation identique ne regrave rien et ne
 rappelle ni `rsvg-convert` ni Ghostscript. `tmp-gabc/` est ignoré par git.

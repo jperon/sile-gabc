@@ -19,11 +19,23 @@
 gabc_sha1 = require "gabc_sha1"
 lfs = require "lfs"
 
+-- Package modules that only draw slices already in the cache: the SVG
+-- reader, the direct renderer and its music font. They never produce what is
+-- stored there (.svg, .pdf, .manifest, .series), so a change to them must not
+-- invalidate the cache. gabc_pdf stays hashed: it writes the cached PDFs.
+-- Add a module here only when nothing but drawing depends on it; a new
+-- module is hashed by default. The list applies to packages/gabc alone.
+drawing_modules = {
+   ["gabc_direct.lua"]: true
+   ["gabc_svg.lua"]: true
+   ["gabc_musicfont.lua"]: true
+}
+
 digests = {}
 
 -- Lua sources under `directory`, as { path, relative }, `relative` being the
 -- path from the repository root (prefixed by `prefix`) so the engine and the
--- package trees cannot collide. `skip` names development directories to
+-- package trees cannot collide. `skip` names directories (and Lua files) to
 -- leave out.
 collect = (directory, prefix, files, skip) ->
    ok, iterator, state = pcall lfs.dir, directory
@@ -35,7 +47,7 @@ collect = (directory, prefix, files, skip) ->
          mode = lfs.attributes path, "mode"
          if mode == "directory"
             collect path, relative, files, skip unless skip and skip[entry]
-         elseif mode == "file" and entry\match "%.lua$"
+         elseif mode == "file" and (entry\match "%.lua$") and not (skip and skip[entry])
             files[#files + 1] = { :path, :relative }
 
 -- SHA1 of the Lua sources under <root>/vendor/gabc (runtime modules only)
@@ -46,7 +58,7 @@ digest = (root) ->
    return digests[root] if digests[root]
    files = {}
    collect root .. "/vendor/gabc", "vendor/gabc", files, { test: true, tools: true }
-   collect root .. "/packages/gabc", "packages/gabc", files
+   collect root .. "/packages/gabc", "packages/gabc", files, drawing_modules
    table.sort files, (a, b) -> a.relative < b.relative
    parts = {}
    for _, file in ipairs files

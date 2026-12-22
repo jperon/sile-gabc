@@ -139,6 +139,28 @@ return describe("gabc_engine_digest.digest", function()
     })
     return assert.are.equal("ac954f0669fe6ee7fd7205e2ef03cf2c51404bd4", digest(root))
   end)
+  it("ignores the drawing modules of packages/gabc", function()
+    local root = setup_root("drawing", {
+      ["vendor/gabc"] = engine_tree,
+      ["packages/gabc"] = {
+        ["init.lua"] = "I",
+        ["util.lua"] = "U",
+        ["gabc_direct.lua"] = "D",
+        ["gabc_svg.lua"] = "S",
+        ["gabc_musicfont.lua"] = "F"
+      }
+    })
+    return assert.are.equal(both_digest, digest(root))
+  end)
+  it("only ignores them inside packages/gabc", function()
+    local root = setup_root("vendor-drawing", {
+      ["vendor/gabc"] = {
+        ["gabc_svg.lua"] = "S"
+      },
+      ["packages/gabc"] = package_tree
+    })
+    return assert.are.equal("0acadce1a168feec03a06ae7b5cec82b193a5c8e", digest(root))
+  end)
   it("is the SHA1 of the empty string when both trees are missing", function()
     return assert.are.equal("da39a3ee5e6b4b0d3255bfef95601890afd80709", digest("tmp/spec-digest/absent"))
   end)
