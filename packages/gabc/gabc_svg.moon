@@ -339,22 +339,33 @@ M.BLACK = BLACK
 M.parse_xml = (source) ->
    root = nil
    stack = {}
+   depth = 0
+   current = nil
    position = 1
    length = #source
+   append_text = (piece) ->
+      return if piece == ""
+      if current.text == ""
+         current.text = piece
+      else
+         current.text = current.text .. piece
    while position <= length
       lt = source\find "<", position, true
       if not lt
-         if stack[#stack] then
-            stack[#stack].text = stack[#stack].text .. M.decode_entities(source\sub(position))
+         if current
+            append_text M.decode_entities(source\sub(position))
          break
-      if lt > position and stack[#stack]
-         stack[#stack].text = stack[#stack].text .. M.decode_entities(source\sub(position, lt - 1))
-      if source\sub(lt, lt + 3) == "<!--"
+      if lt > position and current
+         append_text M.decode_entities(source\sub(position, lt - 1))
+      second = source\byte lt + 1
+      if second == 33 and source\byte(lt + 2) == 45 and source\byte(lt + 3) == 45
+         -- "<!--"
          closing = source\find "-->", lt + 4, true
          return nil, "unterminated comment" unless closing
          position = closing + 3
          continue
-      if source\sub(lt, lt + 1) == "<?" then
+      if second == 63
+         -- "<?"
          closing = source\find "?>", lt + 2, true
          return nil, "unterminated declaration" unless closing
          position = closing + 2
@@ -375,24 +386,31 @@ M.parse_xml = (source) ->
             scan = closing + 1
       raw = source\sub lt + 1, gt - 1
       if raw\sub(1, 1) == "/"
-         unless stack[#stack] and stack[#stack].tag == raw\sub(2)\match "^%s*([^%s]+)"
+         unless current and current.tag == raw\match "^/%s*([^%s]+)"
             return nil, "mismatched closing tag " .. raw
-         stack[#stack] = nil
+         stack[depth] = nil
+         depth -= 1
+         current = stack[depth]
       else
          self_closing = raw\sub(-1) == "/"
          raw = raw\sub(1, -2) if self_closing
          tag, rest = raw\match "^%s*([^%s]+)(.*)$"
          node = { tag: tag, attrs: {}, children: {}, text: "" }
-         for name, value in rest\gmatch '([%w:_%-]+)%s*=%s*"([^"]*)"' do
-            node.attrs[name] = M.decode_entities(value)
-         for name, value in rest\gmatch "([%w:_%-]+)%s*=%s*'([^']*)'" do
-            node.attrs[name] = M.decode_entities(value)
-         if stack[#stack]
-            table.insert stack[#stack].children, node
+         for name, value in rest\gmatch '([%w:_%-]+)%s*=%s*"([^"]*)"'
+            node.attrs[name] = M.decode_entities value
+         -- A single-quoted attribute needs an apostrophe: without one the
+         -- second pattern could only fail, one attempt per byte of the tag.
+         if rest\find "'", 1, true
+            for name, value in rest\gmatch "([%w:_%-]+)%s*=%s*'([^']*)'"
+               node.attrs[name] = M.decode_entities value
+         if current
+            current.children[#current.children + 1] = node
          elseif not root
             root = node
-         if not self_closing
-            stack[#stack + 1] = node
+         unless self_closing
+            depth += 1
+            stack[depth] = node
+            current = node
       position = gt + 1
    return nil, "no root element" unless root
    root

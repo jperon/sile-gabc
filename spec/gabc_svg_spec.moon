@@ -119,6 +119,36 @@ describe "gabc_svg.parse_xml", ->
       assert.is_nil result
       assert.truthy err\match "mismatched"
 
+   it "reports an unterminated comment", ->
+      result, err = svg.parse_xml "<a><!-- open"
+      assert.is_nil result
+      assert.truthy err\match "unterminated comment"
+
+   it "reports an unterminated declaration", ->
+      result, err = svg.parse_xml '<?xml version="1.0"'
+      assert.is_nil result
+      assert.truthy err\match "unterminated declaration"
+
+   it "reports an unterminated tag", ->
+      result, err = svg.parse_xml "<svg width='1'"
+      assert.is_nil result
+      assert.truthy err\match "unterminated tag"
+
+   it "reports an unterminated quoted value", ->
+      result, err = svg.parse_xml '<svg width="1>'
+      assert.is_nil result
+      assert.truthy err\match "unterminated tag"
+
+   it "reports a document without a root element", ->
+      result, err = svg.parse_xml "just text"
+      assert.is_nil result
+      assert.truthy err\match "no root element"
+
+   it "admits '>' inside a quoted value", ->
+      root = assert svg.parse_xml '<t a="1>2" b=\'3>4\'>x</t>'
+      assert.are.equal "1>2", root.attrs.a
+      assert.are.equal "3>4", root.attrs.b
+
 describe "gabc_svg.parse", ->
    slice = [[<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50">
       <defs><g id="Punctum" class="glyph" transform="scale(0.5)"><path d="M0 0 L10 0 L10 10 Z"/></g></defs>
