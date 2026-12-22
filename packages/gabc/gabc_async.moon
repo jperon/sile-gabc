@@ -145,17 +145,20 @@ enqueue = (directory, task) ->
    true
 
 -- The first worker to rename the file wins; nil when the queue is empty.
+-- The taken file stays until the worker settles the task, so a worker that
+-- dies mid-render leaves it for requeue_dead. Returns the task, the queue
+-- path (for complete) and the taken path (to remove once settled).
 take = (directory, id) ->
    for entry in *entries directory
       if entry\match "%.task$"
          path = directory .. "/" .. entry
-         taken = path .. ".taken-" .. tostring id
+         taken = (path\gsub "%.task$", "") .. ".taken-" .. tostring id
          if os.rename path, taken
             text = read_file taken
-            os.remove taken
             ok, task = pcall decode, text or ""
             if ok
-               return task, path
+               return task, path, taken
+            os.remove taken
             complete path, false, task
             return nil, nil
    nil, nil
@@ -186,7 +189,7 @@ errors = (directory) ->
 pending = (directory) ->
    count = 0
    for entry in *entries directory
-      count += 1 if entry\match "%.task$" or entry\match "%.taken%-"
+      count += 1 if entry\match("%.task$") or entry\match("%.taken%-")
    count
 
 mark_stop = (directory) -> write_file directory .. "/stop", ""
@@ -207,30 +210,72 @@ worker_pids = (directory) ->
          pids[#pids + 1] = pid if pid
    pids
 
+-- Worker ids whose pid file names a live process.
+live_workers = (directory) ->
+   live = {}
+   for entry in *entries directory
+      id, pid = entry\match "^worker%-(%d+)%.pid$"
+      if id
+         pid = tonumber read_file directory .. "/" .. entry
+         live[id] = true if pid and process_alive pid
+   live
+
+-- Puts back the tasks taken by a worker that died before settling them: their
+-- id is in the taken file name and in worker-<id>.pid. A key already settled
+-- (the worker wrote its result just before dying) is dropped instead. Returns
+-- the number of tasks requeued.
+requeue_dead = (directory) ->
+   live = live_workers directory
+   requeued = 0
+   for entry in *entries directory
+      key, id = entry\match "^(.-)%.taken%-(%d+)$"
+      if key and not live[id]
+         path = directory .. "/" .. entry
+         if file_exists(directory .. "/" .. key .. ".done") or
+               file_exists(directory .. "/" .. key .. ".error")
+            os.remove path
+         elseif os.rename path, directory .. "/" .. key .. ".task"
+            requeued += 1
+   requeued
+
 -- Wait until every sent key is settled. False plus a message on a worker
 -- error, when no piece was settled for `timeout` seconds, or when every
 -- worker is gone with tasks unfinished. `report(done, total)` is called at
--- most every `interval` seconds.
+-- most every `interval` seconds. The directory is scanned once a second (errors,
+-- workers, dead tasks); between scans only the unsettled keys are probed.
 wait_for = (directory, keys, timeout = WAIT_TIMEOUT, report = nil, interval = PROGRESS_INTERVAL) ->
    started = os.time!
    last_progress = started
    last_report = started
    settled_count = 0
    total = 0
-   for _ in pairs keys
+   remaining = {}
+   for key in pairs keys
       total += 1
+      remaining[key] = true
+   last_scan = started - 1
    while true
-      failed = errors directory
-      if #failed > 0
-         return false, failed[1].message
-      count = 0
-      for key in pairs keys
-         count += 1 if settled directory, key
-      if count > settled_count
-         settled_count = count
-         last_progress = os.time!
-      return true if settled_count == total
       now = os.time!
+      if now != last_scan
+         last_scan = now
+         failed = errors directory
+         if #failed > 0
+            return false, failed[1].message
+         requeue_dead directory
+         alive = false
+         for pid in *worker_pids directory
+            alive = true if process_alive pid
+         if not alive and now - started > 10
+            return false, "gabc: async workers exited with " ..
+               (total - settled_count) .. " pieces unfinished"
+      -- Only .done settles a key here: an .error is reported by the scan
+      -- above, so a failed piece is never mistaken for a success.
+      for key in pairs remaining
+         if file_exists directory .. "/" .. task_key(key) .. ".done"
+            remaining[key] = nil
+            settled_count += 1
+            last_progress = now
+      return true if settled_count == total
       if report and now - last_report >= interval
          report settled_count, total
          last_report = now
@@ -238,12 +283,6 @@ wait_for = (directory, keys, timeout = WAIT_TIMEOUT, report = nil, interval = PR
          return false, "gabc: async pool timed out after " .. timeout ..
             "s without progress (" .. settled_count .. "/" .. total ..
             " pieces settled)"
-      alive = false
-      for pid in *worker_pids directory
-         alive = true if process_alive pid
-      if not alive and now - started > 10
-         return false, "gabc: async workers exited with " ..
-            (total - settled_count) .. " pieces unfinished"
       sleep POLL
 
 -- Ask the workers to stop (empty queue) and wait for them, then kill the
@@ -268,10 +307,11 @@ worker = (directory, id, render) ->
    return false unless directory and id
    last = os.time!
    while true
-      task, path = take directory, id
+      task, path, taken = take directory, id
       if task
          ok, err = pcall render, task
          complete path, ok, err
+         os.remove taken
          last = os.time!
       else
          break if stopped directory
@@ -297,6 +337,7 @@ worker = (directory, id, render) ->
    :stopped
    :process_alive
    :worker_pids
+   :requeue_dead
    :wait_for
    :stop_workers
    :worker

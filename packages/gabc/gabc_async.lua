@@ -176,14 +176,14 @@ take = function(directory, id)
     local entry = _list_0[_index_0]
     if entry:match("%.task$") then
       local path = directory .. "/" .. entry
-      local taken = path .. ".taken-" .. tostring(id)
+      local taken = (path:gsub("%.task$", "")) .. ".taken-" .. tostring(id)
       if os.rename(path, taken) then
         local text = read_file(taken)
-        os.remove(taken)
         local ok, task = pcall(decode, text or "")
         if ok then
-          return task, path
+          return task, path, taken
         end
+        os.remove(taken)
         complete(path, false, task)
         return nil, nil
       end
@@ -229,7 +229,7 @@ pending = function(directory)
   local _list_0 = entries(directory)
   for _index_0 = 1, #_list_0 do
     local entry = _list_0[_index_0]
-    if entry:match("%.task$" or entry:match("%.taken%-")) then
+    if entry:match("%.task$") or entry:match("%.taken%-") then
       count = count + 1
     end
   end
@@ -269,6 +269,41 @@ worker_pids = function(directory)
   end
   return pids
 end
+local live_workers
+live_workers = function(directory)
+  local live = { }
+  local _list_0 = entries(directory)
+  for _index_0 = 1, #_list_0 do
+    local entry = _list_0[_index_0]
+    local id, pid = entry:match("^worker%-(%d+)%.pid$")
+    if id then
+      pid = tonumber(read_file(directory .. "/" .. entry))
+      if pid and process_alive(pid) then
+        live[id] = true
+      end
+    end
+  end
+  return live
+end
+local requeue_dead
+requeue_dead = function(directory)
+  local live = live_workers(directory)
+  local requeued = 0
+  local _list_0 = entries(directory)
+  for _index_0 = 1, #_list_0 do
+    local entry = _list_0[_index_0]
+    local key, id = entry:match("^(.-)%.taken%-(%d+)$")
+    if key and not live[id] then
+      local path = directory .. "/" .. entry
+      if file_exists(directory .. "/" .. key .. ".done") or file_exists(directory .. "/" .. key .. ".error") then
+        os.remove(path)
+      elseif os.rename(path, directory .. "/" .. key .. ".task") then
+        requeued = requeued + 1
+      end
+    end
+  end
+  return requeued
+end
 local wait_for
 wait_for = function(directory, keys, timeout, report, interval)
   if timeout == nil then
@@ -285,45 +320,49 @@ wait_for = function(directory, keys, timeout, report, interval)
   local last_report = started
   local settled_count = 0
   local total = 0
-  for _ in pairs(keys) do
+  local remaining = { }
+  for key in pairs(keys) do
     total = total + 1
+    remaining[key] = true
   end
+  local last_scan = started - 1
   while true do
-    local failed = errors(directory)
-    if #failed > 0 then
-      return false, failed[1].message
-    end
-    local count = 0
-    for key in pairs(keys) do
-      if settled(directory, key) then
-        count = count + 1
+    local now = os.time()
+    if now ~= last_scan then
+      last_scan = now
+      local failed = errors(directory)
+      if #failed > 0 then
+        return false, failed[1].message
+      end
+      requeue_dead(directory)
+      local alive = false
+      local _list_0 = worker_pids(directory)
+      for _index_0 = 1, #_list_0 do
+        local pid = _list_0[_index_0]
+        if process_alive(pid) then
+          alive = true
+        end
+      end
+      if not alive and now - started > 10 then
+        return false, "gabc: async workers exited with " .. (total - settled_count) .. " pieces unfinished"
       end
     end
-    if count > settled_count then
-      settled_count = count
-      last_progress = os.time()
+    for key in pairs(remaining) do
+      if file_exists(directory .. "/" .. task_key(key) .. ".done") then
+        remaining[key] = nil
+        settled_count = settled_count + 1
+        last_progress = now
+      end
     end
     if settled_count == total then
       return true
     end
-    local now = os.time()
     if report and now - last_report >= interval then
       report(settled_count, total)
       last_report = now
     end
     if now - last_progress >= timeout then
       return false, "gabc: async pool timed out after " .. timeout .. "s without progress (" .. settled_count .. "/" .. total .. " pieces settled)"
-    end
-    local alive = false
-    local _list_0 = worker_pids(directory)
-    for _index_0 = 1, #_list_0 do
-      local pid = _list_0[_index_0]
-      if process_alive(pid) then
-        alive = true
-      end
-    end
-    if not alive and now - started > 10 then
-      return false, "gabc: async workers exited with " .. (total - settled_count) .. " pieces unfinished"
     end
     sleep(POLL)
   end
@@ -365,10 +404,11 @@ worker = function(directory, id, render)
   end
   local last = os.time()
   while true do
-    local task, path = take(directory, id)
+    local task, path, taken = take(directory, id)
     if task then
       local ok, err = pcall(render, task)
       complete(path, ok, err)
+      os.remove(taken)
       last = os.time()
     else
       if stopped(directory) then
@@ -402,6 +442,7 @@ return {
   stopped = stopped,
   process_alive = process_alive,
   worker_pids = worker_pids,
+  requeue_dead = requeue_dead,
   wait_for = wait_for,
   stop_workers = stop_workers,
   worker = worker,

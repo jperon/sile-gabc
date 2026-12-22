@@ -33,11 +33,43 @@ describe "gabc_async", ->
 
    it "takes a task atomically: the second take finds nothing", ->
       async.enqueue directory, task "a"
-      first = async.take directory, 1
+      first, _, taken = async.take directory, 1
       second = async.take directory, 2
       assert.are.equal "a", first.key
       assert.is_nil second
-      assert.are.equal 0, async.pending directory
+      -- The taken file stays until the worker settles the task.
+      assert.is_not_nil lfs.attributes taken
+      assert.are.equal 1, async.pending directory
+
+   it "requeues the task of a dead worker", ->
+      async.enqueue directory, task "a"
+      _, _, taken = async.take directory, 1
+      handle = assert io.open directory .. "/worker-1.pid", "w"
+      handle\write "999999"
+      handle\close!
+      assert.are.equal 1, async.requeue_dead directory
+      assert.is_nil lfs.attributes taken
+      assert.is_not_nil lfs.attributes directory .. "/a.task"
+
+   it "keeps the task of a live worker", ->
+      async.enqueue directory, task "a"
+      _, _, taken = async.take directory, 1
+      pipe = io.popen "sh -c 'echo $PPID'"
+      pid = pipe\read "*l"
+      pipe\close!
+      handle = assert io.open directory .. "/worker-1.pid", "w"
+      handle\write pid
+      handle\close!
+      assert.are.equal 0, async.requeue_dead directory
+      assert.is_not_nil lfs.attributes taken
+
+   it "drops a taken task whose key was settled just before the worker died", ->
+      async.enqueue directory, task "a"
+      _, path, taken = async.take directory, 1
+      async.complete path, true
+      assert.are.equal 0, async.requeue_dead directory
+      assert.is_nil lfs.attributes taken
+      assert.is_nil lfs.attributes directory .. "/a.task"
 
    it "gives distinct tasks to distinct workers", ->
       async.enqueue directory, task "a"
@@ -105,6 +137,12 @@ describe "gabc_async", ->
       ok, message = async.wait_for directory, { a: true }, 1
       assert.is_false ok
       assert.are.equal "bad gabc", message
+
+   it "sees an error written after the wait started", ->
+      os.execute "(sleep 0.3; printf boom > " .. directory .. "/a.error) &"
+      ok, message = async.wait_for directory, { a: true }, 2
+      assert.is_false ok
+      assert.are.equal "boom", message
 
    it "runs a worker over the queue and stops at end of queue", ->
       rendered = {}
