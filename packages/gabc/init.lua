@@ -1296,8 +1296,8 @@ finish_async = function()
     return SU.error(message)
   end
 end
-local render_gabc
-render_gabc = function(source, options, self, base_dir, dimensions_override, width_override)
+local prepare_input
+prepare_input = function(source, options, dimensions_override, width_override)
   options = normalize_options(options)
   SILE.scratch.gabc = SILE.scratch.gabc or { }
   SILE.scratch.gabc.lettrine_systemes = nil
@@ -1318,7 +1318,12 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     directory = "tmp-gabc"
   end
   ensure_directory(directory)
+  return source, options, width, dimensions, renderer, directory, use_manifest
+end
+local cache_key
+cache_key = function(options, source, width, dimensions, base_dir)
   local font_family = sile_font(option(options, "textfont")).family
+  local renderer = option(options, "renderer") or "auto"
   local key = gabc_sha1(table.concat({
     VERSION,
     engine_digest.digest(root),
@@ -1360,47 +1365,11 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     tostring(SVG_RIGHT_MARGIN),
     PDF_COMPATIBILITY
   }, "\0"))
-  local extension = renderer == "sile" and ".svg" or ".pdf"
-  if boolean_option(options, "survey") then
-    local lo, hi = targetlines_bounds_options(options)
-    local budget = number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)
-    local series_path = use_manifest and (directory .. "/" .. key .. ".series") or nil
-    local series, passes = nil, nil
-    if series_path and file_exists(series_path) then
-      series, passes = read_series(series_path, lo, hi, budget)
-    end
-    if not (series) then
-      series, passes = survey_gabc(source, width, options, base_dir, dimensions)
-      if not (series) then
-        SU.error("gabc: survey failed: " .. tostring(passes))
-      end
-      if series_path then
-        write_series(series_path, series, passes, lo, hi, budget)
-      end
-    end
-    SILE.scratch.gabc = SILE.scratch.gabc or { }
-    SILE.scratch.gabc.series = series
-    SILE.scratch.gabc.series_bounds = {
-      lo,
-      hi
-    }
-    SILE.scratch.gabc.series_passes = passes
-    return 
-  end
-  self:loadPackage("image")
-  if renderer == "sile" then
-    self:loadPackage("svg")
-  end
-  local dropcap_png = nil
-  local initial_image = option(options, "initialimage")
-  if renderer == "sile" and initial_image and initial_image ~= "" then
-    local data = read_image_source(initial_image, base_dir)
-    if data then
-      dropcap_png = directory .. "/" .. key .. "-dropcap.png"
-      assert(atomic_write(dropcap_png, data))
-    end
-  end
-  local manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
+  return key
+end
+local read_manifest
+read_manifest = function(manifest, directory, key, extension)
+  manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
   local systems = { }
   local left_offsets = { }
   local image_pages = { }
@@ -1464,6 +1433,94 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
       systems = { }
     end
   end
+  return {
+    systems = systems,
+    left_offsets = left_offsets,
+    image_pages = image_pages,
+    bars = bars,
+    words = words,
+    lyric_scale = lyric_scale_used,
+    targetlines_achieved = targetlines_achieved_used,
+    lettrine_systems = lettrine_systems_used,
+    lettrine_merge = lettrine_merge_used
+  }
+end
+local rewrite_slice
+rewrite_slice = function(slice, renderer, lyric_scale, text_family)
+  slice = slice:gsub('font%-family="([^"]*)"', function(value)
+    return 'font-family="' .. value:gsub("{}", "") .. '"'
+  end)
+  if slice:find("Exsurge Characters", 1, true) then
+    slice = gabc_util.rewrite_special_chars(slice, special_char_family(text_family))
+  end
+  local lyric = nil
+  if lyric_scale ~= 1 and renderer ~= "sile" then
+    local sentinel = nil
+    slice, sentinel = gabc_pdf.mark_lyrics(slice)
+    lyric = {
+      scale = lyric_scale,
+      sentinel = sentinel
+    }
+  end
+  return slice, lyric
+end
+local render_gabc
+render_gabc = function(source, options, self, base_dir, dimensions_override, width_override)
+  local width, dimensions, renderer, directory, use_manifest
+  source, options, width, dimensions, renderer, directory, use_manifest = prepare_input(source, options, dimensions_override, width_override)
+  local font_family = sile_font(option(options, "textfont")).family
+  local key = cache_key(options, source, width, dimensions, base_dir)
+  local extension = renderer == "sile" and ".svg" or ".pdf"
+  if boolean_option(options, "survey") then
+    local lo, hi = targetlines_bounds_options(options)
+    local budget = number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)
+    local series_path = use_manifest and (directory .. "/" .. key .. ".series") or nil
+    local series, passes = nil, nil
+    if series_path and file_exists(series_path) then
+      series, passes = read_series(series_path, lo, hi, budget)
+    end
+    if not (series) then
+      series, passes = survey_gabc(source, width, options, base_dir, dimensions)
+      if not (series) then
+        SU.error("gabc: survey failed: " .. tostring(passes))
+      end
+      if series_path then
+        write_series(series_path, series, passes, lo, hi, budget)
+      end
+    end
+    SILE.scratch.gabc = SILE.scratch.gabc or { }
+    SILE.scratch.gabc.series = series
+    SILE.scratch.gabc.series_bounds = {
+      lo,
+      hi
+    }
+    SILE.scratch.gabc.series_passes = passes
+    return 
+  end
+  self:loadPackage("image")
+  if renderer == "sile" then
+    self:loadPackage("svg")
+  end
+  local dropcap_png = nil
+  local initial_image = option(options, "initialimage")
+  if renderer == "sile" and initial_image and initial_image ~= "" then
+    local data = read_image_source(initial_image, base_dir)
+    if data then
+      dropcap_png = directory .. "/" .. key .. "-dropcap.png"
+      assert(atomic_write(dropcap_png, data))
+    end
+  end
+  local manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
+  local cached = read_manifest(manifest, directory, key, extension)
+  local systems = cached.systems
+  local left_offsets = cached.left_offsets
+  local image_pages = cached.image_pages
+  local bars = cached.bars
+  local words = cached.words
+  local lyric_scale_used = cached.lyric_scale
+  local targetlines_achieved_used = cached.targetlines_achieved
+  local lettrine_systems_used = cached.lettrine_systems
+  local lettrine_merge_used = cached.lettrine_merge
   if #systems == 0 and use_manifest and async_enabled(options) then
     queue_task(options, directory, {
       key = key,
@@ -1498,21 +1555,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     local text_family = font_family:gsub("{}", "")
     local lyric_scale = lyric_scale_used or number_option(options, "lyricwidthscale", 1)
     for index, slice in ipairs(slices) do
-      slice = slice:gsub('font%-family="([^"]*)"', function(value)
-        return 'font-family="' .. value:gsub("{}", "") .. '"'
-      end)
-      if slice:find("Exsurge Characters", 1, true) then
-        slice = gabc_util.rewrite_special_chars(slice, special_char_family(text_family))
-      end
-      local lyric = nil
-      if lyric_scale ~= 1 and renderer ~= "sile" then
-        local sentinel = nil
-        slice, sentinel = gabc_pdf.mark_lyrics(slice)
-        lyric = {
-          scale = lyric_scale,
-          sentinel = sentinel
-        }
-      end
+      local lyric
+      slice, lyric = rewrite_slice(slice, renderer, lyric_scale, text_family)
       local slice_base = directory .. "/" .. key .. "-" .. index
       systems[index] = system_pdf(slice, slice_base .. ".svg", slice_base .. extension, renderer, lyric)
       left_offsets[index] = index == 1 and left or 0

@@ -1109,12 +1109,9 @@ finish_async = ->
    os.execute "rm -rf " .. shell_quote(state.directory)
    SU.error message unless ok
 
--- Render one GABC block and insert every system. `base_dir` is the
--- directory of the GABC file, for relative image paths; nil for inline GABC.
--- `dimensions_override` and `width_override` let an async worker reuse the
--- main process's resolved width and engine dimensions instead of recomputing
--- them from its own settings.
-render_gabc = (source, options, self, base_dir, dimensions_override, width_override) ->
+-- Resolved inputs of one render: normalised options and source, width,
+-- dimensions, renderer, cache directory and whether it has a manifest.
+prepare_input = (source, options, dimensions_override, width_override) ->
    options = normalize_options options
    -- Per-render results: never let the host read the previous piece's span
    -- (provisional async box, cache entry without the fields).
@@ -1134,7 +1131,13 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    if not directory
       directory = "tmp-gabc"
    ensure_directory directory
+   source, options, width, dimensions, renderer, directory, use_manifest
+
+-- System cache key of one render: everything the engraved slices depend on
+-- (code digest, source, resolved options, image content, font).
+cache_key = (options, source, width, dimensions, base_dir) ->
    font_family = sile_font(option(options, "textfont")).family
+   renderer = option(options, "renderer") or "auto"
    key = gabc_sha1 table.concat {
       VERSION
       engine_digest.digest(root)
@@ -1178,45 +1181,11 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       tostring(SVG_RIGHT_MARGIN)
       PDF_COMPATIBILITY
    }, "\0"
-   extension = renderer == "sile" and ".svg" or ".pdf"
+   key
 
-   -- Survey: report every reachable system count in the bounds instead of
-   -- inserting systems. The series is cached by key in "<key>.series" (the
-   -- key and the file header both carry the bounds and budget); the async
-   -- pool is bypassed because the host wants the answer now.
-   if boolean_option options, "survey"
-      lo, hi = targetlines_bounds_options options
-      budget = number_option options, "surveymaxpasses", SURVEY_MAX_PASSES
-      series_path = use_manifest and (directory .. "/" .. key .. ".series") or nil
-      series, passes = nil, nil
-      if series_path and file_exists series_path
-         series, passes = read_series series_path, lo, hi, budget
-      unless series
-         series, passes = survey_gabc source, width, options, base_dir, dimensions
-         unless series
-            SU.error "gabc: survey failed: " .. tostring passes
-         if series_path
-            write_series series_path, series, passes, lo, hi, budget
-      SILE.scratch.gabc = SILE.scratch.gabc or {}
-      SILE.scratch.gabc.series = series
-      SILE.scratch.gabc.series_bounds = { lo, hi }
-      SILE.scratch.gabc.series_passes = passes
-      return
-
-   self\loadPackage "image"
-   if renderer == "sile"
-      self\loadPackage "svg"
-
-   -- renderer=sile draws the drop cap image with SILE's image outputter, from
-   -- the PNG file: keep it next to the cached slices.
-   dropcap_png = nil
-   initial_image = option options, "initialimage"
-   if renderer == "sile" and initial_image and initial_image != ""
-      data = read_image_source initial_image, base_dir
-      if data
-         dropcap_png = directory .. "/" .. key .. "-dropcap.png"
-         assert atomic_write dropcap_png, data
-
+-- Cache-hit manifest read: the stored systems and their metadata, with the
+-- defaults of a miss. `manifest` is nil when the cache is off.
+read_manifest = (manifest, directory, key, extension) ->
    -- Cache hit: the manifest stores the number of systems, the left
    -- overflow (points) of the first one, and for renderer=sile the geometry
    -- of the drop cap image drawn outside the SVG (system height, then x, y,
@@ -1288,6 +1257,91 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
          lettrine_merge_used = tonumber fields[first_bar + count + 3 + count]
       else
          systems = {}
+   {
+      :systems, :left_offsets, :image_pages, :bars, :words
+      lyric_scale: lyric_scale_used
+      targetlines_achieved: targetlines_achieved_used
+      lettrine_systems: lettrine_systems_used
+      lettrine_merge: lettrine_merge_used
+   }
+
+-- Per-slice SVG rewrite before it is stored: strip exsurge's style template
+-- from the CSS family, redraw the versicle signs, mark the lyrics when the
+-- PDF rewrite is needed. Returns the slice and the lyric descriptor.
+rewrite_slice = (slice, renderer, lyric_scale, text_family) ->
+   -- Strip exsurge's "{}" style template from the CSS family names.
+   slice = slice\gsub 'font%-family="([^"]*)"', (value) ->
+      'font-family="' .. value\gsub("{}", "") .. '"'
+   -- ℣/℟ are drawn with exsurge's own font, which we do not ship.
+   if slice\find "Exsurge Characters", 1, true
+      slice = gabc_util.rewrite_special_chars slice, special_char_family text_family
+   lyric = nil
+   if lyric_scale != 1 and renderer != "sile"
+      sentinel = nil
+      slice, sentinel = gabc_pdf.mark_lyrics slice
+      lyric = { scale: lyric_scale, sentinel: sentinel }
+   slice, lyric
+
+-- Render one GABC block and insert every system. `base_dir` is the
+-- directory of the GABC file, for relative image paths; nil for inline GABC.
+-- `dimensions_override` and `width_override` let an async worker reuse the
+-- main process's resolved width and engine dimensions instead of recomputing
+-- them from its own settings.
+render_gabc = (source, options, self, base_dir, dimensions_override, width_override) ->
+   source, options, width, dimensions, renderer, directory, use_manifest = prepare_input(
+      source, options, dimensions_override, width_override)
+   font_family = sile_font(option(options, "textfont")).family
+   key = cache_key options, source, width, dimensions, base_dir
+   extension = renderer == "sile" and ".svg" or ".pdf"
+
+   -- Survey: report every reachable system count in the bounds instead of
+   -- inserting systems. The series is cached by key in "<key>.series" (the
+   -- key and the file header both carry the bounds and budget); the async
+   -- pool is bypassed because the host wants the answer now.
+   if boolean_option options, "survey"
+      lo, hi = targetlines_bounds_options options
+      budget = number_option options, "surveymaxpasses", SURVEY_MAX_PASSES
+      series_path = use_manifest and (directory .. "/" .. key .. ".series") or nil
+      series, passes = nil, nil
+      if series_path and file_exists series_path
+         series, passes = read_series series_path, lo, hi, budget
+      unless series
+         series, passes = survey_gabc source, width, options, base_dir, dimensions
+         unless series
+            SU.error "gabc: survey failed: " .. tostring passes
+         if series_path
+            write_series series_path, series, passes, lo, hi, budget
+      SILE.scratch.gabc = SILE.scratch.gabc or {}
+      SILE.scratch.gabc.series = series
+      SILE.scratch.gabc.series_bounds = { lo, hi }
+      SILE.scratch.gabc.series_passes = passes
+      return
+
+   self\loadPackage "image"
+   if renderer == "sile"
+      self\loadPackage "svg"
+
+   -- renderer=sile draws the drop cap image with SILE's image outputter, from
+   -- the PNG file: keep it next to the cached slices.
+   dropcap_png = nil
+   initial_image = option options, "initialimage"
+   if renderer == "sile" and initial_image and initial_image != ""
+      data = read_image_source initial_image, base_dir
+      if data
+         dropcap_png = directory .. "/" .. key .. "-dropcap.png"
+         assert atomic_write dropcap_png, data
+
+   manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
+   cached = read_manifest manifest, directory, key, extension
+   systems = cached.systems
+   left_offsets = cached.left_offsets
+   image_pages = cached.image_pages
+   bars = cached.bars
+   words = cached.words
+   lyric_scale_used = cached.lyric_scale
+   targetlines_achieved_used = cached.targetlines_achieved
+   lettrine_systems_used = cached.lettrine_systems
+   lettrine_merge_used = cached.lettrine_merge
 
    if #systems == 0 and use_manifest and async_enabled(options)
       -- Do not wait: a worker engraves this piece into the cache while the
@@ -1331,17 +1385,7 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       -- nothing (librsvg honours it).
       lyric_scale = lyric_scale_used or number_option(options, "lyricwidthscale", 1)
       for index, slice in ipairs slices
-         -- Strip exsurge's "{}" style template from the CSS family names.
-         slice = slice\gsub 'font%-family="([^"]*)"', (value) ->
-            'font-family="' .. value\gsub("{}", "") .. '"'
-         -- ℣/℟ are drawn with exsurge's own font, which we do not ship.
-         if slice\find "Exsurge Characters", 1, true
-            slice = gabc_util.rewrite_special_chars slice, special_char_family text_family
-         lyric = nil
-         if lyric_scale != 1 and renderer != "sile"
-            sentinel = nil
-            slice, sentinel = gabc_pdf.mark_lyrics slice
-            lyric = { scale: lyric_scale, sentinel: sentinel }
+         slice, lyric = rewrite_slice slice, renderer, lyric_scale, text_family
          slice_base = directory .. "/" .. key .. "-" .. index
          systems[index] = system_pdf slice, slice_base .. ".svg", slice_base .. extension, renderer, lyric
          left_offsets[index] = index == 1 and left or 0
