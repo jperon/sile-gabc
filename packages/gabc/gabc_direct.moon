@@ -598,10 +598,30 @@ direct_slice = (svg, directory, path) ->
       ops: ops
    }
 
+-- The opening <svg ...> tag alone: a cached piece already holds the whole
+-- document, so only the viewBox of the slice is still needed. Reads more
+-- until the tag is complete (or the file ends).
+read_svg_header = (handle) ->
+   data = ""
+   while true
+      chunk = handle\read 4096
+      break unless chunk
+      data = data .. chunk
+      return data if data\find "<svg[^>]*>"
+   data
+
 insert_direct_system = (path, width, lyric_scale) ->
    handle = io.open path, "rb"
-   svg = handle and handle\read "*a"
-   handle\close! if handle
+   return false unless handle
+   key = path and (path\gsub "%-%d+%.svg$", "") or nil
+   -- Every slice of a cached piece holds the same document: reading the
+   -- whole file again would only repeat what the cache already parsed.
+   svg = nil
+   if key and slice_cache.key == key
+      svg = read_svg_header handle
+   else
+      svg = handle\read "*a"
+   handle\close!
    return false unless svg
    directory = (path\match "^(.*)/[^/]*$") or "."
    parsed, err = direct_slice svg, directory, path

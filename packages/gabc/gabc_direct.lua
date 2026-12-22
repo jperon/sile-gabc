@@ -793,13 +793,35 @@ direct_slice = function(svg, directory, path)
     ops = ops
   }
 end
+local read_svg_header
+read_svg_header = function(handle)
+  local data = ""
+  while true do
+    local chunk = handle:read(4096)
+    if not (chunk) then
+      break
+    end
+    data = data .. chunk
+    if data:find("<svg[^>]*>") then
+      return data
+    end
+  end
+  return data
+end
 local insert_direct_system
 insert_direct_system = function(path, width, lyric_scale)
   local handle = io.open(path, "rb")
-  local svg = handle and handle:read("*a")
-  if handle then
-    handle:close()
+  if not (handle) then
+    return false
   end
+  local key = path and (path:gsub("%-%d+%.svg$", "")) or nil
+  local svg = nil
+  if key and slice_cache.key == key then
+    svg = read_svg_header(handle)
+  else
+    svg = handle:read("*a")
+  end
+  handle:close()
   if not (svg) then
     return false
   end
