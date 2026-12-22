@@ -758,8 +758,7 @@ prepare_slice = function(key, svg, directory)
   return document, reason
 end
 local direct_slice
-direct_slice = function(svg, directory, path)
-  local key = path and (path:gsub("%-%d+%.svg$", "")) or nil
+direct_slice = function(svg, directory, key)
   local document, reason = prepare_slice(key, svg, directory)
   if not (document and not reason) then
     return nil, reason
@@ -793,18 +792,40 @@ direct_slice = function(svg, directory, path)
     ops = ops
   }
 end
+local read_svg_header
+read_svg_header = function(handle)
+  local data = ""
+  while true do
+    local chunk = handle:read(4096)
+    if not (chunk) then
+      break
+    end
+    data = data .. chunk
+    if data:find("<svg[^>]*>") then
+      return data
+    end
+  end
+  return data
+end
 local insert_direct_system
 insert_direct_system = function(path, width, lyric_scale)
   local handle = io.open(path, "rb")
-  local svg = handle and handle:read("*a")
-  if handle then
-    handle:close()
+  if not (handle) then
+    return false
   end
+  local key = path:gsub("%-%d+%.svg$", "")
+  local svg
+  if key and slice_cache.key == key then
+    svg = read_svg_header(handle)
+  else
+    svg = handle:read("*a")
+  end
+  handle:close()
   if not (svg) then
     return false
   end
   local directory = (path:match("^(.*)/[^/]*$")) or "."
-  local parsed, err = direct_slice(svg, directory, path)
+  local parsed, err = direct_slice(svg, directory, key)
   if not (parsed) then
     if err and err ~= "image" then
       SU.warn("gabc: renderer=direct: " .. tostring(err) .. "; falling back to the external renderer")

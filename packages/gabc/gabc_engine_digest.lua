@@ -1,5 +1,10 @@
 local gabc_sha1 = require("gabc_sha1")
 local lfs = require("lfs")
+local drawing_modules = {
+  ["gabc_direct.lua"] = true,
+  ["gabc_svg.lua"] = true,
+  ["gabc_musicfont.lua"] = true
+}
 local digests = { }
 local collect
 collect = function(directory, prefix, files, skip)
@@ -16,7 +21,7 @@ collect = function(directory, prefix, files, skip)
         if not (skip and skip[entry]) then
           collect(path, relative, files, skip)
         end
-      elseif mode == "file" and entry:match("%.lua$") then
+      elseif mode == "file" and (entry:match("%.lua$")) and not (skip and skip[entry]) then
         files[#files + 1] = {
           path = path,
           relative = relative
@@ -36,7 +41,7 @@ digest = function(root)
     test = true,
     tools = true
   })
-  collect(root .. "/packages/gabc", "packages/gabc", files)
+  collect(root .. "/packages/gabc", "packages/gabc", files, drawing_modules)
   table.sort(files, function(a, b)
     return a.relative < b.relative
   end)

@@ -526,22 +526,36 @@ M.BLACK = BLACK
 M.parse_xml = function(source)
   local root = nil
   local stack = { }
+  local depth = 0
+  local current = nil
   local position = 1
   local length = #source
+  local append_text
+  append_text = function(piece)
+    if piece == "" then
+      return 
+    end
+    if current.text == "" then
+      current.text = piece
+    else
+      current.text = current.text .. piece
+    end
+  end
   while position <= length do
     local _continue_0 = false
     repeat
       local lt = source:find("<", position, true)
       if not lt then
-        if stack[#stack] then
-          stack[#stack].text = stack[#stack].text .. M.decode_entities(source:sub(position))
+        if current then
+          append_text(M.decode_entities(source:sub(position)))
         end
         break
       end
-      if lt > position and stack[#stack] then
-        stack[#stack].text = stack[#stack].text .. M.decode_entities(source:sub(position, lt - 1))
+      if lt > position and current then
+        append_text(M.decode_entities(source:sub(position, lt - 1)))
       end
-      if source:sub(lt, lt + 3) == "<!--" then
+      local second = source:byte(lt + 1)
+      if second == 33 and source:byte(lt + 2) == 45 and source:byte(lt + 3) == 45 then
         local closing = source:find("-->", lt + 4, true)
         if not (closing) then
           return nil, "unterminated comment"
@@ -550,7 +564,7 @@ M.parse_xml = function(source)
         _continue_0 = true
         break
       end
-      if source:sub(lt, lt + 1) == "<?" then
+      if second == 63 then
         local closing = source:find("?>", lt + 2, true)
         if not (closing) then
           return nil, "unterminated declaration"
@@ -579,10 +593,12 @@ M.parse_xml = function(source)
       end
       local raw = source:sub(lt + 1, gt - 1)
       if raw:sub(1, 1) == "/" then
-        if not (stack[#stack] and stack[#stack].tag == raw:sub(2):match("^%s*([^%s]+)")) then
+        if not (current and current.tag == raw:match("^/%s*([^%s]+)")) then
           return nil, "mismatched closing tag " .. raw
         end
-        stack[#stack] = nil
+        stack[depth] = nil
+        depth = depth - 1
+        current = stack[depth]
       else
         local self_closing = raw:sub(-1) == "/"
         if self_closing then
@@ -598,16 +614,20 @@ M.parse_xml = function(source)
         for name, value in rest:gmatch('([%w:_%-]+)%s*=%s*"([^"]*)"') do
           node.attrs[name] = M.decode_entities(value)
         end
-        for name, value in rest:gmatch("([%w:_%-]+)%s*=%s*'([^']*)'") do
-          node.attrs[name] = M.decode_entities(value)
+        if rest:find("'", 1, true) then
+          for name, value in rest:gmatch("([%w:_%-]+)%s*=%s*'([^']*)'") do
+            node.attrs[name] = M.decode_entities(value)
+          end
         end
-        if stack[#stack] then
-          table.insert(stack[#stack].children, node)
+        if current then
+          current.children[#current.children + 1] = node
         elseif not root then
           root = node
         end
-        if not self_closing then
-          stack[#stack + 1] = node
+        if not (self_closing) then
+          depth = depth + 1
+          stack[depth] = node
+          current = node
         end
       end
       position = gt + 1

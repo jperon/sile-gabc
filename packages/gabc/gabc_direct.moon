@@ -566,9 +566,8 @@ prepare_slice = (key, svg, directory) ->
    document, reason
 
 -- The operations one slice shows: its window of the piece, or nil and the
--- reason of the fallback.
-direct_slice = (svg, directory, path) ->
-   key = path and (path\gsub "%-%d+%.svg$", "") or nil
+-- reason of the fallback. `key` identifies the piece, shared by its slices.
+direct_slice = (svg, directory, key) ->
    document, reason = prepare_slice key, svg, directory
    return nil, reason unless document and not reason
    window = gabc_svg.viewbox svg
@@ -598,13 +597,33 @@ direct_slice = (svg, directory, path) ->
       ops: ops
    }
 
+-- The opening <svg ...> tag alone: a cached piece already holds the whole
+-- document, so only the viewBox of the slice is still needed. Reads more
+-- until the tag is complete (or the file ends).
+read_svg_header = (handle) ->
+   data = ""
+   while true
+      chunk = handle\read 4096
+      break unless chunk
+      data = data .. chunk
+      return data if data\find "<svg[^>]*>"
+   data
+
 insert_direct_system = (path, width, lyric_scale) ->
    handle = io.open path, "rb"
-   svg = handle and handle\read "*a"
-   handle\close! if handle
+   return false unless handle
+   -- Every slice -N.svg of one piece shares this key.
+   key = path\gsub "%-%d+%.svg$", ""
+   -- Every slice of a cached piece holds the same document: reading the
+   -- whole file again would only repeat what the cache already parsed.
+   svg = if key and slice_cache.key == key
+      read_svg_header handle
+   else
+      handle\read "*a"
+   handle\close!
    return false unless svg
    directory = (path\match "^(.*)/[^/]*$") or "."
-   parsed, err = direct_slice svg, directory, path
+   parsed, err = direct_slice svg, directory, key
    unless parsed
       -- An image slice falls back silently: the external renderer keeps the
       -- image's own compression.

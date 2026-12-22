@@ -1435,8 +1435,14 @@ read_manifest = function(manifest, directory, key, extension)
     for field in content:gmatch("%S+") do
       fields[#fields + 1] = field
     end
-    local count = tonumber(fields[1])
-    local left = tonumber(fields[2]) or 0
+    local cursor = 0
+    local next_field
+    next_field = function()
+      cursor = cursor + 1
+      return fields[cursor]
+    end
+    local count = tonumber(next_field())
+    local left = tonumber(next_field()) or 0
     local complete = count and count > 0
     for index = 1, count or 0 do
       local path = directory .. "/" .. key .. "-" .. index .. extension
@@ -1448,33 +1454,33 @@ read_manifest = function(manifest, directory, key, extension)
     end
     if complete then
       left_offsets[1] = left
-      local has_image = tonumber(fields[3]) ~= nil
-      if has_image then
+      local image_height = tonumber(fields[cursor + 1])
+      if image_height then
+        cursor = cursor + 1
         image_pages[1] = {
-          system_height = tonumber(fields[3]),
-          x = tonumber(fields[4]) or 0,
-          y = tonumber(fields[5]) or 0,
-          width = tonumber(fields[6]) or 0,
-          height = tonumber(fields[7]) or 0
+          system_height = image_height,
+          x = tonumber(next_field()) or 0,
+          y = tonumber(next_field()) or 0,
+          width = tonumber(next_field()) or 0,
+          height = tonumber(next_field()) or 0
         }
       end
-      local first_bar = has_image and 8 or 3
       for index = 1, count do
-        local name = fields[first_bar + index - 1]
+        local name = next_field()
         if name and name ~= "-" then
           bars[index] = name
         end
       end
-      lyric_scale_used = tonumber(fields[first_bar + count])
-      targetlines_achieved_used = tonumber(fields[first_bar + count + 1]) == 1
+      lyric_scale_used = tonumber(next_field())
+      targetlines_achieved_used = tonumber(next_field()) == 1
       for index = 1, count do
-        local flag = fields[first_bar + count + 1 + index]
+        local flag = next_field()
         if flag then
           words[index] = flag == "1"
         end
       end
-      lettrine_systems_used = tonumber(fields[first_bar + count + 2 + count])
-      lettrine_merge_used = tonumber(fields[first_bar + count + 3 + count])
+      lettrine_systems_used = tonumber(next_field())
+      lettrine_merge_used = tonumber(next_field())
     else
       systems = { }
     end
