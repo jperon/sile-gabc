@@ -70,15 +70,6 @@ split_cubic = function(p0, p1, p2, p3)
     }
   }
 end
-local cubic_point
-cubic_point = function(p0, p1, p2, p3, t)
-  local u = 1 - t
-  local a, b, c, d = u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t
-  return {
-    a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1],
-    a * p0[2] + b * p1[2] + c * p2[2] + d * p3[2]
-  }
-end
 local cubic_error
 cubic_error = function(p0, p1, p2, p3, control)
   local worst = 0
@@ -711,9 +702,8 @@ M.Store.new = function(options)
   }, M.Store)
 end
 M.Store.register = function(self, key, contours)
-  local known = self.assigned[key]
-  if known then
-    return known.path, known.code, known.x_offset
+  if self.assigned[key] then
+    return 
   end
   if not (self.batch) then
     self.batch = { }
@@ -722,7 +712,6 @@ M.Store.register = function(self, key, contours)
     key = key,
     contours = contours
   }
-  return nil
 end
 M.Store.close_batch = function(self)
   if not (self.batch and #self.batch > 0) then
@@ -768,8 +757,5 @@ M.Store.lookup = function(self, key)
     return nil
   end
   return known.path, known.code, known.x_offset
-end
-M.Store.font_count = function(self)
-  return #self.fonts
 end
 return M

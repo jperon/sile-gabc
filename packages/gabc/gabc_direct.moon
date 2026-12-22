@@ -1,0 +1,548 @@
+-- gabc_direct: draw one engraved SVG slice with SILE's own outputter.
+--
+-- The default renderer turns a system into a small PDF (rsvg + Ghostscript)
+-- embedded as a Form XObject: each system then carries its own font subsets
+-- and redraws its notes as paths. This module draws the slice directly:
+-- lyrics, drop cap text and annotation go through SILE's shaper (each face is
+-- written once in the whole document), and each musical glyph becomes a glyph
+-- of a music font generated from the slice's <defs> (each glyph program once,
+-- drawn by its code). Staff lines, stems and bars are plain rules. A slice
+-- outside the known SVG subset is left to the external renderer.
+--
+-- The engine writes the whole piece in every slice and shows one system
+-- through its viewBox: one document is parsed per piece and each slice draws
+-- only the operations touching its window.
+
+gabc_pdf = require "gabc_pdf"
+gabc_svg = require "gabc_svg"
+gabc_musicfont = require "gabc_musicfont"
+gabc_util = require "gabc_util"
+gabc_sha1 = require "gabc_sha1"
+
+M = {}
+
+atomic_write = gabc_util.atomic_write
+file_exists = gabc_util.file_exists
+
+-- ---------------------------------------------------------------------------
+-- Direct renderer
+-- ---------------------------------------------------------------------------
+-- The default renderer turns each system into a small PDF (rsvg +
+-- Ghostscript) embedded as a Form XObject: every system then carries its own
+-- font subsets and redraws its notes as paths. The direct renderer draws the
+-- SVG slice with SILE's own outputter instead: lyrics, drop cap and
+-- annotation go through SILE's shaper (each face is written once in the whole
+-- document), and each musical glyph becomes a glyph of a music font generated
+-- from the slice's <defs> (each glyph program once, drawn by its code).
+-- Staff lines, stems and bars are plain rules; the drop cap image is drawn by
+-- SILE's image outputter. A slice outside the known SVG subset falls back to
+-- the external renderer, with a warning.
+
+DIRECT_SCALE = 0.75 -- SVG user units (CSS px) to points: 96/72
+BLACK = gabc_svg.BLACK
+
+music_store = nil
+music_store_directory = nil
+
+music_store_for = (directory) ->
+   unless music_store and music_store_directory == directory
+      music_store = gabc_musicfont.Store.new {
+         directory: directory
+         write: (path, data) -> assert atomic_write path, data
+         exists: file_exists
+      }
+      music_store_directory = directory
+   music_store
+
+-- Paths of one glyph definition, with the fill inherited from its group.
+glyph_paths = (node, inherited_fill) ->
+   paths = {}
+   fill = (node.attrs and node.attrs.fill) or inherited_fill
+   for child in *node.children
+      if child.tag == "path"
+         paths[#paths + 1] = {
+            d: child.attrs.d or ""
+            fill: child.attrs.fill or fill or "#000"
+         }
+      elseif child.tag == "g"
+         nested, err = glyph_paths child, fill
+         return nil, err unless nested
+         for path in *nested
+            paths[#paths + 1] = path
+      elseif child.tag != "title" and child.tag != "desc"
+         return nil, "unsupported <" .. tostring(child.tag) .. "> in a glyph"
+   paths
+
+-- Content key of a glyph definition: the id alone is not enough (the same id
+-- can carry another outline with another staff size or multiplier).
+glyph_key = (id, def, paths) ->
+   parts = { id, tostring(def.attrs.transform or "") }
+   for path in *paths
+      parts[#parts + 1] = tostring(path.fill) .. ":" .. (path.d or "")
+   table.concat parts, "\0"
+
+parse_color = gabc_svg.parse_color
+
+-- SILE font options of a generated music font, built once per file.
+music_options = {}
+
+music_font_options = (font_path) ->
+   cached = music_options[font_path]
+   return cached if cached
+   options = SILE.font.loadDefaults { size: gabc_musicfont.SIZE_PT }
+   options.family = ""
+   options.filename = font_path
+   music_options[font_path] = options
+   options
+
+-- Register every definition of a document in the music font store and record
+-- per definition what drawing needs (font, code, x offset, colour, options).
+-- The batch closes before drawing, so the font file exists when SILE loads it.
+prepare_music = (document, directory) ->
+   store = music_store_for directory
+   ids = {}
+   for id in pairs document.defs
+      ids[#ids + 1] = id
+   -- Sorted: the font content (and so its file name) is deterministic.
+   table.sort ids
+   document.glyphs = {}
+   prepared = {}
+   for id in *ids
+      def = document.defs[id]
+      paths, err = glyph_paths def
+      return nil, err unless paths
+      if #paths == 0
+         document.glyphs[id] = { empty: true }
+         continue
+      key = glyph_key id, def, paths
+      color, known = parse_color paths[1].fill
+      return nil, "unknown colour " .. tostring(paths[1].fill) unless known
+      prepared[#prepared + 1] = { id: id, key: key, color: color or BLACK }
+      continue if store\lookup key
+      matrix = gabc_svg.parse_transform def.attrs.transform
+      return nil, "bad glyph transform" unless matrix
+      contours, perr = gabc_musicfont.glyph_contours paths, matrix
+      return nil, perr unless contours
+      store\register key, contours
+   store\close_batch!
+   for entry in *prepared
+      font_path, code, x_offset = store\lookup entry.key
+      document.glyphs[entry.id] = {
+         font_path: font_path
+         code: code
+         x_offset: x_offset
+         color: entry.color
+         options: font_path and music_font_options(font_path)
+      }
+   true
+
+color_operator = (color, operator) ->
+   string.format "%.4f %.4f %.4f %s", color[1] / 255, color[2] / 255, color[3] / 255, operator
+
+fmt = (value) -> string.format "%.3f", value
+
+-- PDF path operators of one parsed path, in the slice's point space.
+path_operators = (subpaths, ctm, x0, y0) ->
+   parts = {}
+   px = (x, y) -> x0 + DIRECT_SCALE * (ctm.a * x + ctm.c * y + ctm.e)
+   py = (x, y) -> -(y0 + DIRECT_SCALE * (ctm.b * x + ctm.d * y + ctm.f))
+   current_x, current_y = 0, 0
+   for subpath in *subpaths
+      for segment in *subpath
+         switch segment.cmd
+            when "M"
+               current_x, current_y = segment.x, segment.y
+               parts[#parts + 1] = fmt(px current_x, current_y) .. " " ..
+                  fmt(py current_x, current_y) .. " m"
+            when "L"
+               current_x, current_y = segment.x, segment.y
+               parts[#parts + 1] = fmt(px current_x, current_y) .. " " ..
+                  fmt(py current_x, current_y) .. " l"
+            when "C"
+               x1, y1 = px(segment.x1, segment.y1), py(segment.x1, segment.y1)
+               x2, y2 = px(segment.x2, segment.y2), py(segment.x2, segment.y2)
+               current_x, current_y = segment.x, segment.y
+               parts[#parts + 1] = fmt(x1) .. " " .. fmt(y1) .. " " .. fmt(x2) .. " " ..
+                  fmt(y2) .. " " .. fmt(px current_x, current_y) .. " " ..
+                  fmt(py current_x, current_y) .. " c"
+            when "Q"
+               control_x = current_x + 2 / 3 * (segment.x1 - current_x)
+               control_y = current_y + 2 / 3 * (segment.y1 - current_y)
+               x1, y1 = px(control_x, control_y), py(control_x, control_y)
+               current_x, current_y = segment.x, segment.y
+               x2 = current_x + 2 / 3 * (segment.x1 - current_x)
+               y2 = current_y + 2 / 3 * (segment.y1 - current_y)
+               parts[#parts + 1] = fmt(x1) .. " " .. fmt(y1) .. " " ..
+                  fmt(px x2, y2) .. " " .. fmt(py x2, y2) .. " " ..
+                  fmt(px current_x, current_y) .. " " .. fmt(py current_x, current_y) .. " c"
+            when "Z"
+               parts[#parts + 1] = "h"
+               current_x, current_y = subpath[1].x, subpath[1].y
+   parts
+
+draw_path = (op, x0, y0) ->
+   color = parse_color op.fill
+   return unless color
+   parts = path_operators op.subpaths, op.ctm, x0, y0
+   parts[#parts + 1] = op.fill_rule == "evenodd" and "f*" or "f"
+   SILE.outputter\drawRaw "q " .. color_operator(color, "rg") .. " " ..
+      table.concat(parts, " ") .. " Q"
+
+draw_line = (op, x0, y0) ->
+   color = parse_color op.stroke
+   return unless color
+   px = (x, y) -> x0 + DIRECT_SCALE * (op.ctm.a * x + op.ctm.c * y + op.ctm.e)
+   py = (x, y) -> -(y0 + DIRECT_SCALE * (op.ctm.b * x + op.ctm.d * y + op.ctm.f))
+   SILE.outputter\drawRaw table.concat {
+      "q", color_operator(color, "RG"), fmt(op.stroke_width * DIRECT_SCALE), "w"
+      fmt(px(op.x1, op.y1)), fmt(py(op.x1, op.y1)), "m"
+      fmt(px(op.x2, op.y2)), fmt(py(op.x2, op.y2)), "l", "S", "Q"
+   }, " "
+
+draw_rect = (op, x0, y0) ->
+   color = parse_color op.fill
+   return unless color
+   cx = (x, y) -> op.ctm.a * x + op.ctm.c * y + op.ctm.e
+   cy = (x, y) -> op.ctm.b * x + op.ctm.d * y + op.ctm.f
+   xa, ya = cx(op.x, op.y), cy(op.x, op.y)
+   xb, yb = cx(op.x + op.width, op.y + op.height), cy(op.x + op.width, op.y + op.height)
+   left, right = math.min(xa, xb), math.max(xa, xb)
+   top, bottom = math.min(ya, yb), math.max(ya, yb)
+   SILE.outputter\drawRaw table.concat {
+      "q", color_operator(color, "rg")
+      fmt(x0 + DIRECT_SCALE * left), fmt(-(y0 + DIRECT_SCALE * bottom))
+      fmt(DIRECT_SCALE * (right - left)), fmt(DIRECT_SCALE * (bottom - top))
+      "re f Q"
+   }, " "
+
+-- A CSS length ("18px", "0.22em", "12") in SVG user units.
+parse_css_length = (text, em) ->
+   return nil if not text
+   value = tonumber text\match "^%s*([%-+]?%d*%.?%d+)"
+   return nil unless value
+   if (text\match "em%s*$") and not (text\match "rem%s*$")
+      return value * em
+   value
+
+style_fields = (style) ->
+   fields = {}
+   for name, value in (style or "")\gmatch "([%w%-]+)%s*:%s*([^;]+)"
+      fields[name] = value\match "^%s*(.-)%s*$"
+   fields
+
+-- UTF-8 characters of a string.
+utf8_chars = (text) ->
+   chars = {}
+   for char in text\gmatch "[%z\1-\127\192-\244][\128-\191]*"
+      chars[#chars + 1] = char
+   chars
+
+-- Collect the characters of a <text> element with their effective style,
+-- in order, and the layout events (an absolute x or a baseline shift) that
+-- break a shaping run.
+text_atoms = (op) ->
+   atoms = {}
+   base_size = op.size
+   for span in *op.spans
+      fields = style_fields span.style
+      size = parse_css_length(fields["font-size"], base_size) or base_size
+      style = fields["font-style"] or "normal"
+      weight = tonumber(fields["font-weight"]) or 400
+      color = parse_color fields.fill or style_fields(op.style).fill
+      dy = parse_css_length span.dy, size
+      atoms[#atoms + 1] = { kind: "dy", value: dy } if dy
+      atoms[#atoms + 1] = { kind: "x", value: span.x } if span.x
+      family = op.family
+      for char in *utf8_chars span.text
+         atoms[#atoms + 1] = {
+            kind: "char", char: char, family: family, size: size
+            style: style, weight: weight, color: color
+         }
+   atoms
+
+font_options = (family, size_px, style, weight) ->
+   options = SILE.font.loadDefaults { size: size_px * DIRECT_SCALE }
+   if family and family != ""
+      options.family = family
+      options.filename = nil
+   options.style = style or "normal"
+   options.weight = weight or 400
+   options
+
+-- Shape the characters into runs; a run is broken by a font change, an
+-- absolute x or a baseline shift. Returns the runs (with their shaped items
+-- and the colour of each item) and the layout events.
+shape_text = (op) ->
+   atoms = text_atoms op
+   events = {}
+   text_run = nil
+   colors = {}
+   flush = ->
+      if text_run
+         text_run.options = font_options text_run.family, text_run.size, text_run.style, text_run.weight
+         text_run.items = SILE.shaper\shapeToken text_run.text, text_run.options
+         text_run.width = 0
+         -- Letter spacing: pango adds it to every glyph advance.
+         spacing = (op.letter_spacing or 0) * DIRECT_SCALE
+         for item in *text_run.items
+            if spacing != 0
+               item.width += spacing
+               item.glyphAdvance += spacing
+            -- Layout positions are in SVG user units; the shaped width is in
+            -- points.
+            text_run.width += item.width / DIRECT_SCALE
+         text_run.colors = colors
+         events[#events + 1] = text_run
+      text_run, colors = nil, {}
+   for atom in *atoms
+      if atom.kind != "char"
+         flush!
+         events[#events + 1] = atom
+         continue
+      if not text_run or text_run.family != atom.family or text_run.size != atom.size or
+            text_run.style != atom.style or text_run.weight != atom.weight
+         flush!
+         text_run = {
+            kind: "run", family: atom.family, size: atom.size
+            style: atom.style, weight: atom.weight, text: ""
+         }
+      text_run.text = text_run.text .. atom.char
+      for byte = 1, #atom.char
+         colors[#text_run.text - #atom.char + byte] = atom.color
+   flush!
+   events
+
+-- The colour of the glyph starting at byte offset `index` (0-based cluster).
+text_run_color = (text_run, index) ->
+   for offset = index + 1, #text_run.text
+      color = text_run.colors[offset]
+      return color if color
+   BLACK
+
+-- Draw one shaped run at (pen_x, pen_y), in SVG coordinates. The current
+-- horizontal scale (lyric condensation) is already applied by the caller's
+-- coordinate system, so positions are divided by it.
+draw_text_run = (text_run, pen_x, pen_y, x0, y0, scale) ->
+   SILE.outputter\setFont text_run.options
+   groups = {}
+   for item in *text_run.items
+      color = text_run_color text_run, item.index
+      key = table.concat color, ","
+      group = groups[#groups]
+      unless group and group.key == key
+         group = { key: key, color: color, items: {}, width: 0 }
+         groups[#groups + 1] = group
+      group.items[#group.items + 1] = {
+         gid: item.gid
+         glyphAdvance: item.glyphAdvance
+         width: item.width
+         x_offset: item.x_offset
+         y_offset: item.y_offset
+      }
+      group.width += item.width
+   for group in *groups
+      SILE.outputter\setColor SILE.types.color {
+         r: group.color[1] / 255
+         g: group.color[2] / 255
+         b: group.color[3] / 255
+      }
+      SILE.outputter\setCursor (x0 + DIRECT_SCALE * pen_x) / scale,
+         y0 + DIRECT_SCALE * pen_y
+      -- One string for a whole group: SILE's outputter pushes and pops a
+      -- colour around every string it draws, so fewer strings also means
+      -- fewer colour changes. Per-glyph offsets (rare) need the item path.
+      simple = true
+      codes = {}
+      for item in *group.items
+         if (item.x_offset or 0) != 0 or (item.y_offset or 0) != 0
+            simple = false
+         codes[#codes + 1] = item.gid
+      if simple
+         SILE.outputter\drawHbox { glyphString: codes }, group.width
+      else
+         SILE.outputter\drawHbox {
+            glyphString: {}
+            complex: true
+            items: group.items
+         }, group.width
+      -- Inside the horizontal scale the drawn advance is scaled too.
+      pen_x += group.width / DIRECT_SCALE * scale
+
+-- Draw a <text> element: runs positioned in order, the whole element under a
+-- horizontal scale when the lyrics are condensed.
+draw_text = (op, x0, y0, lyric_scale) ->
+   events = shape_text op
+   -- Anchor of the whole element (no absolute x event inside it).
+   has_x = false
+   for event in *events
+      has_x = true if event.kind == "x"
+   total = 0
+   for event in *events
+      total += event.width if event.kind == "run"
+   shift = 0
+   unless has_x
+      shift = -total / 2 if op.anchor == "middle"
+      shift = -total if op.anchor == "end"
+   scale = 1
+   scale = lyric_scale if lyric_scale and lyric_scale != 1 and op.class\match "%f[%w]lyric%f[%W]"
+   -- The parser only accepts a translation for text, so the element's
+   -- origin is its x/y plus the group offsets. The engine emits 2^53-1 as
+   -- "no position" for a repeated directive: rsvg clips it far off the page,
+   -- and drawing it would overflow libtexpdf's fixed point coordinates.
+   pen_x, pen_y = op.x + shift + op.ctm.e, op.y + op.ctm.f
+   if scale != 1
+      SILE.outputter\drawRaw "q " .. fmt(scale) .. " 0 0 1 0 0 cm"
+   for event in *events
+      if event.kind == "run"
+         draw_text_run event, pen_x, pen_y, x0, y0, scale
+         pen_x += event.width * scale
+      elseif event.kind == "x"
+         pen_x = event.value + op.ctm.e
+      elseif event.kind == "dy"
+         pen_y += event.value
+   SILE.outputter\drawRaw "Q" if scale != 1
+   true
+
+-- Draw one parsed slice at (x0, y0), its top-left corner in points. The
+-- drawing is clipped to the slice, like the inserted image of the default
+-- renderer (a slice keeps the next system's content outside its viewBox).
+draw_direct = (parsed, x0, y0, lyric_scale) ->
+   width = parsed.width * DIRECT_SCALE
+   height = parsed.height * DIRECT_SCALE
+   -- The slice's operations are in the file's coordinates; its viewBox
+   -- window starts at (minx, miny).
+   ox = x0 - DIRECT_SCALE * parsed.minx
+   oy = y0 - DIRECT_SCALE * parsed.miny
+   SILE.outputter\drawRaw table.concat {
+      "q", fmt(x0), fmt(-(y0 + height)), fmt(width), fmt(height), "re W n"
+   }, " "
+   -- Everything was validated by direct_slice: drawing cannot fail.
+   for op in *parsed.ops
+      switch op.kind
+         when "path"
+            draw_path op, ox, oy
+         when "line"
+            draw_line op, ox, oy
+         when "rect"
+            draw_rect op, ox, oy
+         when "text"
+            draw_text op, ox, oy, lyric_scale
+         when "use"
+            info = parsed.glyphs[op.id]
+            continue if info.empty
+            -- The glyph colour is the definition's fill: without it the
+            -- previous text's colour (a rubric red) would leak in.
+            SILE.outputter\setColor SILE.types.color {
+               r: info.color[1] / 255
+               g: info.color[2] / 255
+               b: info.color[3] / 255
+            }
+            SILE.outputter\setFont info.options
+            -- The font stores each glyph with its left edge at 0: draw at
+            -- the ink's left edge, offset included.
+            SILE.outputter\setCursor ox + DIRECT_SCALE *
+               (op.ctm.a * op.x + op.ctm.c * op.y + op.ctm.e + info.x_offset),
+               oy + DIRECT_SCALE * (op.ctm.b * op.x + op.ctm.d * op.y + op.ctm.f)
+            -- Keep the note out of the text layer: its glyph has no meaning
+            -- as a character. drawRaw ends the text object, so the glyph
+            -- string is flushed inside the marked content.
+            SILE.outputter\drawRaw "/Span <</ActualText ()>> BDC"
+            SILE.outputter\drawHbox { glyphString: { info.code } }, 0
+            SILE.outputter\drawRaw "EMC"
+   SILE.outputter\drawRaw "Q"
+
+-- Last prepared piece. Every slice of a key holds the same SVG document
+-- (only its viewBox changes), so the XML walk and the glyph registration run
+-- once per key, not once per slice nor twice per slice on SILE's two passes.
+-- Bounded to that one piece.
+slice_cache = { key: nil, document: nil, reason: nil }
+
+-- Prepare one piece: parse it once, refuse what the direct renderer leaves to
+-- the external one, register its glyphs. Returns the document, its glyph
+-- information and the fallback reason (nil when drawable).
+prepare_slice = (key, svg, directory) ->
+   if key and slice_cache.key == key
+      return slice_cache.document, slice_cache.reason
+   document, err = gabc_svg.parse_document svg
+   reason = err
+   if document
+      -- A <use> has its definition: checking the defs covers every reference.
+      for id in pairs document.defs
+         if gabc_svg.is_nabc id
+            reason = "NABC glyphs are left to the external renderer"
+      unless reason
+         prepared, perr = prepare_music document, directory
+         reason = perr unless prepared
+      unless reason
+         for op in *document.ops
+            unless document.defs[op.id] or op.kind != "use"
+               reason = "missing glyph definition " .. tostring(op.id)
+               break
+            colour = op.fill or op.stroke
+            if colour and not select(2, parse_color colour)
+               reason = "unknown colour " .. tostring(colour)
+               break
+            if op.kind == "text"
+               for span in *op.spans
+                  fill = style_fields(span.style).fill
+                  if fill and not select(2, parse_color fill)
+                     reason = "unknown colour " .. tostring(fill)
+                     break
+   slice_cache = { key: key, document: document, reason: reason }
+   document, reason
+
+-- The operations one slice shows: its window of the piece, or nil and the
+-- reason of the fallback.
+direct_slice = (svg, directory, path) ->
+   key = path and (path\gsub "%-%d+%.svg$", "") or nil
+   document, reason = prepare_slice key, svg, directory
+   return nil, reason unless document and not reason
+   window = gabc_svg.viewbox svg
+   unless window.width > 0 and window.height > 0
+      return nil, "slice without width or height"
+   ops = gabc_svg.select document, window.minx, window.miny, window.width, window.height
+   for op in *ops
+      -- libtexpdf would re-encode the image: keep the external renderer's
+      -- compact one, silently.
+      return nil, "image" if op.kind == "image"
+   {
+      minx: window.minx
+      miny: window.miny
+      width: window.width
+      height: window.height
+      glyphs: document.glyphs
+      ops: ops
+   }
+
+insert_direct_system = (path, width, lyric_scale) ->
+   handle = io.open path, "rb"
+   svg = handle and handle\read "*a"
+   handle\close! if handle
+   return false unless svg
+   directory = (path\match "^(.*)/[^/]*$") or "."
+   parsed, err = direct_slice svg, directory, path
+   unless parsed
+      -- An image slice falls back silently: the external renderer keeps the
+      -- image's own compression.
+      if err and err != "image"
+         SU.warn "gabc: renderer=direct: " .. tostring(err) ..
+            "; falling back to the external renderer"
+      return false
+   height = parsed.height * DIRECT_SCALE
+   SILE.typesetter\pushHbox {
+      width: SILE.types.length width
+      height: SILE.types.length height
+      depth: SILE.types.length 0
+      outputYourself: (node, typesetter, _) ->
+         cursor_x = typesetter.frame.state.cursorX\tonumber!
+         cursor_y = typesetter.frame.state.cursorY\tonumber!
+         ok, draw_err = draw_direct parsed, cursor_x, cursor_y - height, lyric_scale
+         typesetter.frame\advanceWritingDirection node.width
+   }
+   true
+
+-- The entry point of init.moon: true when the slice was drawn, false when
+-- the external renderer must take it.
+M.insert_system = insert_direct_system
+
+M

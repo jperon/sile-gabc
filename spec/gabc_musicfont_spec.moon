@@ -224,7 +224,6 @@ describe "gabc_musicfont.Store", ->
       assert.are.equal 2, code_b
       assert.near 10 / musicfont.UNITS_PER_PX, offset_a, 1e-12
       assert.near -5 / musicfont.UNITS_PER_PX, offset_b, 1e-12
-      assert.are.equal 1, store\font_count!
       assert.truthy written[path_a]
 
    it "normalizes every outline to its left edge", ->
@@ -246,7 +245,6 @@ describe "gabc_musicfont.Store", ->
       path_a = store\lookup "a"
       path_b = store\lookup "b"
       assert.are_not.equal path_a, path_b
-      assert.are.equal 2, store\font_count!
 
    it "returns the same font for a repeated key", ->
       store = new_store!
@@ -254,9 +252,8 @@ describe "gabc_musicfont.Store", ->
       store\register "a", contours
       store\close_batch!
       first_path, first_code = store\lookup "a"
-      assert.are.equal first_path, select(1, store\register "a", contours)
+      store\register "a", contours
       store\close_batch!
       second_path, second_code = store\lookup "a"
       assert.are.equal first_path, second_path
       assert.are.equal first_code, second_code
-      assert.are.equal 1, store\font_count!

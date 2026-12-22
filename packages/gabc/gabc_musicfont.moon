@@ -70,14 +70,6 @@ split_cubic = (p0, p1, p2, p3) ->
       { centre, p123, p23, p3 }
    }
 
-cubic_point = (p0, p1, p2, p3, t) ->
-   u = 1 - t
-   a, b, c, d = u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t
-   {
-      a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]
-      a * p0[2] + b * p1[2] + c * p2[2] + d * p3[2]
-   }
-
 -- Quadratics approximating a cubic, by recursive subdivision: the quadratic
 -- with the cubic's endpoints and a midpoint-exact control, refined until it
 -- stays within `epsilon` of the cubic between the sampled parameters.
@@ -480,11 +472,9 @@ M.Store.new = (options) ->
 -- batch; close_batch writes it. Returns the font path, code and x offset of
 -- an already assigned key, else nil.
 M.Store.register = (self, key, contours) ->
-   known = @assigned[key]
-   return known.path, known.code, known.x_offset if known
+   return if @assigned[key]
    @batch = {} unless @batch
    @batch[#@batch + 1] = { key: key, contours: contours }
-   nil
 
 -- Write the open batch as one font file and assign its glyph codes.
 M.Store.close_batch = (self) ->
@@ -514,7 +504,5 @@ M.Store.lookup = (self, key) ->
    known = @assigned[key]
    return nil unless known
    known.path, known.code, known.x_offset
-
-M.Store.font_count = (self) -> #@fonts
 
 M

@@ -1,0 +1,711 @@
+local gabc_pdf = require("gabc_pdf")
+local gabc_svg = require("gabc_svg")
+local gabc_musicfont = require("gabc_musicfont")
+local gabc_util = require("gabc_util")
+local gabc_sha1 = require("gabc_sha1")
+local M = { }
+local atomic_write = gabc_util.atomic_write
+local file_exists = gabc_util.file_exists
+local DIRECT_SCALE = 0.75
+local BLACK = gabc_svg.BLACK
+local music_store = nil
+local music_store_directory = nil
+local music_store_for
+music_store_for = function(directory)
+  if not (music_store and music_store_directory == directory) then
+    music_store = gabc_musicfont.Store.new({
+      directory = directory,
+      write = function(path, data)
+        return assert(atomic_write(path, data))
+      end,
+      exists = file_exists
+    })
+    music_store_directory = directory
+  end
+  return music_store
+end
+local glyph_paths
+glyph_paths = function(node, inherited_fill)
+  local paths = { }
+  local fill = (node.attrs and node.attrs.fill) or inherited_fill
+  local _list_0 = node.children
+  for _index_0 = 1, #_list_0 do
+    local child = _list_0[_index_0]
+    if child.tag == "path" then
+      paths[#paths + 1] = {
+        d = child.attrs.d or "",
+        fill = child.attrs.fill or fill or "#000"
+      }
+    elseif child.tag == "g" then
+      local nested, err = glyph_paths(child, fill)
+      if not (nested) then
+        return nil, err
+      end
+      for _index_1 = 1, #nested do
+        local path = nested[_index_1]
+        paths[#paths + 1] = path
+      end
+    elseif child.tag ~= "title" and child.tag ~= "desc" then
+      return nil, "unsupported <" .. tostring(child.tag) .. "> in a glyph"
+    end
+  end
+  return paths
+end
+local glyph_key
+glyph_key = function(id, def, paths)
+  local parts = {
+    id,
+    tostring(def.attrs.transform or "")
+  }
+  for _index_0 = 1, #paths do
+    local path = paths[_index_0]
+    parts[#parts + 1] = tostring(path.fill) .. ":" .. (path.d or "")
+  end
+  return table.concat(parts, "\0")
+end
+local parse_color = gabc_svg.parse_color
+local music_options = { }
+local music_font_options
+music_font_options = function(font_path)
+  local cached = music_options[font_path]
+  if cached then
+    return cached
+  end
+  local options = SILE.font.loadDefaults({
+    size = gabc_musicfont.SIZE_PT
+  })
+  options.family = ""
+  options.filename = font_path
+  music_options[font_path] = options
+  return options
+end
+local prepare_music
+prepare_music = function(document, directory)
+  local store = music_store_for(directory)
+  local ids = { }
+  for id in pairs(document.defs) do
+    ids[#ids + 1] = id
+  end
+  table.sort(ids)
+  document.glyphs = { }
+  local prepared = { }
+  for _index_0 = 1, #ids do
+    local _continue_0 = false
+    repeat
+      local id = ids[_index_0]
+      local def = document.defs[id]
+      local paths, err = glyph_paths(def)
+      if not (paths) then
+        return nil, err
+      end
+      if #paths == 0 then
+        document.glyphs[id] = {
+          empty = true
+        }
+        _continue_0 = true
+        break
+      end
+      local key = glyph_key(id, def, paths)
+      local color, known = parse_color(paths[1].fill)
+      if not (known) then
+        return nil, "unknown colour " .. tostring(paths[1].fill)
+      end
+      prepared[#prepared + 1] = {
+        id = id,
+        key = key,
+        color = color or BLACK
+      }
+      if store:lookup(key) then
+        _continue_0 = true
+        break
+      end
+      local matrix = gabc_svg.parse_transform(def.attrs.transform)
+      if not (matrix) then
+        return nil, "bad glyph transform"
+      end
+      local contours, perr = gabc_musicfont.glyph_contours(paths, matrix)
+      if not (contours) then
+        return nil, perr
+      end
+      store:register(key, contours)
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  store:close_batch()
+  for _index_0 = 1, #prepared do
+    local entry = prepared[_index_0]
+    local font_path, code, x_offset = store:lookup(entry.key)
+    document.glyphs[entry.id] = {
+      font_path = font_path,
+      code = code,
+      x_offset = x_offset,
+      color = entry.color,
+      options = font_path and music_font_options(font_path)
+    }
+  end
+  return true
+end
+local color_operator
+color_operator = function(color, operator)
+  return string.format("%.4f %.4f %.4f %s", color[1] / 255, color[2] / 255, color[3] / 255, operator)
+end
+local fmt
+fmt = function(value)
+  return string.format("%.3f", value)
+end
+local path_operators
+path_operators = function(subpaths, ctm, x0, y0)
+  local parts = { }
+  local px
+  px = function(x, y)
+    return x0 + DIRECT_SCALE * (ctm.a * x + ctm.c * y + ctm.e)
+  end
+  local py
+  py = function(x, y)
+    return -(y0 + DIRECT_SCALE * (ctm.b * x + ctm.d * y + ctm.f))
+  end
+  local current_x, current_y = 0, 0
+  for _index_0 = 1, #subpaths do
+    local subpath = subpaths[_index_0]
+    for _index_1 = 1, #subpath do
+      local segment = subpath[_index_1]
+      local _exp_0 = segment.cmd
+      if "M" == _exp_0 then
+        current_x, current_y = segment.x, segment.y
+        parts[#parts + 1] = fmt(px(current_x, current_y)) .. " " .. fmt(py(current_x, current_y)) .. " m"
+      elseif "L" == _exp_0 then
+        current_x, current_y = segment.x, segment.y
+        parts[#parts + 1] = fmt(px(current_x, current_y)) .. " " .. fmt(py(current_x, current_y)) .. " l"
+      elseif "C" == _exp_0 then
+        local x1, y1 = px(segment.x1, segment.y1), py(segment.x1, segment.y1)
+        local x2, y2 = px(segment.x2, segment.y2), py(segment.x2, segment.y2)
+        current_x, current_y = segment.x, segment.y
+        parts[#parts + 1] = fmt(x1) .. " " .. fmt(y1) .. " " .. fmt(x2) .. " " .. fmt(y2) .. " " .. fmt(px(current_x, current_y)) .. " " .. fmt(py(current_x, current_y)) .. " c"
+      elseif "Q" == _exp_0 then
+        local control_x = current_x + 2 / 3 * (segment.x1 - current_x)
+        local control_y = current_y + 2 / 3 * (segment.y1 - current_y)
+        local x1, y1 = px(control_x, control_y), py(control_x, control_y)
+        current_x, current_y = segment.x, segment.y
+        local x2 = current_x + 2 / 3 * (segment.x1 - current_x)
+        local y2 = current_y + 2 / 3 * (segment.y1 - current_y)
+        parts[#parts + 1] = fmt(x1) .. " " .. fmt(y1) .. " " .. fmt(px(x2, y2)) .. " " .. fmt(py(x2, y2)) .. " " .. fmt(px(current_x, current_y)) .. " " .. fmt(py(current_x, current_y)) .. " c"
+      elseif "Z" == _exp_0 then
+        parts[#parts + 1] = "h"
+        current_x, current_y = subpath[1].x, subpath[1].y
+      end
+    end
+  end
+  return parts
+end
+local draw_path
+draw_path = function(op, x0, y0)
+  local color = parse_color(op.fill)
+  if not (color) then
+    return 
+  end
+  local parts = path_operators(op.subpaths, op.ctm, x0, y0)
+  parts[#parts + 1] = op.fill_rule == "evenodd" and "f*" or "f"
+  return SILE.outputter:drawRaw("q " .. color_operator(color, "rg") .. " " .. table.concat(parts, " ") .. " Q")
+end
+local draw_line
+draw_line = function(op, x0, y0)
+  local color = parse_color(op.stroke)
+  if not (color) then
+    return 
+  end
+  local px
+  px = function(x, y)
+    return x0 + DIRECT_SCALE * (op.ctm.a * x + op.ctm.c * y + op.ctm.e)
+  end
+  local py
+  py = function(x, y)
+    return -(y0 + DIRECT_SCALE * (op.ctm.b * x + op.ctm.d * y + op.ctm.f))
+  end
+  return SILE.outputter:drawRaw(table.concat({
+    "q",
+    color_operator(color, "RG"),
+    fmt(op.stroke_width * DIRECT_SCALE),
+    "w",
+    fmt(px(op.x1, op.y1)),
+    fmt(py(op.x1, op.y1)),
+    "m",
+    fmt(px(op.x2, op.y2)),
+    fmt(py(op.x2, op.y2)),
+    "l",
+    "S",
+    "Q"
+  }, " "))
+end
+local draw_rect
+draw_rect = function(op, x0, y0)
+  local color = parse_color(op.fill)
+  if not (color) then
+    return 
+  end
+  local cx
+  cx = function(x, y)
+    return op.ctm.a * x + op.ctm.c * y + op.ctm.e
+  end
+  local cy
+  cy = function(x, y)
+    return op.ctm.b * x + op.ctm.d * y + op.ctm.f
+  end
+  local xa, ya = cx(op.x, op.y), cy(op.x, op.y)
+  local xb, yb = cx(op.x + op.width, op.y + op.height), cy(op.x + op.width, op.y + op.height)
+  local left, right = math.min(xa, xb), math.max(xa, xb)
+  local top, bottom = math.min(ya, yb), math.max(ya, yb)
+  return SILE.outputter:drawRaw(table.concat({
+    "q",
+    color_operator(color, "rg"),
+    fmt(x0 + DIRECT_SCALE * left),
+    fmt(-(y0 + DIRECT_SCALE * bottom)),
+    fmt(DIRECT_SCALE * (right - left)),
+    fmt(DIRECT_SCALE * (bottom - top)),
+    "re f Q"
+  }, " "))
+end
+local parse_css_length
+parse_css_length = function(text, em)
+  if not text then
+    return nil
+  end
+  local value = tonumber(text:match("^%s*([%-+]?%d*%.?%d+)"))
+  if not (value) then
+    return nil
+  end
+  if (text:match("em%s*$")) and not (text:match("rem%s*$")) then
+    return value * em
+  end
+  return value
+end
+local style_fields
+style_fields = function(style)
+  local fields = { }
+  for name, value in (style or ""):gmatch("([%w%-]+)%s*:%s*([^;]+)") do
+    fields[name] = value:match("^%s*(.-)%s*$")
+  end
+  return fields
+end
+local utf8_chars
+utf8_chars = function(text)
+  local chars = { }
+  for char in text:gmatch("[%z\1-\127\192-\244][\128-\191]*") do
+    chars[#chars + 1] = char
+  end
+  return chars
+end
+local text_atoms
+text_atoms = function(op)
+  local atoms = { }
+  local base_size = op.size
+  local _list_0 = op.spans
+  for _index_0 = 1, #_list_0 do
+    local span = _list_0[_index_0]
+    local fields = style_fields(span.style)
+    local size = parse_css_length(fields["font-size"], base_size) or base_size
+    local style = fields["font-style"] or "normal"
+    local weight = tonumber(fields["font-weight"]) or 400
+    local color = parse_color(fields.fill or style_fields(op.style).fill)
+    local dy = parse_css_length(span.dy, size)
+    if dy then
+      atoms[#atoms + 1] = {
+        kind = "dy",
+        value = dy
+      }
+    end
+    if span.x then
+      atoms[#atoms + 1] = {
+        kind = "x",
+        value = span.x
+      }
+    end
+    local family = op.family
+    local _list_1 = utf8_chars(span.text)
+    for _index_1 = 1, #_list_1 do
+      local char = _list_1[_index_1]
+      atoms[#atoms + 1] = {
+        kind = "char",
+        char = char,
+        family = family,
+        size = size,
+        style = style,
+        weight = weight,
+        color = color
+      }
+    end
+  end
+  return atoms
+end
+local font_options
+font_options = function(family, size_px, style, weight)
+  local options = SILE.font.loadDefaults({
+    size = size_px * DIRECT_SCALE
+  })
+  if family and family ~= "" then
+    options.family = family
+    options.filename = nil
+  end
+  options.style = style or "normal"
+  options.weight = weight or 400
+  return options
+end
+local shape_text
+shape_text = function(op)
+  local atoms = text_atoms(op)
+  local events = { }
+  local text_run = nil
+  local colors = { }
+  local flush
+  flush = function()
+    if text_run then
+      text_run.options = font_options(text_run.family, text_run.size, text_run.style, text_run.weight)
+      text_run.items = SILE.shaper:shapeToken(text_run.text, text_run.options)
+      text_run.width = 0
+      local spacing = (op.letter_spacing or 0) * DIRECT_SCALE
+      local _list_0 = text_run.items
+      for _index_0 = 1, #_list_0 do
+        local item = _list_0[_index_0]
+        if spacing ~= 0 then
+          item.width = item.width + spacing
+          item.glyphAdvance = item.glyphAdvance + spacing
+        end
+        text_run.width = text_run.width + (item.width / DIRECT_SCALE)
+      end
+      text_run.colors = colors
+      events[#events + 1] = text_run
+    end
+    text_run, colors = nil, { }
+  end
+  for _index_0 = 1, #atoms do
+    local _continue_0 = false
+    repeat
+      local atom = atoms[_index_0]
+      if atom.kind ~= "char" then
+        flush()
+        events[#events + 1] = atom
+        _continue_0 = true
+        break
+      end
+      if not text_run or text_run.family ~= atom.family or text_run.size ~= atom.size or text_run.style ~= atom.style or text_run.weight ~= atom.weight then
+        flush()
+        text_run = {
+          kind = "run",
+          family = atom.family,
+          size = atom.size,
+          style = atom.style,
+          weight = atom.weight,
+          text = ""
+        }
+      end
+      text_run.text = text_run.text .. atom.char
+      for byte = 1, #atom.char do
+        colors[#text_run.text - #atom.char + byte] = atom.color
+      end
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  flush()
+  return events
+end
+local text_run_color
+text_run_color = function(text_run, index)
+  for offset = index + 1, #text_run.text do
+    local color = text_run.colors[offset]
+    if color then
+      return color
+    end
+  end
+  return BLACK
+end
+local draw_text_run
+draw_text_run = function(text_run, pen_x, pen_y, x0, y0, scale)
+  SILE.outputter:setFont(text_run.options)
+  local groups = { }
+  local _list_0 = text_run.items
+  for _index_0 = 1, #_list_0 do
+    local item = _list_0[_index_0]
+    local color = text_run_color(text_run, item.index)
+    local key = table.concat(color, ",")
+    local group = groups[#groups]
+    if not (group and group.key == key) then
+      group = {
+        key = key,
+        color = color,
+        items = { },
+        width = 0
+      }
+      groups[#groups + 1] = group
+    end
+    group.items[#group.items + 1] = {
+      gid = item.gid,
+      glyphAdvance = item.glyphAdvance,
+      width = item.width,
+      x_offset = item.x_offset,
+      y_offset = item.y_offset
+    }
+    group.width = group.width + item.width
+  end
+  for _index_0 = 1, #groups do
+    local group = groups[_index_0]
+    SILE.outputter:setColor(SILE.types.color({
+      r = group.color[1] / 255,
+      g = group.color[2] / 255,
+      b = group.color[3] / 255
+    }))
+    SILE.outputter:setCursor((x0 + DIRECT_SCALE * pen_x) / scale, y0 + DIRECT_SCALE * pen_y)
+    local simple = true
+    local codes = { }
+    local _list_1 = group.items
+    for _index_1 = 1, #_list_1 do
+      local item = _list_1[_index_1]
+      if (item.x_offset or 0) ~= 0 or (item.y_offset or 0) ~= 0 then
+        simple = false
+      end
+      codes[#codes + 1] = item.gid
+    end
+    if simple then
+      SILE.outputter:drawHbox({
+        glyphString = codes
+      }, group.width)
+    else
+      SILE.outputter:drawHbox({
+        glyphString = { },
+        complex = true,
+        items = group.items
+      }, group.width)
+    end
+    pen_x = pen_x + (group.width / DIRECT_SCALE * scale)
+  end
+end
+local draw_text
+draw_text = function(op, x0, y0, lyric_scale)
+  local events = shape_text(op)
+  local has_x = false
+  for _index_0 = 1, #events do
+    local event = events[_index_0]
+    if event.kind == "x" then
+      has_x = true
+    end
+  end
+  local total = 0
+  for _index_0 = 1, #events do
+    local event = events[_index_0]
+    if event.kind == "run" then
+      total = total + event.width
+    end
+  end
+  local shift = 0
+  if not (has_x) then
+    if op.anchor == "middle" then
+      shift = -total / 2
+    end
+    if op.anchor == "end" then
+      shift = -total
+    end
+  end
+  local scale = 1
+  if lyric_scale and lyric_scale ~= 1 and op.class:match("%f[%w]lyric%f[%W]") then
+    scale = lyric_scale
+  end
+  local pen_x, pen_y = op.x + shift + op.ctm.e, op.y + op.ctm.f
+  if scale ~= 1 then
+    SILE.outputter:drawRaw("q " .. fmt(scale) .. " 0 0 1 0 0 cm")
+  end
+  for _index_0 = 1, #events do
+    local event = events[_index_0]
+    if event.kind == "run" then
+      draw_text_run(event, pen_x, pen_y, x0, y0, scale)
+      pen_x = pen_x + (event.width * scale)
+    elseif event.kind == "x" then
+      pen_x = event.value + op.ctm.e
+    elseif event.kind == "dy" then
+      pen_y = pen_y + event.value
+    end
+  end
+  if scale ~= 1 then
+    SILE.outputter:drawRaw("Q")
+  end
+  return true
+end
+local draw_direct
+draw_direct = function(parsed, x0, y0, lyric_scale)
+  local width = parsed.width * DIRECT_SCALE
+  local height = parsed.height * DIRECT_SCALE
+  local ox = x0 - DIRECT_SCALE * parsed.minx
+  local oy = y0 - DIRECT_SCALE * parsed.miny
+  SILE.outputter:drawRaw(table.concat({
+    "q",
+    fmt(x0),
+    fmt(-(y0 + height)),
+    fmt(width),
+    fmt(height),
+    "re W n"
+  }, " "))
+  local _list_0 = parsed.ops
+  for _index_0 = 1, #_list_0 do
+    local _continue_0 = false
+    repeat
+      local op = _list_0[_index_0]
+      local _exp_0 = op.kind
+      if "path" == _exp_0 then
+        draw_path(op, ox, oy)
+      elseif "line" == _exp_0 then
+        draw_line(op, ox, oy)
+      elseif "rect" == _exp_0 then
+        draw_rect(op, ox, oy)
+      elseif "text" == _exp_0 then
+        draw_text(op, ox, oy, lyric_scale)
+      elseif "use" == _exp_0 then
+        local info = parsed.glyphs[op.id]
+        if info.empty then
+          _continue_0 = true
+          break
+        end
+        SILE.outputter:setColor(SILE.types.color({
+          r = info.color[1] / 255,
+          g = info.color[2] / 255,
+          b = info.color[3] / 255
+        }))
+        SILE.outputter:setFont(info.options)
+        SILE.outputter:setCursor(ox + DIRECT_SCALE * (op.ctm.a * op.x + op.ctm.c * op.y + op.ctm.e + info.x_offset), oy + DIRECT_SCALE * (op.ctm.b * op.x + op.ctm.d * op.y + op.ctm.f))
+        SILE.outputter:drawRaw("/Span <</ActualText ()>> BDC")
+        SILE.outputter:drawHbox({
+          glyphString = {
+            info.code
+          }
+        }, 0)
+        SILE.outputter:drawRaw("EMC")
+      end
+      _continue_0 = true
+    until true
+    if not _continue_0 then
+      break
+    end
+  end
+  return SILE.outputter:drawRaw("Q")
+end
+local slice_cache = {
+  key = nil,
+  document = nil,
+  reason = nil
+}
+local prepare_slice
+prepare_slice = function(key, svg, directory)
+  if key and slice_cache.key == key then
+    return slice_cache.document, slice_cache.reason
+  end
+  local document, err = gabc_svg.parse_document(svg)
+  local reason = err
+  if document then
+    for id in pairs(document.defs) do
+      if gabc_svg.is_nabc(id) then
+        reason = "NABC glyphs are left to the external renderer"
+      end
+    end
+    if not (reason) then
+      local prepared, perr = prepare_music(document, directory)
+      if not (prepared) then
+        reason = perr
+      end
+    end
+    if not (reason) then
+      local _list_0 = document.ops
+      for _index_0 = 1, #_list_0 do
+        local op = _list_0[_index_0]
+        if not (document.defs[op.id] or op.kind ~= "use") then
+          reason = "missing glyph definition " .. tostring(op.id)
+          break
+        end
+        local colour = op.fill or op.stroke
+        if colour and not select(2, parse_color(colour)) then
+          reason = "unknown colour " .. tostring(colour)
+          break
+        end
+        if op.kind == "text" then
+          local _list_1 = op.spans
+          for _index_1 = 1, #_list_1 do
+            local span = _list_1[_index_1]
+            local fill = style_fields(span.style).fill
+            if fill and not select(2, parse_color(fill)) then
+              reason = "unknown colour " .. tostring(fill)
+              break
+            end
+          end
+        end
+      end
+    end
+  end
+  slice_cache = {
+    key = key,
+    document = document,
+    reason = reason
+  }
+  return document, reason
+end
+local direct_slice
+direct_slice = function(svg, directory, path)
+  local key = path and (path:gsub("%-%d+%.svg$", "")) or nil
+  local document, reason = prepare_slice(key, svg, directory)
+  if not (document and not reason) then
+    return nil, reason
+  end
+  local window = gabc_svg.viewbox(svg)
+  if not (window.width > 0 and window.height > 0) then
+    return nil, "slice without width or height"
+  end
+  local ops = gabc_svg.select(document, window.minx, window.miny, window.width, window.height)
+  for _index_0 = 1, #ops do
+    local op = ops[_index_0]
+    if op.kind == "image" then
+      return nil, "image"
+    end
+  end
+  return {
+    minx = window.minx,
+    miny = window.miny,
+    width = window.width,
+    height = window.height,
+    glyphs = document.glyphs,
+    ops = ops
+  }
+end
+local insert_direct_system
+insert_direct_system = function(path, width, lyric_scale)
+  local handle = io.open(path, "rb")
+  local svg = handle and handle:read("*a")
+  if handle then
+    handle:close()
+  end
+  if not (svg) then
+    return false
+  end
+  local directory = (path:match("^(.*)/[^/]*$")) or "."
+  local parsed, err = direct_slice(svg, directory, path)
+  if not (parsed) then
+    if err and err ~= "image" then
+      SU.warn("gabc: renderer=direct: " .. tostring(err) .. "; falling back to the external renderer")
+    end
+    return false
+  end
+  local height = parsed.height * DIRECT_SCALE
+  SILE.typesetter:pushHbox({
+    width = SILE.types.length(width),
+    height = SILE.types.length(height),
+    depth = SILE.types.length(0),
+    outputYourself = function(node, typesetter, _)
+      local cursor_x = typesetter.frame.state.cursorX:tonumber()
+      local cursor_y = typesetter.frame.state.cursorY:tonumber()
+      local ok, draw_err = draw_direct(parsed, cursor_x, cursor_y - height, lyric_scale)
+      return typesetter.frame:advanceWritingDirection(node.width)
+    end
+  })
+  return true
+end
+M.insert_system = insert_direct_system
+return M
