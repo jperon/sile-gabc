@@ -164,7 +164,8 @@ font_descender = (options) ->
    else
       0
 
-sile_measure = (family, weight, style) ->
+-- Options de la police factice du moteur : la famille demandée, à 1000 pt.
+measure_font_options = (family, weight, style) ->
    options = SILE.font.loadDefaults {
       family: family
       size: 1000
@@ -174,6 +175,10 @@ sile_measure = (family, weight, style) ->
    -- A document using \font[filename=...] must not replace our family.
    options.family = family
    options.filename = nil
+   options
+
+sile_measure = (family, weight, style) ->
+   options = measure_font_options family, weight, style
    layout = (text) ->
       items = SILE.shaper\shapeToken text, options
       width = 0
@@ -185,14 +190,7 @@ sile_measure = (family, weight, style) ->
    { unitsPerEm: 1000, layout: layout, descender: font_descender(options) }
 
 resolved_family = (family, weight, style) ->
-   options = SILE.font.loadDefaults {
-      family: family
-      size: 1000
-      weight: weight
-      style: style
-   }
-   options.family = family
-   options.filename = nil
+   options = measure_font_options family, weight, style
    face = SILE.font.cache options, SILE.shaper.getFace
    face and face.family or family
 
@@ -718,15 +716,12 @@ prepare_engine = (source, width, options, base_dir, dimensions) ->
    pad = width_svg - engrave_svg
    source, render_options, engrave_svg, pad, image
 
--- Measure, engrave, and cut the score into one SVG slice per system.
-engrave = (source, width, options, base_dir, dimensions, renderer) ->
-   source, render_options, engrave_svg, pad, image = prepare_engine(
-      source, width, options, base_dir, dimensions)
+-- The SVG and its lines for the targetlines search: the engine scales the
+-- lyrics only, within the bounds, to reach the preferred system count (below
+-- 1 condenses, above 1 expands). "-1" asks for one system fewer than the
+-- natural rendering, kept only when reached.
+engrave_targets = (source, engrave_svg, render_options, options) ->
    svg, lines, err = nil, nil, nil
-   -- targetlines: the engine scales the lyrics only, within the bounds, to
-   -- reach the preferred system count (below 1 condenses, above 1 expands).
-   -- "-1" asks for one system fewer than the natural rendering, kept only
-   -- when reached.
    target = tostring(option(options, "targetlines") or "")
    lo = number_option options, "targetlinesminscale", TARGETLINES_MIN_SCALE
    hi = number_option options, "targetlinesmaxscale", TARGETLINES_MAX_SCALE
@@ -761,20 +756,12 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
          svg, lines, err = t_svg, t_lines, t_err
       else
          svg, lines, err = gabc_engine.render source, engrave_svg, render_options
-   -- The scale the engine actually applied (after its bounds), for the PDF
-   -- rewrite and the cache: targetlines may have changed it.
-   lyric_scale_used = gabc_engine.lyric_width_scale
-   -- Drawn drop cap of the last layout ({x, y, width, height}, nil without an
-   -- image) and its left overflow, reported by the engine.
-   left_overflow = gabc_engine.left_overflow
-   dropcap_svg = gabc_engine.dropcap_geometry
-   if not svg
-      return nil, err
-   -- The svg package inserts the slice at the requested width: the slice is
-   -- not padded left for it (the drop cap image is drawn separately, see
-   -- below), so the system keeps the frame's left edge.
-   if renderer == "sile"
-      left_overflow = 0
+   svg, lines, err
+
+-- Systems of the engraved SVG and their metadata: bounds, ending bars, word
+-- ends, and the drop cap span (systems occupied, systems merged in the first
+-- slice).
+engrave_geometry = (svg, lines, source, options, dropcap_svg) ->
    _, height = gabc_engine.parse_size svg
    bounds = gabc_engine.system_bounds lines, height
    -- Bar ending each system, in the same order as bounds; kept for the page
@@ -792,39 +779,74 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    extent = gabc_util.dropcap_extent svg, dropcap_svg
    lettrine_systems = gabc_util.dropcap_systemes bounds, extent, (drop_cap_lines options, source)
    merge = math.min lettrine_systems, #bounds
+   bounds, bars, words, lettrine_systems, merge
+
+-- One system slice, right padding added; the first slice merges the systems
+-- the drop cap spans. Returns the last system it holds and the slice.
+cut_system = (svg, bounds, index, merge, pad) ->
+   last = index == 1 and merge or index
+   slice = pad_svg_right(
+      gabc_engine.svg_for_page(svg, bounds[index][1], bounds[last][2]), pad)
+   last, slice
+
+-- The first slice's special layout. For renderer=sile, the svg package
+-- ignores <image>: remove it and record where it goes, in points from the
+-- slice's top-left corner (the slice is inserted `width` points wide);
+-- otherwise keep the drop cap's left overflow in the viewBox.
+place_first_slice = (slice, renderer, width, left_overflow, dropcap_svg) ->
+   image_page = nil
+   if renderer == "sile"
+      image_svg = nil
+      slice, image_svg = extract_dropcap_image slice, dropcap_svg
+      head = slice\match "<svg[^>]*>"
+      view_width = head and tonumber(head\match 'width="([%d%.]+)"')
+      view_height = head and tonumber(head\match 'height="([%d%.]+)"')
+      if image_svg and view_width and view_width > 0 and view_height
+         scale = width / view_width
+         image_page = {
+            x: image_svg.x * scale
+            y: image_svg.y * scale
+            width: image_svg.width * scale
+            height: image_svg.height * scale
+            system_height: view_height * scale
+         }
+   else
+      -- insert_system draws that slice offset so the system itself does not
+      -- move.
+      slice = pad_svg_left slice, left_overflow
+   slice, image_page
+
+-- Measure, engrave, and cut the score into one SVG slice per system.
+engrave = (source, width, options, base_dir, dimensions, renderer) ->
+   source, render_options, engrave_svg, pad, image = prepare_engine(
+      source, width, options, base_dir, dimensions)
+   svg, lines, err = engrave_targets source, engrave_svg, render_options, options
+   -- The scale the engine actually applied (after its bounds), for the PDF
+   -- rewrite and the cache: targetlines may have changed it.
+   lyric_scale_used = gabc_engine.lyric_width_scale
+   -- Drawn drop cap of the last layout ({x, y, width, height}, nil without an
+   -- image) and its left overflow, reported by the engine.
+   left_overflow = gabc_engine.left_overflow
+   dropcap_svg = gabc_engine.dropcap_geometry
+   if not svg
+      return nil, err
+   -- The svg package inserts the slice at the requested width: the slice is
+   -- not padded left for it (the drop cap image is drawn separately, see
+   -- place_first_slice), so the system keeps the frame's left edge.
+   if renderer == "sile"
+      left_overflow = 0
+   bounds, bars, words, lettrine_systems, merge = engrave_geometry(
+      svg, lines, source, options, dropcap_svg)
    slices = {}
    slice_bars = {}
    slice_words = {}
    image_page = nil
    index = 1
    while index <= #bounds
-      last = index == 1 and merge or index
-      slice = pad_svg_right(
-         gabc_engine.svg_for_page(svg, bounds[index][1], bounds[last][2]), pad)
+      last, slice = cut_system svg, bounds, index, merge, pad
       if index == 1
-         if renderer == "sile"
-            -- The svg package ignores <image>: remove it here and record
-            -- where it goes, in points from the slice's top-left corner
-            -- (the slice is inserted `width` points wide).
-            image_svg = nil
-            slice, image_svg = extract_dropcap_image slice, dropcap_svg
-            head = slice\match "<svg[^>]*>"
-            view_width = head and tonumber(head\match 'width="([%d%.]+)"')
-            view_height = head and tonumber(head\match 'height="([%d%.]+)"')
-            if image_svg and view_width and view_width > 0 and view_height
-               scale = width / view_width
-               image_page = {
-                  x: image_svg.x * scale
-                  y: image_svg.y * scale
-                  width: image_svg.width * scale
-                  height: image_svg.height * scale
-                  system_height: view_height * scale
-               }
-         else
-            -- The drop cap of the first slice may reach left of the frame:
-            -- keep it in the viewBox. insert_system draws that slice offset
-            -- so the system itself does not move.
-            slice = pad_svg_left slice, left_overflow
+         slice, image_page = place_first_slice slice, renderer, width,
+            left_overflow, dropcap_svg
       slices[#slices + 1] = slice
       slice_bars[#slice_bars + 1] = bars[last] or ""
       -- Word end of the slice: that of its last system (a drop cap slice
@@ -1263,6 +1285,75 @@ cache_key = (options, source, width, dimensions, base_dir) ->
    key = gabc_sha1 table.concat parts, "\0"
    key
 
+-- Fields of a manifest file, or nil when it is absent. A manifest may
+-- disappear between the check and the open (cache cleanup, concurrent
+-- writer): treat it as a miss, never a fatal error.
+manifest_fields = (manifest) ->
+   return nil unless manifest and file_exists manifest
+   handle = io.open manifest, "r"
+   content = handle and handle\read "*a" or ""
+   handle\close! if handle
+   fields = {}
+   for field in content\gmatch "%S+"
+      fields[#fields + 1] = field
+   fields
+
+-- Stored system paths listed by a manifest, or nil when one is missing: a
+-- partial cache counts as a miss.
+manifest_systems = (count, directory, key, extension) ->
+   systems = {}
+   for index = 1, count
+      path = directory .. "/" .. key .. "-" .. index .. extension
+      return nil unless file_exists path
+      systems[index] = path
+   systems
+
+-- Metadata after the system list, in writing order: left offset image page,
+-- bar names, applied lyric scale, targetlines result, word-end flags, drop
+-- cap span. `cursor` is the position of the left offset field.
+manifest_metadata = (fields, cursor, count) ->
+   metadata = { image_pages: {}, bars: {}, words: {} }
+   next_field = ->
+      cursor += 1
+      fields[cursor]
+   -- The third field is the image height when a drop cap image was drawn,
+   -- a bar name otherwise.
+   image_height = tonumber fields[cursor + 1]
+   if image_height
+      cursor += 1
+      metadata.image_pages[1] = {
+         system_height: image_height
+         x: tonumber(next_field!) or 0
+         y: tonumber(next_field!) or 0
+         width: tonumber(next_field!) or 0
+         height: tonumber(next_field!) or 0
+      }
+   for index = 1, count
+      name = next_field!
+      metadata.bars[index] = name if name and name != "-"
+   metadata.lyric_scale = tonumber next_field!
+   metadata.targetlines_achieved = tonumber(next_field!) == 1
+   for index = 1, count
+      flag = next_field!
+      metadata.words[index] = flag == "1" if flag
+   metadata.lettrine_systems = tonumber next_field!
+   metadata.lettrine_merge = tonumber next_field!
+   metadata
+
+-- Defaults of a miss.
+empty_manifest = ->
+   {
+      systems: {}
+      left_offsets: {}
+      image_pages: {}
+      bars: {}
+      words: {}
+      lyric_scale: nil
+      targetlines_achieved: false
+      lettrine_systems: nil
+      lettrine_merge: nil
+   }
+
 -- Cache-hit manifest read: the stored systems and their metadata, with the
 -- defaults of a miss. `manifest` is nil when the cache is off.
 read_manifest = (manifest, directory, key, extension) ->
@@ -1274,75 +1365,23 @@ read_manifest = (manifest, directory, key, extension) ->
    -- targetlines result, one word-end flag per system, and the systems
    -- occupied by the drop cap and merged in its first slice. Fields are read
    -- in writing order through a cursor.
-   systems = {}
-   left_offsets = {}
-   image_pages = {}
-   -- Bar ending each system, for the page break preference.
-   bars = {}
-   -- Whether the last syllable of each system ends a word (same order).
-   words = {}
-   -- Result of this render, reported to the host through SILE.scratch.gabc.
-   lyric_scale_used = nil
-   targetlines_achieved_used = false
-   -- Systems occupied by the drop cap and systems merged in its first slice
-   -- (read back from the manifest on a cache hit).
-   lettrine_systems_used = nil
-   lettrine_merge_used = nil
-   if manifest and file_exists manifest
-      handle = io.open manifest, "r"
-      -- A manifest may disappear between the check and the open (cache
-      -- cleanup, concurrent writer): treat it as a miss, never a fatal error.
-      content = handle and handle\read "*a" or ""
-      if handle
-         handle\close!
-      fields = {}
-      for field in content\gmatch "%S+"
-         fields[#fields + 1] = field
-      cursor = 0
-      next_field = ->
-         cursor += 1
-         fields[cursor]
-      count = tonumber next_field!
-      left = tonumber(next_field!) or 0
-      complete = count and count > 0
-      for index = 1, count or 0
-         path = directory .. "/" .. key .. "-" .. index .. extension
-         if not file_exists path
-            complete = false
-            break
-         systems[index] = path
-      if complete
-         left_offsets[1] = left
-         -- The third field is the image height when a drop cap image was
-         -- drawn, a bar name otherwise.
-         image_height = tonumber fields[cursor + 1]
-         if image_height
-            cursor += 1
-            image_pages[1] = {
-               system_height: image_height
-               x: tonumber(next_field!) or 0
-               y: tonumber(next_field!) or 0
-               width: tonumber(next_field!) or 0
-               height: tonumber(next_field!) or 0
-            }
-         for index = 1, count
-            name = next_field!
-            bars[index] = name if name and name != "-"
-         lyric_scale_used = tonumber next_field!
-         targetlines_achieved_used = tonumber(next_field!) == 1
-         for index = 1, count
-            flag = next_field!
-            words[index] = flag == "1" if flag
-         lettrine_systems_used = tonumber next_field!
-         lettrine_merge_used = tonumber next_field!
-      else
-         systems = {}
+   fields = manifest_fields manifest
+   return empty_manifest! unless fields
+   count = tonumber fields[1]
+   left = tonumber(fields[2]) or 0
+   systems = count and count > 0 and manifest_systems(count, directory, key, extension)
+   return empty_manifest! unless systems
+   metadata = manifest_metadata fields, 2, count
    {
-      :systems, :left_offsets, :image_pages, :bars, :words
-      lyric_scale: lyric_scale_used
-      targetlines_achieved: targetlines_achieved_used
-      lettrine_systems: lettrine_systems_used
-      lettrine_merge: lettrine_merge_used
+      :systems
+      left_offsets: { left }
+      image_pages: metadata.image_pages
+      bars: metadata.bars
+      words: metadata.words
+      lyric_scale: metadata.lyric_scale
+      targetlines_achieved: metadata.targetlines_achieved
+      lettrine_systems: metadata.lettrine_systems
+      lettrine_merge: metadata.lettrine_merge
    }
 
 -- Per-slice SVG rewrite before it is stored: strip exsurge's style template

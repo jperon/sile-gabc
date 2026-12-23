@@ -525,18 +525,47 @@ draw_direct = (parsed, x0, y0, lyric_scale) ->
             SILE.outputter\drawRaw "EMC"
    SILE.outputter\drawRaw "Q"
 
--- Last prepared piece. Every slice of a key holds the same SVG document
--- (only its viewBox changes), so the XML walk and the glyph registration run
--- once per key, not once per slice nor twice per slice on SILE's two passes.
--- Bounded to that one piece.
-slice_cache = { key: nil, document: nil, reason: nil }
+-- Taille du cache des pièces préparées : un livre alterne entre les pièces
+-- d'une page, les huit dernières suffisent.
+SLICE_CACHE_SIZE = 8
+
+-- Petit cache borné, la moins récemment utilisée de ses entrées évincée en
+-- premier ; une clé nil n'est jamais mise en cache. get touche l'entrée.
+bounded_cache = (capacity) ->
+   entries = {}
+   order = {}
+   touch = (key) ->
+      for index = 1, #order
+         if order[index] == key
+            table.remove order, index
+            break
+      order[#order + 1] = key
+   get = (key) ->
+      return nil unless key
+      value = entries[key]
+      return nil unless value
+      touch key
+      value
+   put = (key, value) ->
+      return unless key
+      entries[key] = value
+      touch key
+      while #order > capacity
+         entries[table.remove order, 1] = nil
+   { :get, :put }
+
+-- Les dernières pièces préparées. Chaque tranche d'une clé porte le même
+-- document SVG (seul son viewBox change) : l'analyse XML et l'enregistrement
+-- des glyphes se font une fois par clé, ni une fois par tranche ni deux fois
+-- par tranche aux deux passes de SILE.
+slice_cache = bounded_cache SLICE_CACHE_SIZE
 
 -- Prepare one piece: parse it once, refuse what the direct renderer leaves to
 -- the external one, register its glyphs. Returns the document, its glyph
 -- information and the fallback reason (nil when drawable).
 prepare_slice = (key, svg, directory) ->
-   if key and slice_cache.key == key
-      return slice_cache.document, slice_cache.reason
+   cached = slice_cache.get key
+   return cached.document, cached.reason if cached
    document, err = gabc_svg.parse_document svg
    reason = err
    if document
@@ -562,7 +591,7 @@ prepare_slice = (key, svg, directory) ->
                   if fill and not select(2, parse_color fill)
                      reason = "unknown colour " .. tostring(fill)
                      break
-   slice_cache = { key: key, document: document, reason: reason }
+   slice_cache.put key, { :document, :reason }
    document, reason
 
 -- The operations one slice shows: its window of the piece, or nil and the
@@ -616,7 +645,7 @@ insert_direct_system = (path, width, lyric_scale) ->
    key = path\gsub "%-%d+%.svg$", ""
    -- Every slice of a cached piece holds the same document: reading the
    -- whole file again would only repeat what the cache already parsed.
-   svg = if key and slice_cache.key == key
+   svg = if slice_cache.get key
       read_svg_header handle
    else
       handle\read "*a"
@@ -647,5 +676,9 @@ insert_direct_system = (path, width, lyric_scale) ->
 -- The entry point of init.moon: true when the slice was drawn, false when
 -- the external renderer must take it.
 M.insert_system = insert_direct_system
+
+-- Le cache borné, exposé pour sa spec.
+M.SLICE_CACHE_SIZE = SLICE_CACHE_SIZE
+M.bounded_cache = bounded_cache
 
 M
