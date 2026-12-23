@@ -52,7 +52,7 @@ describe("gabc_bars.weights", function()
     end
   end)
 end)
-return describe("gabc_bars.page_penalty", function()
+describe("gabc_bars.page_penalty", function()
   it("grades the penalty by bar weight", function()
     assert.are.equal(-50, bars.page_penalty("bar@minor", 1))
     assert.are.equal(-100, bars.page_penalty("bar@maior", 1))
@@ -77,5 +77,74 @@ return describe("gabc_bars.page_penalty", function()
   end)
   return it("never forces a break: clamped at -9999", function()
     return assert.are.equal(-9999, bars.page_penalty("bar@finalis", 1000))
+  end)
+end)
+return describe("gabc_bars.good_breaks", function()
+  it("keeps a system ending on an important bar at a word end", function()
+    local bars_ = {
+      "bar@minor",
+      "bar@virgula",
+      "bar@maior",
+      "bar@finalis"
+    }
+    local words = {
+      true,
+      true,
+      false,
+      true
+    }
+    return assert.are.same({
+      1
+    }, bars.good_breaks(bars_, words))
+  end)
+  it("keeps every good system, in increasing order", function()
+    local bars_ = {
+      "bar@maior",
+      "bar@minor",
+      "bar@dominican",
+      "bar@finalis",
+      "bar@finalis"
+    }
+    local words = {
+      true,
+      true,
+      true,
+      true,
+      true
+    }
+    return assert.are.same({
+      1,
+      2,
+      3,
+      4
+    }, bars.good_breaks(bars_, words))
+  end)
+  it("excludes the last system even after an important bar", function()
+    return assert.are.same({ }, bars.good_breaks({
+      "bar@finalis"
+    }, {
+      true
+    }))
+  end)
+  it("requires a word end", function()
+    assert.are.same({ }, bars.good_breaks({
+      "bar@maior",
+      "bar@maior"
+    }, {
+      false,
+      true
+    }))
+    return assert.are.same({ }, bars.good_breaks({
+      "bar@maior",
+      "bar@maior"
+    }, nil))
+  end)
+  return it("accepts empty or missing bars", function()
+    assert.are.same({ }, bars.good_breaks({ }, {
+      true
+    }))
+    return assert.are.same({ }, bars.good_breaks(nil, {
+      true
+    }))
   end)
 end)

@@ -81,3 +81,27 @@ describe "gabc_bars.page_penalty", ->
 
    it "never forces a break: clamped at -9999", ->
       assert.are.equal -9999, bars.page_penalty "bar@finalis", 1000
+
+describe "gabc_bars.good_breaks", ->
+   it "keeps a system ending on an important bar at a word end", ->
+      -- minor (2) and finalis (4) are worth a break, virgula is not; system 3
+      -- ends mid-word, system 4 is the last one (nothing follows its bar).
+      bars_ = { "bar@minor", "bar@virgula", "bar@maior", "bar@finalis" }
+      words = { true, true, false, true }
+      assert.are.same { 1 }, bars.good_breaks bars_, words
+
+   it "keeps every good system, in increasing order", ->
+      bars_ = { "bar@maior", "bar@minor", "bar@dominican", "bar@finalis", "bar@finalis" }
+      words = { true, true, true, true, true }
+      assert.are.same { 1, 2, 3, 4 }, bars.good_breaks bars_, words
+
+   it "excludes the last system even after an important bar", ->
+      assert.are.same {}, bars.good_breaks { "bar@finalis" }, { true }
+
+   it "requires a word end", ->
+      assert.are.same {}, bars.good_breaks { "bar@maior", "bar@maior" }, { false, true }
+      assert.are.same {}, bars.good_breaks { "bar@maior", "bar@maior" }, nil
+
+   it "accepts empty or missing bars", ->
+      assert.are.same {}, bars.good_breaks {}, { true }
+      assert.are.same {}, bars.good_breaks nil, { true }

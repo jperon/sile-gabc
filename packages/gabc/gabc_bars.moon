@@ -55,4 +55,17 @@ M.page_penalty = (bar, preference) ->
    return nil if weight <= 1
    math.max(-9999, -50 * preference * (weight - 1))
 
+-- System indices after which a page break is good: the ending bar is worth a
+-- break (weight >= 2, so virgula and minima are out) and the last syllable
+-- ends a word. The last system is excluded: nothing follows its bar. `words`
+-- is indexed like the systems (see gabc_util.ending_words); a missing entry
+-- counts as a mid-word cut.
+M.good_breaks = (bars, words) ->
+   good = {}
+   for index = 1, math.max(0, #(bars or {}) - 1)
+      weight = M.weights[(bars and bars[index]) or ""] or 0
+      if weight >= 2 and words and words[index]
+         good[#good + 1] = index
+   good
+
 M

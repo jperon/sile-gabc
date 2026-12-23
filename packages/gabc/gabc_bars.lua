@@ -42,4 +42,14 @@ M.page_penalty = function(bar, preference)
   end
   return math.max(-9999, -50 * preference * (weight - 1))
 end
+M.good_breaks = function(bars, words)
+  local good = { }
+  for index = 1, math.max(0, #(bars or { }) - 1) do
+    local weight = M.weights[(bars and bars[index]) or ""] or 0
+    if weight >= 2 and words and words[index] then
+      good[#good + 1] = index
+    end
+  end
+  return good
+end
 return M
