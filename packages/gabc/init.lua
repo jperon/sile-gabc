@@ -24,6 +24,7 @@ local SVG_RIGHT_MARGIN = 12
 local TARGETLINES_MIN_SCALE = 0.9
 local TARGETLINES_MAX_SCALE = 1.1
 local SURVEY_MAX_PASSES = 24
+local SURVEY_SAMPLES = 11
 local setting_declarations = {
   {
     "gabc.width",
@@ -96,6 +97,18 @@ local setting_declarations = {
     "number",
     SURVEY_MAX_PASSES,
     "Layout budget of a survey"
+  },
+  {
+    "gabc.surveybarvariants",
+    "number",
+    0,
+    "Survey: extra entries per system count, chosen for their end-of-line bars (0 = one entry per count)"
+  },
+  {
+    "gabc.surveysamples",
+    "number",
+    SURVEY_SAMPLES,
+    "Survey: scales regularly spaced over the bounds, evaluated when surveybarvariants > 0"
   },
   {
     "gabc.fontsize",
@@ -572,6 +585,20 @@ targetlines_bounds_options = function(options)
   end
   return math.max(0.01, math.min(4, lo)), math.max(0.01, math.min(4, hi))
 end
+local survey_variant_options
+survey_variant_options = function(options)
+  local variants = number_option(options, "surveybarvariants", 0)
+  if variants ~= variants then
+    variants = 0
+  end
+  variants = math.max(0, math.floor(variants))
+  local samples = number_option(options, "surveysamples", SURVEY_SAMPLES)
+  if samples ~= samples then
+    samples = SURVEY_SAMPLES
+  end
+  samples = math.max(0, math.floor(samples))
+  return variants, samples
+end
 local orthography_1962
 orthography_1962 = function(options)
   local value = tostring(option(options, "orthography") or "1962")
@@ -603,8 +630,16 @@ local shell_quote = gabc_util.shell_quote
 local atomic_write = gabc_util.atomic_write
 local temporary_path = gabc_util.temporary_path
 local SERIES_CACHE_VERSION = 2
+local series_line_fields
+series_line_fields = function(line, with_breaks)
+  if with_breaks then
+    return line:match("^(%d+) (%S+) (%S+) (%S+) (%d+) ([01])$")
+  else
+    return line:match("^(%d+) (%S+) (%S+) (%S+)$")
+  end
+end
 local read_series
-read_series = function(path, lo, hi, budget)
+read_series = function(path, lo, hi, budget, with_breaks)
   local handle = io.open(path, "rb")
   if not (handle) then
     return nil
@@ -627,18 +662,32 @@ read_series = function(path, lo, hi, budget)
   local series = { }
   local body = content:match("^[^\n]*\n(.*)$" or "")
   for line in body:gmatch("[^\n]+") do
-    local entry_lines, scale, entry_width, entry_height = line:match("^(%d+) (%S+) (%S+) (%S+)$")
-    if not (entry_lines) then
+    local fields = {
+      series_line_fields(line, with_breaks)
+    }
+    if not (fields[1]) then
       return nil
     end
     local entry = {
-      lines = tonumber(entry_lines),
-      scale = tonumber(scale),
-      width = tonumber(entry_width),
-      height = tonumber(entry_height)
+      lines = tonumber(fields[1]),
+      scale = tonumber(fields[2]),
+      width = tonumber(fields[3]),
+      height = tonumber(fields[4])
     }
     if not (entry.scale and entry.width and entry.height) then
       return nil
+    end
+    if with_breaks then
+      entry.breaks = tonumber(fields[5])
+      if fields[6] == "1" then
+        entry.extra = true
+      end
+      if not (entry.breaks and entry.breaks >= 0) then
+        return nil
+      end
+      if entry.extra and entry.breaks == 0 then
+        return nil
+      end
     end
     if not (entry.lines > 0 and entry.scale >= lo - 1e-9 and entry.scale <= hi + 1e-9) then
       return nil
@@ -651,13 +700,17 @@ read_series = function(path, lo, hi, budget)
   return series, saved_passes
 end
 local write_series
-write_series = function(path, series, passes, lo, hi, budget)
+write_series = function(path, series, passes, lo, hi, budget, with_breaks)
   local values = {
     string.format("gabc-series %d %.17g %.17g %d %d", SERIES_CACHE_VERSION, lo, hi, budget, passes)
   }
   for _index_0 = 1, #series do
     local entry = series[_index_0]
-    values[#values + 1] = string.format("%d %.17g %.17g %.17g", entry.lines, entry.scale, entry.width or 0, entry.height or 0)
+    if with_breaks then
+      values[#values + 1] = string.format("%d %.17g %.17g %.17g %d %d", entry.lines, entry.scale, entry.width or 0, entry.height or 0, entry.breaks or 0, entry.extra and 1 or 0)
+    else
+      values[#values + 1] = string.format("%d %.17g %.17g %.17g", entry.lines, entry.scale, entry.width or 0, entry.height or 0)
+    end
   end
   return atomic_write(path, table.concat(values, "\n") .. "\n")
 end
@@ -988,6 +1041,12 @@ survey_gabc = function(source, width, options, base_dir, dimensions)
   render_options.targetlines_survey = true
   render_options.survey_max_passes = number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)
   render_options.targetlines_min_scale, render_options.targetlines_max_scale = targetlines_bounds_options(options)
+  local variants, samples = survey_variant_options(options)
+  render_options.survey_bar_variants = variants
+  render_options.survey_samples = samples
+  render_options.survey_breaks = function(svg, lines)
+    return gabc_bars.good_breaks((gabc_bars.ending_bars(svg)), (gabc_util.ending_words(svg)))
+  end
   local series, passes = gabc_engine.line_counts(source, engrave_svg, render_options)
   return series, passes
 end
@@ -1350,7 +1409,7 @@ cache_key = function(options, source, width, dimensions, base_dir)
   if renderer == "direct" then
     renderer = "auto"
   end
-  local key = gabc_sha1(table.concat({
+  local parts = {
     VERSION,
     engine_digest.digest(root),
     source,
@@ -1391,7 +1450,13 @@ cache_key = function(options, source, width, dimensions, base_dir)
     dimensions_key(dimensions),
     tostring(SVG_RIGHT_MARGIN),
     PDF_COMPATIBILITY
-  }, "\0"))
+  }
+  local variants, samples = survey_variant_options(options)
+  if variants > 0 then
+    parts[#parts + 1] = tostring(variants)
+    parts[#parts + 1] = tostring(samples)
+  end
+  local key = gabc_sha1(table.concat(parts, "\0"))
   return key
 end
 local read_manifest
@@ -1500,10 +1565,12 @@ local render_survey
 render_survey = function(render)
   local lo, hi = targetlines_bounds_options(render.options)
   local budget = number_option(render.options, "surveymaxpasses", SURVEY_MAX_PASSES)
+  local variants, samples = survey_variant_options(render.options)
+  local with_breaks = variants > 0
   local series_path = render.use_manifest and (render.directory .. "/" .. render.key .. ".series") or nil
   local series, passes = nil, nil
   if series_path and file_exists(series_path) then
-    series, passes = read_series(series_path, lo, hi, budget)
+    series, passes = read_series(series_path, lo, hi, budget, with_breaks)
   end
   if not (series) then
     series, passes = survey_gabc(render.source, render.width, render.options, render.base_dir, render.dimensions)
@@ -1511,7 +1578,7 @@ render_survey = function(render)
       SU.error("gabc: survey failed: " .. tostring(passes))
     end
     if series_path then
-      write_series(series_path, series, passes, lo, hi, budget)
+      write_series(series_path, series, passes, lo, hi, budget, with_breaks)
     end
   end
   SILE.scratch.gabc = SILE.scratch.gabc or { }
@@ -1732,6 +1799,7 @@ prewarm_variants = function(task, self)
     end
     render_gabc(task.source, survey, self, task.base_dir, task.dimensions, task.width)
     local series = (SILE.scratch.gabc or { }).series or { }
+    local reached = { }
     for _index_1 = 1, #series do
       local _continue_0 = false
       repeat
@@ -1740,20 +1808,25 @@ prewarm_variants = function(task, self)
           _continue_0 = true
           break
         end
-        seen[entry.lines] = true
-        if nominal and entry.lines == nominal then
-          _continue_0 = true
-          break
-        end
+        reached[entry.lines] = true
         local variant = { }
         for name, value in pairs(task.options) do
           variant[name] = value
         end
         variant.survey = false
-        variant.targetlines = tostring(entry.lines)
-        variant.targetlinesminscale = bounds.min
-        variant.targetlinesmaxscale = bounds.max
-        variant.targetlinesscale = entry.scale
+        if entry.extra then
+          variant.targetlines = ""
+          variant.lyricwidthscale = entry.scale
+        else
+          if nominal and entry.lines == nominal then
+            _continue_0 = true
+            break
+          end
+          variant.targetlines = tostring(entry.lines)
+          variant.targetlinesminscale = bounds.min
+          variant.targetlinesmaxscale = bounds.max
+          variant.targetlinesscale = entry.scale
+        end
         render_gabc(task.source, variant, self, task.base_dir, task.dimensions, task.width)
         SILE.typesetter.state.outputQueue = { }
         SILE.typesetter.state.nodes = { }
@@ -1762,6 +1835,9 @@ prewarm_variants = function(task, self)
       if not _continue_0 then
         break
       end
+    end
+    for count in pairs(reached) do
+      seen[count] = true
     end
   end
 end
@@ -1860,8 +1936,9 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{greedystretchlimit}, \autodoc:parameter{pagebreakpreference},
 \autodoc:parameter{rubricitalics}, \autodoc:parameter{justifybetweensyllables},
 \autodoc:parameter{hyphenatewithinsyllables},
-\autodoc:parameter{async}, \autodoc:parameter{jobs} and
-\autodoc:parameter{survey}.
+\autodoc:parameter{async}, \autodoc:parameter{jobs},
+\autodoc:parameter{survey}, \autodoc:parameter{surveybarvariants} and
+\autodoc:parameter{surveysamples}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
 \autodoc:parameter{interwordspacenotes}, ...; see the README).

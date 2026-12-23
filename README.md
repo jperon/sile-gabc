@@ -114,7 +114,9 @@ name: Kyrie III;
 | `targetlinesmaxscale` | `1.1` | borne haute de l'échelle des paroles pour `targetlines` et `survey` (dilatation) |
 | `targetlinesscale` | | échelle de départ de la recherche `targetlines` pour sa première cible (un nombre déjà connu de la sonde) ; vide = recherche normale |
 | `survey` | `false` | sonde au lieu de graver : relève tous les nombres de systèmes atteignables dans les bornes et, pour chacun, l'échelle la plus proche de 1 ; la série est dans `SILE.scratch.gabc.series`, rien n'est inséré dans le document |
-| `surveymaxpasses` | `24` | nombre maximal de mises en page d'une sonde (1–64) |
+| `surveymaxpasses` | `24` | nombre maximal de mises en page du raffinement d'une sonde (1–64) |
+| `surveybarvariants` | `0` | sonde : nombre maximal d'entrées supplémentaires par nombre de systèmes, choisies pour leurs barres en fin de ligne (`0` = une seule entrée par compte, comportement historique) |
+| `surveysamples` | `11` | sonde : nombre d'échelles régulièrement espacées entre les bornes, évaluées en plus du raffinement quand `surveybarvariants > 0` |
 | `fontsize` | `document` | taille de la partition : `document` suit `font.size` du document, `engine` garde les tailles du moteur (12/18), ou une longueur SILE explicite (`12pt`) ; les facteurs `textscale`, `notescale`, `staffsize` s'appliquent ensuite |
 | `stafflinecolor` | `#000000` | couleur des lignes de portée (et des accents qui les suivent) ; le noir par défaut n'est pas transmis au moteur, qui garde ses accents de rubrique |
 | `annotationcolor` | | couleur de l'annotation seule (numéro de mode, « Intr. ») ; vide = couleur du moteur (noir, ou celle de `stafflinecolor` si elle est transmise) |
@@ -211,6 +213,18 @@ dans `<clé>.series` à côté des systèmes gravés : un second appel identique
 recompose pas. La sonde ignore le pool asynchrone et ne produit aucun système.
 L'option existe aussi en réglage global (`\gabcsetup[survey=true]`). Détail du
 moteur : `vendor/gabc/docs/agents/targetlines.md`.
+
+À nombre de systèmes égal, plusieurs échelles donnent des fins de ligne
+différentes : avec `surveybarvariants=N`, la sonde garde en plus, pour chaque
+compte, jusqu'à N échelles supplémentaires choisies pour leurs barres en fin
+de ligne (une barre assez importante pour tourner la page, à une fin de mot).
+Chaque entrée porte alors `breaks` (son nombre de bonnes coupures) et les
+entrées supplémentaires `extra = true` ; la première entrée de chaque compte
+reste l'échelle la plus proche de 1, inchangée. `surveysamples` (défaut 11)
+règle la grille d'échelles régulièrement espacées entre les bornes, évaluée en
+plus du raffinement : elle a son propre budget, `surveymaxpasses` ne bornant
+que le raffinement. À `surveybarvariants=0`, la série, le fichier `.series` et
+la clé de cache sont ceux d'avant l'option.
 
 ### Lettrines
 

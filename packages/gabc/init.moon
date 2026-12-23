@@ -58,6 +58,9 @@ TARGETLINES_MAX_SCALE = 1.1
 -- Layout budget of a survey (the engine's default; surveymaxpasses overrides
 -- it). One pass is one full engraving at a lyric scale.
 SURVEY_MAX_PASSES = 24
+-- Regularly spaced scales the engine samples over the bounds when
+-- surveybarvariants > 0 (surveysamples overrides it).
+SURVEY_SAMPLES = 11
 
 -- ---------------------------------------------------------------------------
 -- Settings
@@ -78,6 +81,8 @@ setting_declarations = {
    { "gabc.targetlinesscale", "number or nil", nil, "Starting lyric scale of the targetlines search for its first target" }
    { "gabc.survey", "boolean", false, "Survey the reachable system counts instead of engraving; the series is in SILE.scratch.gabc.series" }
    { "gabc.surveymaxpasses", "number", SURVEY_MAX_PASSES, "Layout budget of a survey" }
+   { "gabc.surveybarvariants", "number", 0, "Survey: extra entries per system count, chosen for their end-of-line bars (0 = one entry per count)" }
+   { "gabc.surveysamples", "number", SURVEY_SAMPLES, "Survey: scales regularly spaced over the bounds, evaluated when surveybarvariants > 0" }
    { "gabc.fontsize", "string", "document", "Score text size: document (font.size), engine (12/18) or a SILE length" }
    { "gabc.stafflinecolor", "string", "#000000", "Colour of the staff lines" }
    { "gabc.annotationcolor", "string", "", "Colour of the annotation; empty = engine default" }
@@ -369,6 +374,20 @@ targetlines_bounds_options = (options) ->
       lo, hi = hi, lo
    math.max(0.01, math.min(4, lo)), math.max(0.01, math.min(4, hi))
 
+-- Survey bar variants: how many extra entries per system count (chosen for
+-- their end-of-line bars) and how many regularly spaced scales feed the
+-- choice. Both are whole numbers. Only the first is a switch: at 0 the survey
+-- neither samples nor stores breaks, so its series and cache key stay the
+-- historical ones.
+survey_variant_options = (options) ->
+   variants = number_option options, "surveybarvariants", 0
+   variants = 0 if variants != variants
+   variants = math.max 0, math.floor variants
+   samples = number_option options, "surveysamples", SURVEY_SAMPLES
+   samples = SURVEY_SAMPLES if samples != samples
+   samples = math.max 0, math.floor samples
+   variants, samples
+
 -- The engine applies the 1962 orthography (cœli -> cæli, numquam ->
 -- nunquam, ...) to the lyric text by default; `original` keeps the spelling
 -- of the GABC source. Passed through render_opts, which takes precedence
@@ -403,11 +422,21 @@ temporary_path = gabc_util.temporary_path
 -- records the bounds and budget the series was computed with (both are also
 -- in the key); one "lines scale width height" line follows per reachable
 -- count, every number written with %.17g so it reads back as the same double
--- (the scale seeds the search and enters its cache key). A malformed or stale
--- file is a miss, never an error.
+-- (the scale seeds the search and enters its cache key). With bar variants,
+-- two fields follow on every line: the number of good breaks and 1 for an
+-- extra entry. A malformed or stale file is a miss, never an error.
 SERIES_CACHE_VERSION = 2
 
-read_series = (path, lo, hi, budget) ->
+-- Fields of one series line in the current format: lines, scale, width,
+-- height, then with bar variants the number of good breaks and the extra
+-- flag (0/1). Nil when the line does not have exactly these fields.
+series_line_fields = (line, with_breaks) ->
+   if with_breaks
+      line\match "^(%d+) (%S+) (%S+) (%S+) (%d+) ([01])$"
+   else
+      line\match "^(%d+) (%S+) (%S+) (%S+)$"
+
+read_series = (path, lo, hi, budget, with_breaks) ->
    handle = io.open path, "rb"
    return nil unless handle
    content = handle\read "*a"
@@ -422,27 +451,40 @@ read_series = (path, lo, hi, budget) ->
    series = {}
    body = content\match "^[^\n]*\n(.*)$" or ""
    for line in body\gmatch "[^\n]+"
-      entry_lines, scale, entry_width, entry_height = line\match "^(%d+) (%S+) (%S+) (%S+)$"
-      return nil unless entry_lines
+      -- A table constructor keeps every value of the match; a failed match
+      -- leaves it empty.
+      fields = { series_line_fields(line, with_breaks) }
+      return nil unless fields[1]
       entry = {
-         lines: tonumber entry_lines
-         scale: tonumber scale
-         width: tonumber entry_width
-         height: tonumber entry_height
+         lines: tonumber fields[1]
+         scale: tonumber fields[2]
+         width: tonumber fields[3]
+         height: tonumber fields[4]
       }
       return nil unless entry.scale and entry.width and entry.height
+      if with_breaks
+         entry.breaks = tonumber fields[5]
+         entry.extra = true if fields[6] == "1"
+         return nil unless entry.breaks and entry.breaks >= 0
+         -- Only an entry that brings a break can be an extra one.
+         return nil if entry.extra and entry.breaks == 0
       return nil unless entry.lines > 0 and entry.scale >= lo - 1e-9 and
          entry.scale <= hi + 1e-9
       series[#series + 1] = entry
    return nil if #series == 0
    series, saved_passes
 
-write_series = (path, series, passes, lo, hi, budget) ->
+write_series = (path, series, passes, lo, hi, budget, with_breaks) ->
    values = { string.format "gabc-series %d %.17g %.17g %d %d",
       SERIES_CACHE_VERSION, lo, hi, budget, passes }
    for entry in *series
-      values[#values + 1] = string.format "%d %.17g %.17g %.17g",
-         entry.lines, entry.scale, entry.width or 0, entry.height or 0
+      if with_breaks
+         values[#values + 1] = string.format "%d %.17g %.17g %.17g %d %d",
+            entry.lines, entry.scale, entry.width or 0, entry.height or 0,
+            entry.breaks or 0, entry.extra and 1 or 0
+      else
+         values[#values + 1] = string.format "%d %.17g %.17g %.17g",
+            entry.lines, entry.scale, entry.width or 0, entry.height or 0
    atomic_write path, table.concat(values, "\n") .. "\n"
 
 run = (command) ->
@@ -794,7 +836,9 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
 
 -- Survey the reachable system counts without inserting anything: the engine
 -- condenses/expands only the lyrics within the bounds and reports, per count,
--- the scale closest to 1 (and the SVG size). The host reads the series from
+-- the scale closest to 1 (and the SVG size). With surveybarvariants > 0 it
+-- also reports extra scales per count, chosen for their end-of-line bars, and
+-- samples a regular scale grid. The host reads the series from
 -- SILE.scratch.gabc.series. Returns the series and the layout count, or nil
 -- and the engine error.
 survey_gabc = (source, width, options, base_dir, dimensions) ->
@@ -802,6 +846,13 @@ survey_gabc = (source, width, options, base_dir, dimensions) ->
    render_options.targetlines_survey = true
    render_options.survey_max_passes = number_option options, "surveymaxpasses", SURVEY_MAX_PASSES
    render_options.targetlines_min_scale, render_options.targetlines_max_scale = targetlines_bounds_options options
+   variants, samples = survey_variant_options options
+   render_options.survey_bar_variants = variants
+   render_options.survey_samples = samples
+   -- A good break is a system end after a bar worth a page break, at a word
+   -- end: the bar classes belong to this host, not to the engine.
+   render_options.survey_breaks = (svg, lines) ->
+      gabc_bars.good_breaks (gabc_bars.ending_bars svg), (gabc_util.ending_words svg)
    series, passes = gabc_engine.line_counts source, engrave_svg, render_options
    series, passes
 
@@ -1157,7 +1208,7 @@ cache_key = (options, source, width, dimensions, base_dir) ->
    -- renderer=direct reuses the default renderer's cache: it draws the same
    -- SVG slices, only the conversion differs (see render_gabc).
    renderer = "auto" if renderer == "direct"
-   key = gabc_sha1 table.concat {
+   parts = {
       VERSION
       engine_digest.digest(root)
       source
@@ -1200,7 +1251,15 @@ cache_key = (options, source, width, dimensions, base_dir) ->
       dimensions_key(dimensions)
       tostring(SVG_RIGHT_MARGIN)
       PDF_COMPATIBILITY
-   }, "\0"
+   }
+   -- Survey bar variants change the series themselves, not just its
+   -- presentation: they enter the key only when asked for, so the default
+   -- survey key (and every engraving key) stays exactly what it was.
+   variants, samples = survey_variant_options options
+   if variants > 0
+      parts[#parts + 1] = tostring variants
+      parts[#parts + 1] = tostring samples
+   key = gabc_sha1 table.concat parts, "\0"
    key
 
 -- Cache-hit manifest read: the stored systems and their metadata, with the
@@ -1305,21 +1364,25 @@ rewrite_slice = (slice, renderer, lyric_scale, text_family) ->
 -- Survey: report every reachable system count in the bounds instead of
 -- inserting systems. The series is cached by key in "<key>.series" (the key
 -- and the file header both carry the bounds and budget); the async pool is
--- bypassed because the host wants the answer now.
+-- bypassed because the host wants the answer now. With bar variants, the key
+-- also carries their count and the sample size, and the cache lines keep the
+-- good-break count and the extra flag.
 render_survey = (render) ->
    lo, hi = targetlines_bounds_options render.options
    budget = number_option render.options, "surveymaxpasses", SURVEY_MAX_PASSES
+   variants, samples = survey_variant_options render.options
+   with_breaks = variants > 0
    series_path = render.use_manifest and (render.directory .. "/" .. render.key .. ".series") or nil
    series, passes = nil, nil
    if series_path and file_exists series_path
-      series, passes = read_series series_path, lo, hi, budget
+      series, passes = read_series series_path, lo, hi, budget, with_breaks
    unless series
       series, passes = survey_gabc(render.source, render.width, render.options,
          render.base_dir, render.dimensions)
       unless series
          SU.error "gabc: survey failed: " .. tostring passes
       if series_path
-         write_series series_path, series, passes, lo, hi, budget
+         write_series series_path, series, passes, lo, hi, budget, with_breaks
    SILE.scratch.gabc = SILE.scratch.gabc or {}
    SILE.scratch.gabc.series = series
    SILE.scratch.gabc.series_bounds = { lo, hi }
@@ -1527,11 +1590,16 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
 -- the options the synchronous host uses for the same calls (survey=true with
 -- the bounds and the budget, then targetlines=<count> with the bounds). The
 -- host's cache keys are thus already present when its pass runs. The nominal
--- count is skipped, as the host skips it (already engraved).
+-- count is skipped, as the host skips it (already engraved). An extra survey
+-- entry (chosen for its bars) is engraved at its fixed scale instead, even for
+-- the nominal count: it is another layout, not another target of the search.
 prewarm_variants = (task, self) ->
    sets = task.variants
    return unless sets and #sets > 0
    nominal = SILE.scratch.gabc and SILE.scratch.gabc.systemes
+   -- Counts reached by an earlier bounds set are never engraved again, extra
+   -- entries included. Within one set they are kept apart: the extra entries
+   -- of a count do not depend on its base entry having been engraved.
    seen = {}
    for bounds in *sets
       survey = {}
@@ -1544,27 +1612,33 @@ prewarm_variants = (task, self) ->
       survey.surveymaxpasses = bounds.passes if bounds.passes
       render_gabc task.source, survey, self, task.base_dir, task.dimensions, task.width
       series = (SILE.scratch.gabc or {}).series or {}
+      reached = {}
       for entry in *series
-         -- A count already reached by an earlier bounds set keeps its render
-         -- there: the host does not try it again in the extended bounds.
-         if seen[entry.lines]
-            continue
-         seen[entry.lines] = true
-         continue if nominal and entry.lines == nominal
+         continue if seen[entry.lines]
+         reached[entry.lines] = true
          variant = {}
          for name, value in pairs task.options
             variant[name] = value
          variant.survey = false
-         variant.targetlines = tostring entry.lines
-         variant.targetlinesminscale = bounds.min
-         variant.targetlinesmaxscale = bounds.max
-         -- La sonde a déjà l'échelle de ce compte : la recherche la reprend.
-         variant.targetlinesscale = entry.scale
+         if entry.extra
+            -- Fixed scale: one exact engraving at the scale the survey
+            -- chose. The bounds and the start scale stay those of the task.
+            variant.targetlines = ""
+            variant.lyricwidthscale = entry.scale
+         else
+            continue if nominal and entry.lines == nominal
+            variant.targetlines = tostring entry.lines
+            variant.targetlinesminscale = bounds.min
+            variant.targetlinesmaxscale = bounds.max
+            -- La sonde a déjà l'échelle de ce compte : la recherche la reprend.
+            variant.targetlinesscale = entry.scale
          render_gabc task.source, variant, self, task.base_dir, task.dimensions, task.width
          -- The worker document has no use for the typeset systems; drop them
          -- between variants so a long series stays memory-bounded.
          SILE.typesetter.state.outputQueue = {}
          SILE.typesetter.state.nodes = {}
+      for count in pairs reached
+         seen[count] = true
 
 -- ---------------------------------------------------------------------------
 -- Commands
@@ -1660,8 +1734,9 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{greedystretchlimit}, \autodoc:parameter{pagebreakpreference},
 \autodoc:parameter{rubricitalics}, \autodoc:parameter{justifybetweensyllables},
 \autodoc:parameter{hyphenatewithinsyllables},
-\autodoc:parameter{async}, \autodoc:parameter{jobs} and
-\autodoc:parameter{survey}.
+\autodoc:parameter{async}, \autodoc:parameter{jobs},
+\autodoc:parameter{survey}, \autodoc:parameter{surveybarvariants} and
+\autodoc:parameter{surveysamples}.
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
 \autodoc:parameter{interwordspacenotes}, ...; see the README).
