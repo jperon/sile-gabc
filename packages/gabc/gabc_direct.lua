@@ -329,7 +329,7 @@ draw_image = function(op, x0, y0)
     left, right = math.min(left, px), math.max(right, px)
     top, bottom = math.min(top, py), math.max(bottom, py)
   end
-  return SILE.outputter:drawImage(op.image_path, x0 + DIRECT_SCALE * left, y0 + DIRECT_SCALE * top, DIRECT_SCALE * (right - left), DIRECT_SCALE * (bottom - top))
+  return SILE.outputter:drawImage(op.image_path, x0 + DIRECT_SCALE * left, y0 + DIRECT_SCALE * top, DIRECT_SCALE * (right - left), DIRECT_SCALE * (bottom - top), 1)
 end
 local parse_css_length
 parse_css_length = function(text, em)
@@ -942,7 +942,8 @@ read_svg_header = function(handle)
   return data
 end
 local insert_direct_system
-insert_direct_system = function(path, width, lyric_scale)
+insert_direct_system = function(path, width, lyric_scale, left)
+  left = left or 0
   local handle = io.open(path, "rb")
   if not (handle) then
     return false
@@ -974,7 +975,7 @@ insert_direct_system = function(path, width, lyric_scale)
     outputYourself = function(node, typesetter, _)
       local cursor_x = typesetter.frame.state.cursorX:tonumber()
       local cursor_y = typesetter.frame.state.cursorY:tonumber()
-      draw_direct(parsed, cursor_x, cursor_y - height, lyric_scale)
+      draw_direct(parsed, cursor_x - left, cursor_y - height, lyric_scale)
       return typesetter.frame:advanceWritingDirection(node.width)
     end
   })

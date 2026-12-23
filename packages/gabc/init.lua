@@ -1165,7 +1165,7 @@ insert_system = function(path, width, renderer, left, dropcap, word_end, lyric_s
   left = left or 0
   local direct_done = false
   if renderer == "direct" then
-    direct_done = gabc_direct.insert_system(path, width, lyric_scale)
+    direct_done = gabc_direct.insert_system(path, width, lyric_scale, left)
     if not (direct_done) then
       local fallback = (path:gsub("%.svg$", "")) .. ".fallback.pdf"
       if not (file_exists(fallback)) then

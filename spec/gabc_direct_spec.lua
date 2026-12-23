@@ -163,7 +163,7 @@ describe("gabc_direct.image_box", function()
     return assert.is_nil(direct.image_box(box_op(20, 20, 0, 50)))
   end)
 end)
-return describe("gabc_direct.draw_image", function()
+describe("gabc_direct.draw_image", function()
   return it("dessine l'image à l'échelle et au décalage de la tranche", function()
     local calls = { }
     local real = _G.SILE
@@ -197,11 +197,74 @@ return describe("gabc_direct.draw_image", function()
     direct.draw_image(op, 100, 200)
     _G.SILE = real
     assert.are.equal(1, #calls)
-    local source, x, y, width, height = unpack(calls[1])
+    local source, x, y, width, height, page = unpack(calls[1])
     assert.are.equal("img.png", source)
+    assert.are.equal(1, page)
     assert.near(106.75, x, 1e-9)
     assert.near(207.5, y, 1e-9)
     assert.near(4.5, width, 1e-9)
     return assert.near(4.5, height, 1e-9)
+  end)
+end)
+return describe("gabc_direct.insert_system", function()
+  local state = { }
+  before_each(function()
+    os.execute("mkdir -p tmp/spec-direct-slice")
+    local handle = io.open("tmp/spec-direct-slice/slice-1.svg", "wb")
+    handle:write('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><g class="chantLine" transform="translate(10,20)"></g></svg>')
+    handle:close()
+    state.real_sile = _G.SILE
+    state.raws = { }
+    state.box, state.advanced = nil, nil
+    local raws = state.raws
+    _G.SILE = {
+      types = {
+        length = function(value)
+          return {
+            tonumber = function()
+              return value
+            end
+          }
+        end
+      },
+      typesetter = {
+        pushHbox = function(_, box)
+          state.box = box
+        end,
+        frame = {
+          state = {
+            cursorX = {
+              tonumber = function()
+                return 100
+              end
+            },
+            cursorY = {
+              tonumber = function()
+                return 300
+              end
+            }
+          },
+          advanceWritingDirection = function(_, width)
+            state.advanced = width
+          end
+        }
+      },
+      outputter = {
+        drawRaw = function(_, raw)
+          raws[#raws + 1] = raw
+        end
+      }
+    }
+  end)
+  after_each(function()
+    _G.SILE = state.real_sile
+    return os.execute("rm -rf tmp/spec-direct-slice")
+  end)
+  return it("décale le dessin du débord gauche sans élargir la boîte", function()
+    assert.is_true(direct.insert_system("tmp/spec-direct-slice/slice-1.svg", 200, 1, 10))
+    assert.are.equal(200, state.box.width:tonumber())
+    state.box.outputYourself(state.box, _G.SILE.typesetter, nil)
+    assert.is_truthy(state.raws[1]:match("^q 90%.000 "))
+    return assert.are.equal(state.box.width, state.advanced)
   end)
 end)

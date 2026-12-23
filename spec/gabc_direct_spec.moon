@@ -155,11 +155,52 @@ describe "gabc_direct.draw_image", ->
       direct.draw_image op, 100, 200
       _G.SILE = real
       assert.are.equal 1, #calls
-      source, x, y, width, height = unpack calls[1]
+      source, x, y, width, height, page = unpack calls[1]
       assert.are.equal "img.png", source
+      assert.are.equal 1, page
       -- Meet: 6x6 centred in 10x6 at (4, 3); then translate (5, 7) and
       -- scale 0.75, offset by the slice origin.
       assert.near 106.75, x, 1e-9
       assert.near 207.5, y, 1e-9
       assert.near 4.5, width, 1e-9
       assert.near 4.5, height, 1e-9
+
+describe "gabc_direct.insert_system", ->
+   state = {}
+
+   before_each ->
+      os.execute "mkdir -p tmp/spec-direct-slice"
+      handle = io.open "tmp/spec-direct-slice/slice-1.svg", "wb"
+      handle\write '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><g class="chantLine" transform="translate(10,20)"></g></svg>'
+      handle\close!
+      state.real_sile = _G.SILE
+      state.raws = {}
+      state.box, state.advanced = nil, nil
+      raws = state.raws
+      _G.SILE = {
+         types: { length: (value) -> { tonumber: -> value } }
+         typesetter: {
+            pushHbox: (_, box) -> state.box = box
+            frame: {
+               state: {
+                  cursorX: { tonumber: -> 100 }
+                  cursorY: { tonumber: -> 300 }
+               }
+               advanceWritingDirection: (_, width) -> state.advanced = width
+            }
+         }
+         outputter: { drawRaw: (_, raw) -> raws[#raws + 1] = raw }
+      }
+
+   after_each ->
+      _G.SILE = state.real_sile
+      os.execute "rm -rf tmp/spec-direct-slice"
+
+   it "décale le dessin du débord gauche sans élargir la boîte", ->
+      assert.is_true direct.insert_system "tmp/spec-direct-slice/slice-1.svg", 200, 1, 10
+      -- The box claims the frame width only, not width + left.
+      assert.are.equal 200, state.box.width\tonumber!
+      state.box.outputYourself state.box, _G.SILE.typesetter, nil
+      -- The clip starts at cursorX - left = 90, not at cursorX = 100.
+      assert.is_truthy state.raws[1]\match "^q 90%.000 "
+      assert.are.equal state.box.width, state.advanced

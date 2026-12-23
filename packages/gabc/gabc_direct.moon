@@ -248,11 +248,14 @@ draw_image = (op, x0, y0) ->
       px, py = cx(point[1], point[2]), cy(point[1], point[2])
       left, right = math.min(left, px), math.max(right, px)
       top, bottom = math.min(top, py), math.max(bottom, py)
+   -- Page 1, like the other drawImage calls of the package: only a PDF image
+   -- uses it to pick a page, a PNG has just one.
    SILE.outputter\drawImage op.image_path,
       x0 + DIRECT_SCALE * left,
       y0 + DIRECT_SCALE * top,
       DIRECT_SCALE * (right - left),
-      DIRECT_SCALE * (bottom - top)
+      DIRECT_SCALE * (bottom - top),
+      1
 
 -- A CSS length ("18px", "0.22em", "12") in SVG user units.
 parse_css_length = (text, em) ->
@@ -712,7 +715,11 @@ read_svg_header = (handle) ->
       return data if data\find "<svg[^>]*>"
    data
 
-insert_direct_system = (path, width, lyric_scale) ->
+-- `left` is the slice's left overflow (a drop cap drawn in the margin): the
+-- slice is that much wider than the space it occupies, so its drawing starts
+-- at cursor minus left while the box keeps the width.
+insert_direct_system = (path, width, lyric_scale, left) ->
+   left = left or 0
    handle = io.open path, "rb"
    return false unless handle
    -- Every slice -N.svg of one piece shares this key.
@@ -740,7 +747,7 @@ insert_direct_system = (path, width, lyric_scale) ->
       outputYourself: (node, typesetter, _) ->
          cursor_x = typesetter.frame.state.cursorX\tonumber!
          cursor_y = typesetter.frame.state.cursorY\tonumber!
-         draw_direct parsed, cursor_x, cursor_y - height, lyric_scale
+         draw_direct parsed, cursor_x - left, cursor_y - height, lyric_scale
          typesetter.frame\advanceWritingDirection node.width
    }
    true
