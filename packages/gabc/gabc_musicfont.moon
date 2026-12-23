@@ -314,13 +314,9 @@ cmap_table = (codepoints) ->
    subtable = u16(4) .. u16(#subtable) .. subtable\sub(5)
    u16(0) .. u16(1) .. u16(3) .. u16(1) .. u32(12) .. subtable
 
--- Build a TrueType font whose glyph i + 1 is glyphs[i] (a list of contours),
--- codepoints[i] mapping to it. Glyph 0 is .notdef.
-M.build_ttf = (glyphs, codepoints, options) ->
-   options = options or {}
-   upem = options.unitsPerEm or M.UPEM
-   family = options.family or "Gabc Music"
-   num_glyphs = #glyphs + 1
+-- Encoded glyf and hmtx entries of every glyph, and the font-wide metrics
+-- they imply: maximum points and contours per glyph, and the outline bounds.
+glyph_tables = (glyphs) ->
    glyf = { encode_glyph {} }
    hmtx = { u16(0) .. i16(0) }
    max_points, max_contours = 0, 0
@@ -346,56 +342,67 @@ M.build_ttf = (glyphs, codepoints, options) ->
       -- Left side bearing 0: libtexpdf re-origins each glyph at -lsb, and
       -- the outline already carries its own position around the origin.
       hmtx[#hmtx + 1] = u16(0) .. i16(0)
-   glyf_data = table.concat glyf
+   {
+      glyf: glyf
+      hmtx: hmtx
+      max_points: max_points
+      max_contours: max_contours
+      bounds: { xmin: xmin, ymin: ymin, xmax: xmax, ymax: ymax }
+   }
+
+-- Long glyph offsets into glyf ("loca" table).
+loca_table = (glyf) ->
    loca, offset = {}, 0
    for _, glyph in ipairs glyf
       loca[#loca + 1] = u32 offset
       offset += #glyph
    loca[#loca + 1] = u32 offset
-   ascent, descent = options.ascent or 800, options.descent or 200
-   head = table.concat {
+   table.concat loca
+
+head_table = (upem, bounds) ->
+   table.concat {
       u32(0x00010000), u32(0x00010000), u32(0), u32(0x5F0F3CF5)
       u16(0x000B), u16(upem)
       u32(0), u32(0), u32(0), u32(0)
-      i16(xmin), i16(ymin), i16(xmax), i16(ymax)
+      i16(bounds.xmin), i16(bounds.ymin), i16(bounds.xmax), i16(bounds.ymax)
       u16(0), u16(8), i16(2), i16(1), i16(0)
    }
-   hhea = table.concat {
+
+hhea_table = (ascent, descent, xmax, num_glyphs) ->
+   table.concat {
       u32(0x00010000), i16(ascent), i16(-descent), i16(0)
       u16(0), i16(0), i16(0), i16(xmax)
       i16(1), i16(0), i16(0), i16(0), i16(0), i16(0), i16(0), i16(0)
       i16(0), u16(num_glyphs)
    }
-   maxp = table.concat {
+
+maxp_table = (num_glyphs, max_points, max_contours) ->
+   table.concat {
       u32(0x00010000), u16(num_glyphs), u16(max_points), u16(max_contours)
       u16(0), u16(0), u16(2), u16(0), u16(0), u16(0), u16(0), u16(0), u16(0),
       u16(0), u16(0)
    }
-   post = u32(0x00030000) .. u32(0) .. i16(-100) .. i16(50) .. u32(0) ..
+
+post_table = ->
+   u32(0x00030000) .. u32(0) .. i16(-100) .. i16(50) .. u32(0) ..
       u32(0) .. u32(0) .. u32(0) .. u32(0)
-   os2 = table.concat {
+
+os2_table = (ascent, descent, glyph_count) ->
+   table.concat {
       u16(1), i16(0), u16(400), u16(5), u16(0)
       i16(650), i16(700), i16(0), i16(140), i16(650), i16(0), i16(480), i16(0)
       i16(0), i16(0)
       i16(0), string.rep("\0", 10)
       u32(0), u32(0), u32(0), u32(0)
       "GABC", u16(0x40)
-      u16(0xE000), u16(0xE000 + #glyphs)
+      u16(0xE000), u16(0xE000 + glyph_count)
       i16(ascent), i16(-descent), i16(0), u16(ascent), u16(descent)
       u32(0), u32(0)
    }
-   tables = {
-      { "cmap", cmap_table codepoints }
-      { "glyf", glyf_data }
-      { "head", head }
-      { "hhea", hhea }
-      { "hmtx", table.concat hmtx }
-      { "loca", table.concat loca }
-      { "maxp", maxp }
-      { "name", name_table family }
-      { "OS/2", os2 }
-      { "post", post }
-   }
+
+-- The sfnt table directory: sorted table records, padded data and the offset
+-- of head (its checkSumAdjustment is patched once the whole font is known).
+font_directory = (tables) ->
    table.sort tables, (a, b) -> a[1] < b[1]
    count = #tables
    power, selector = 1, 0
@@ -417,10 +424,40 @@ M.build_ttf = (glyphs, codepoints, options) ->
       data[#data + 1] = padded
       head_offset = offset if tag == "head"
       offset += #padded
-   font = table.concat(directory) .. table.concat(records) .. table.concat(data)
+   {
+      header: table.concat directory
+      records: table.concat records
+      data: table.concat data
+      head_offset: head_offset
+   }
+
+-- Build a TrueType font whose glyph i + 1 is glyphs[i] (a list of contours),
+-- codepoints[i] mapping to it. Glyph 0 is .notdef.
+M.build_ttf = (glyphs, codepoints, options) ->
+   options = options or {}
+   upem = options.unitsPerEm or M.UPEM
+   family = options.family or "Gabc Music"
+   ascent, descent = options.ascent or 800, options.descent or 200
+   num_glyphs = #glyphs + 1
+   glyphs_data = glyph_tables glyphs
+   tables = {
+      { "cmap", cmap_table codepoints }
+      { "glyf", table.concat glyphs_data.glyf }
+      { "head", head_table upem, glyphs_data.bounds }
+      { "hhea", hhea_table ascent, descent, glyphs_data.bounds.xmax, num_glyphs }
+      { "hmtx", table.concat glyphs_data.hmtx }
+      { "loca", loca_table glyphs_data.glyf }
+      { "maxp", maxp_table num_glyphs, glyphs_data.max_points, glyphs_data.max_contours }
+      { "name", name_table family }
+      { "OS/2", os2_table ascent, descent, #glyphs }
+      { "post", post_table! }
+   }
+   directory = font_directory tables
+   font = directory.header .. directory.records .. directory.data
    adjustment = (0xB1B0AFBA - checksum font) % 4294967296
    -- checkSumAdjustment is the field after version and fontRevision.
-   font\sub(1, head_offset + 8) .. u32(adjustment) .. font\sub(head_offset + 13)
+   font\sub(1, directory.head_offset + 8) .. u32(adjustment) ..
+      font\sub(directory.head_offset + 13)
 
 -- Left edge of a glyph's contours, in font units (nil for an empty glyph).
 contours_xmin = (contours) ->

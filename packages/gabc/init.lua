@@ -1496,151 +1496,142 @@ rewrite_slice = function(slice, renderer, lyric_scale, text_family)
   end
   return slice, lyric
 end
-local render_gabc
-render_gabc = function(source, options, self, base_dir, dimensions_override, width_override)
-  local width, dimensions, renderer, directory, use_manifest
-  source, options, width, dimensions, renderer, directory, use_manifest = prepare_input(source, options, dimensions_override, width_override)
-  local font_family = sile_font(option(options, "textfont")).family
-  local key = cache_key(options, source, width, dimensions, base_dir)
-  local extension = (renderer == "sile" or renderer == "direct") and ".svg" or ".pdf"
-  if boolean_option(options, "survey") then
-    local lo, hi = targetlines_bounds_options(options)
-    local budget = number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)
-    local series_path = use_manifest and (directory .. "/" .. key .. ".series") or nil
-    local series, passes = nil, nil
-    if series_path and file_exists(series_path) then
-      series, passes = read_series(series_path, lo, hi, budget)
-    end
+local render_survey
+render_survey = function(render)
+  local lo, hi = targetlines_bounds_options(render.options)
+  local budget = number_option(render.options, "surveymaxpasses", SURVEY_MAX_PASSES)
+  local series_path = render.use_manifest and (render.directory .. "/" .. render.key .. ".series") or nil
+  local series, passes = nil, nil
+  if series_path and file_exists(series_path) then
+    series, passes = read_series(series_path, lo, hi, budget)
+  end
+  if not (series) then
+    series, passes = survey_gabc(render.source, render.width, render.options, render.base_dir, render.dimensions)
     if not (series) then
-      series, passes = survey_gabc(source, width, options, base_dir, dimensions)
-      if not (series) then
-        SU.error("gabc: survey failed: " .. tostring(passes))
-      end
-      if series_path then
-        write_series(series_path, series, passes, lo, hi, budget)
-      end
+      SU.error("gabc: survey failed: " .. tostring(passes))
     end
-    SILE.scratch.gabc = SILE.scratch.gabc or { }
-    SILE.scratch.gabc.series = series
-    SILE.scratch.gabc.series_bounds = {
-      lo,
-      hi
+    if series_path then
+      write_series(series_path, series, passes, lo, hi, budget)
+    end
+  end
+  SILE.scratch.gabc = SILE.scratch.gabc or { }
+  SILE.scratch.gabc.series = series
+  SILE.scratch.gabc.series_bounds = {
+    lo,
+    hi
+  }
+  SILE.scratch.gabc.series_passes = passes
+end
+local queue_render
+queue_render = function(render)
+  return queue_task(render.options, render.directory, {
+    key = render.key,
+    source = render.source,
+    options = snapshot_options(render.options),
+    variants = async_variants(render.options),
+    width = render.width,
+    dimensions = render.dimensions,
+    base_dir = render.base_dir,
+    font = {
+      family = SILE.settings:get("font.family"),
+      size = tostring(SILE.settings:get("font.size")),
+      weight = SILE.settings:get("font.weight"),
+      style = SILE.settings:get("font.style")
     }
-    SILE.scratch.gabc.series_passes = passes
-    return 
-  end
-  self:loadPackage("image")
-  if renderer == "sile" then
-    self:loadPackage("svg")
-  end
-  local dropcap_png = nil
-  local initial_image = option(options, "initialimage")
-  if renderer == "sile" and initial_image and initial_image ~= "" then
-    local data = read_image_source(initial_image, base_dir)
-    if data then
-      dropcap_png = directory .. "/" .. key .. "-dropcap.png"
-      assert(atomic_write(dropcap_png, data))
-    end
-  end
-  local manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
+  })
+end
+local resolve_manifest
+resolve_manifest = function(render)
+  local manifest = render.use_manifest and (render.directory .. "/" .. render.key .. ".manifest") or nil
   local manifest_target = manifest
-  if manifest and renderer == "direct" then
-    manifest_target = directory .. "/" .. key .. ".direct.manifest"
+  if manifest and render.renderer == "direct" then
+    manifest_target = render.directory .. "/" .. render.key .. ".direct.manifest"
     if file_exists(manifest_target) then
       manifest = manifest_target
     end
   end
-  local cached = read_manifest(manifest, directory, key, extension)
-  local systems = cached.systems
-  local left_offsets = cached.left_offsets
-  local image_pages = cached.image_pages
-  local bars = cached.bars
-  local words = cached.words
-  local lyric_scale_used = cached.lyric_scale
-  local targetlines_achieved_used = cached.targetlines_achieved
-  local lettrine_systems_used = cached.lettrine_systems
-  local lettrine_merge_used = cached.lettrine_merge
-  if #systems == 0 and use_manifest and async_enabled(options) then
-    queue_task(options, directory, {
-      key = key,
-      source = source,
-      options = snapshot_options(options),
-      variants = async_variants(options),
-      width = width,
-      dimensions = dimensions,
-      base_dir = base_dir,
-      font = {
-        family = SILE.settings:get("font.family"),
-        size = tostring(SILE.settings:get("font.size")),
-        weight = SILE.settings:get("font.weight"),
-        style = SILE.settings:get("font.style")
-      }
-    })
-    insert_provisional(width, estimate_height(source, width, options))
+  render.manifest, render.manifest_target = manifest, manifest_target
+end
+local load_render_cache
+load_render_cache = function(render)
+  local cached = read_manifest(render.manifest, render.directory, render.key, render.extension)
+  render.systems = cached.systems
+  render.left_offsets = cached.left_offsets
+  render.image_pages = cached.image_pages
+  render.bars = cached.bars
+  render.words = cached.words
+  render.lyric_scale_used = cached.lyric_scale
+  render.targetlines_achieved = cached.targetlines_achieved
+  render.lettrine_systems = cached.lettrine_systems
+  render.lettrine_merge = cached.lettrine_merge
+end
+local engrave_render
+engrave_render = function(render)
+  local slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used, lettrine_systems, lettrine_merge = engrave(render.source, render.width, render.options, render.base_dir, render.dimensions, render.renderer)
+  if not slices then
+    SU.error(tostring(left_overflow))
+  end
+  render.bars = slice_bars or { }
+  render.words = slice_words or { }
+  render.lettrine_systems = lettrine_systems
+  render.lettrine_merge = lettrine_merge
+  render.left = (left_overflow or 0) / SVG_PER_PT
+  render.targetlines_achieved = gabc_engine.targetlines_achieved
+  render.lyric_scale_used = lyric_scale_used
+  local text_family = render.font_family:gsub("{}", "")
+  local lyric_scale = lyric_scale_used or number_option(render.options, "lyricwidthscale", 1)
+  for index, slice in ipairs(slices) do
+    local lyric
+    slice, lyric = rewrite_slice(slice, render.renderer, lyric_scale, text_family)
+    local slice_base = render.directory .. "/" .. render.key .. "-" .. index
+    render.systems[index] = system_pdf(slice, slice_base .. ".svg", slice_base .. render.extension, render.renderer, lyric)
+    render.left_offsets[index] = index == 1 and render.left or 0
+  end
+  render.image_pages[1] = image_page
+end
+local write_render_manifest
+write_render_manifest = function(render)
+  if not (render.manifest) then
     return 
   end
-  if #systems == 0 then
-    local slices, left_overflow, image_page, slice_bars, slice_words, lettrine_systems, lettrine_merge
-    slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used, lettrine_systems, lettrine_merge = engrave(source, width, options, base_dir, dimensions, renderer)
-    if not slices then
-      SU.error(tostring(left_overflow))
-    end
-    bars = slice_bars or { }
-    words = slice_words or { }
-    lettrine_systems_used = lettrine_systems
-    lettrine_merge_used = lettrine_merge
-    local left = (left_overflow or 0) / SVG_PER_PT
-    targetlines_achieved_used = gabc_engine.targetlines_achieved
-    local text_family = font_family:gsub("{}", "")
-    local lyric_scale = lyric_scale_used or number_option(options, "lyricwidthscale", 1)
-    for index, slice in ipairs(slices) do
-      local lyric
-      slice, lyric = rewrite_slice(slice, renderer, lyric_scale, text_family)
-      local slice_base = directory .. "/" .. key .. "-" .. index
-      systems[index] = system_pdf(slice, slice_base .. ".svg", slice_base .. extension, renderer, lyric)
-      left_offsets[index] = index == 1 and left or 0
-    end
-    image_pages[1] = image_page
-    if manifest then
-      local values = {
-        tostring(#systems),
-        string.format("%.6f", left)
-      }
-      if image_page then
-        for _, name in ipairs({
-          "system_height",
-          "x",
-          "y",
-          "width",
-          "height"
-        }) do
-          values[#values + 1] = string.format("%.6f", image_page[name])
-        end
-      end
-      for index = 1, #systems do
-        local name = bars[index]
-        values[#values + 1] = (name and name ~= "") and name or "-"
-      end
-      values[#values + 1] = string.format("%.6f", lyric_scale_used or 1)
-      values[#values + 1] = targetlines_achieved_used and "1" or "0"
-      for index = 1, #systems do
-        values[#values + 1] = words[index] and "1" or "0"
-      end
-      values[#values + 1] = tostring(lettrine_systems_used or "1")
-      values[#values + 1] = tostring(lettrine_merge_used or "1")
-      assert(atomic_write(manifest_target, table.concat(values, " ")))
+  local values = {
+    tostring(#render.systems),
+    string.format("%.6f", render.left)
+  }
+  local image_page = render.image_pages[1]
+  if image_page then
+    for _, name in ipairs({
+      "system_height",
+      "x",
+      "y",
+      "width",
+      "height"
+    }) do
+      values[#values + 1] = string.format("%.6f", image_page[name])
     end
   end
-  if dropcap_png and image_pages[1] then
-    image_pages[1].path = dropcap_png
+  for index = 1, #render.systems do
+    local name = render.bars[index]
+    values[#values + 1] = (name and name ~= "") and name or "-"
   end
+  values[#values + 1] = string.format("%.6f", render.lyric_scale_used or 1)
+  values[#values + 1] = render.targetlines_achieved and "1" or "0"
+  for index = 1, #render.systems do
+    values[#values + 1] = render.words[index] and "1" or "0"
+  end
+  values[#values + 1] = tostring(render.lettrine_systems or "1")
+  values[#values + 1] = tostring(render.lettrine_merge or "1")
+  return assert(atomic_write(render.manifest_target, table.concat(values, " ")))
+end
+local insert_render_systems
+insert_render_systems = function(render)
   SILE.settings:pushState()
   SILE.settings:set("document.parindent", SILE.types.node.glue())
-  local page_preference = number_option(options, "pagebreakpreference", 1)
-  for index, path in ipairs(systems) do
-    insert_system(path, width, renderer, left_offsets[index] or 0, index == 1 and image_pages[1] or nil, words[index], lyric_scale_used or number_option(options, "lyricwidthscale", 1))
-    if index < #systems then
-      local penalty = gabc_bars.page_penalty(bars[index], page_preference)
+  local page_preference = number_option(render.options, "pagebreakpreference", 1)
+  for index, path in ipairs(render.systems) do
+    insert_system(path, render.width, render.renderer, render.left_offsets[index] or 0, index == 1 and render.image_pages[1] or nil, render.words[index], render.lyric_scale_used or number_option(render.options, "lyricwidthscale", 1))
+    if index < #render.systems then
+      local penalty = gabc_bars.page_penalty(render.bars[index], page_preference)
       if penalty then
         SILE.typesetter:pushVpenalty({
           penalty = penalty
@@ -1648,13 +1639,75 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
       end
     end
   end
-  SILE.settings:popState()
+  return SILE.settings:popState()
+end
+local publish_render_scratch
+publish_render_scratch = function(render)
   SILE.scratch.gabc = SILE.scratch.gabc or { }
-  SILE.scratch.gabc.lyric_width_scale = lyric_scale_used
-  SILE.scratch.gabc.targetlines_achieved = targetlines_achieved_used
-  SILE.scratch.gabc.lettrine_systemes = lettrine_systems_used
-  SILE.scratch.gabc.lettrine_fusion = lettrine_merge_used
-  SILE.scratch.gabc.systemes = #systems
+  SILE.scratch.gabc.lyric_width_scale = render.lyric_scale_used
+  SILE.scratch.gabc.targetlines_achieved = render.targetlines_achieved
+  SILE.scratch.gabc.lettrine_systemes = render.lettrine_systems
+  SILE.scratch.gabc.lettrine_fusion = render.lettrine_merge
+  SILE.scratch.gabc.systemes = #render.systems
+end
+local render_gabc
+render_gabc = function(source, options, self, base_dir, dimensions_override, width_override)
+  local width, dimensions, renderer, directory, use_manifest
+  source, options, width, dimensions, renderer, directory, use_manifest = prepare_input(source, options, dimensions_override, width_override)
+  local font_family = sile_font(option(options, "textfont")).family
+  local key = cache_key(options, source, width, dimensions, base_dir)
+  local extension = (renderer == "sile" or renderer == "direct") and ".svg" or ".pdf"
+  local render = {
+    source = source,
+    options = options,
+    width = width,
+    dimensions = dimensions,
+    renderer = renderer,
+    directory = directory,
+    use_manifest = use_manifest,
+    base_dir = base_dir,
+    key = key,
+    extension = extension,
+    font_family = font_family,
+    systems = { },
+    left_offsets = { },
+    image_pages = { },
+    bars = { },
+    words = { }
+  }
+  if boolean_option(options, "survey") then
+    render_survey(render)
+    return 
+  end
+  self:loadPackage("image")
+  if renderer == "sile" then
+    self:loadPackage("svg")
+  end
+  render.dropcap_png = nil
+  local initial_image = option(options, "initialimage")
+  if renderer == "sile" and initial_image and initial_image ~= "" then
+    local data = read_image_source(initial_image, base_dir)
+    if data then
+      render.dropcap_png = directory .. "/" .. key .. "-dropcap.png"
+      assert(atomic_write(render.dropcap_png, data))
+    end
+  end
+  resolve_manifest(render)
+  load_render_cache(render)
+  if #render.systems == 0 and use_manifest and async_enabled(options) then
+    queue_render(render)
+    insert_provisional(width, estimate_height(source, width, options))
+    return 
+  end
+  if #render.systems == 0 then
+    engrave_render(render)
+    write_render_manifest(render)
+  end
+  if render.dropcap_png and render.image_pages[1] then
+    render.image_pages[1].path = render.dropcap_png
+  end
+  insert_render_systems(render)
+  return publish_render_scratch(render)
 end
 local prewarm_variants
 prewarm_variants = function(task, self)

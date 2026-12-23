@@ -1302,6 +1302,166 @@ rewrite_slice = (slice, renderer, lyric_scale, text_family) ->
       lyric = { scale: lyric_scale, sentinel: sentinel }
    slice, lyric
 
+-- Survey: report every reachable system count in the bounds instead of
+-- inserting systems. The series is cached by key in "<key>.series" (the key
+-- and the file header both carry the bounds and budget); the async pool is
+-- bypassed because the host wants the answer now.
+render_survey = (render) ->
+   lo, hi = targetlines_bounds_options render.options
+   budget = number_option render.options, "surveymaxpasses", SURVEY_MAX_PASSES
+   series_path = render.use_manifest and (render.directory .. "/" .. render.key .. ".series") or nil
+   series, passes = nil, nil
+   if series_path and file_exists series_path
+      series, passes = read_series series_path, lo, hi, budget
+   unless series
+      series, passes = survey_gabc(render.source, render.width, render.options,
+         render.base_dir, render.dimensions)
+      unless series
+         SU.error "gabc: survey failed: " .. tostring passes
+      if series_path
+         write_series series_path, series, passes, lo, hi, budget
+   SILE.scratch.gabc = SILE.scratch.gabc or {}
+   SILE.scratch.gabc.series = series
+   SILE.scratch.gabc.series_bounds = { lo, hi }
+   SILE.scratch.gabc.series_passes = passes
+
+-- Queue this piece for a worker when nothing is cached and the pool is on:
+-- the document continues with a provisional box instead of waiting.
+queue_render = (render) ->
+   queue_task render.options, render.directory, {
+      key: render.key
+      source: render.source
+      options: snapshot_options(render.options)
+      -- Bounds sets whose survey series and system counts the worker also
+      -- warms, with the same options as the synchronous host.
+      variants: async_variants(render.options)
+      width: render.width
+      dimensions: render.dimensions
+      base_dir: render.base_dir
+      font: {
+         family: SILE.settings\get "font.family"
+         size: tostring SILE.settings\get "font.size"
+         weight: SILE.settings\get "font.weight"
+         style: SILE.settings\get "font.style"
+      }
+   }
+
+-- Manifest read and write paths. renderer=direct draws the same slices: it
+-- reads the default renderer's manifest (so an existing cache is reused) but
+-- writes its own, never touching the default one.
+resolve_manifest = (render) ->
+   manifest = render.use_manifest and (render.directory .. "/" .. render.key .. ".manifest") or nil
+   manifest_target = manifest
+   if manifest and render.renderer == "direct"
+      manifest_target = render.directory .. "/" .. render.key .. ".direct.manifest"
+      manifest = manifest_target if file_exists manifest_target
+   render.manifest, render.manifest_target = manifest, manifest_target
+
+-- Systems and metadata of the cached render, when the manifest and its
+-- slices are there.
+load_render_cache = (render) ->
+   cached = read_manifest render.manifest, render.directory, render.key, render.extension
+   render.systems = cached.systems
+   render.left_offsets = cached.left_offsets
+   render.image_pages = cached.image_pages
+   render.bars = cached.bars
+   render.words = cached.words
+   render.lyric_scale_used = cached.lyric_scale
+   render.targetlines_achieved = cached.targetlines_achieved
+   render.lettrine_systems = cached.lettrine_systems
+   render.lettrine_merge = cached.lettrine_merge
+
+-- Engrave the piece (no cache entry) and write its systems, recording what
+-- the manifest lists and the insertion uses.
+engrave_render = (render) ->
+   slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used, lettrine_systems, lettrine_merge = engrave(
+      render.source, render.width, render.options, render.base_dir, render.dimensions, render.renderer)
+   if not slices
+      SU.error tostring(left_overflow)
+   render.bars = slice_bars or {}
+   render.words = slice_words or {}
+   render.lettrine_systems = lettrine_systems
+   render.lettrine_merge = lettrine_merge
+   render.left = (left_overflow or 0) / SVG_PER_PT
+   render.targetlines_achieved = gabc_engine.targetlines_achieved
+   render.lyric_scale_used = lyric_scale_used
+   text_family = render.font_family\gsub "{}", ""
+   -- The engine scales the lyrics with textLength, which librsvg ignores:
+   -- mark them here and scale the text of the PDF instead. The engine
+   -- already clamped the value to its bounds (0.9-1.1 by default), so the
+   -- rewrite uses the scale it reports; letter spacing alone needs nothing
+   -- (librsvg honours it).
+   lyric_scale = lyric_scale_used or number_option(render.options, "lyricwidthscale", 1)
+   for index, slice in ipairs slices
+      slice, lyric = rewrite_slice slice, render.renderer, lyric_scale, text_family
+      slice_base = render.directory .. "/" .. render.key .. "-" .. index
+      render.systems[index] = system_pdf(slice, slice_base .. ".svg",
+         slice_base .. render.extension, render.renderer, lyric)
+      render.left_offsets[index] = index == 1 and render.left or 0
+   render.image_pages[1] = image_page
+
+-- The manifest of an engraved render: its systems and their metadata.
+write_render_manifest = (render) ->
+   return unless render.manifest
+   values = { tostring(#render.systems), string.format("%.6f", render.left) }
+   image_page = render.image_pages[1]
+   if image_page
+      for _, name in ipairs { "system_height", "x", "y", "width", "height" }
+         values[#values + 1] = string.format "%.6f", image_page[name]
+   for index = 1, #render.systems
+      name = render.bars[index]
+      values[#values + 1] = (name and name != "") and name or "-"
+   -- Applied lyric scale and targetlines result, for cache hits.
+   values[#values + 1] = string.format "%.6f", render.lyric_scale_used or 1
+   values[#values + 1] = render.targetlines_achieved and "1" or "0"
+   -- Word-end flag per system, for cache hits too.
+   for index = 1, #render.systems
+      values[#values + 1] = render.words[index] and "1" or "0"
+   -- Drop cap span (systems occupied, systems merged in the first slice):
+   -- the host keeps them across passes.
+   values[#values + 1] = tostring render.lettrine_systems or "1"
+   values[#values + 1] = tostring render.lettrine_merge or "1"
+   -- Written last and atomically: the systems are already in place when the
+   -- manifest appears, and a reader never parses a partial one.
+   assert atomic_write render.manifest_target, table.concat values, " "
+
+-- Insert every system, with the page break preference of its ending bar.
+insert_render_systems = (render) ->
+   -- Each system is a full-width box. Without this, the paragraph indent
+   -- shifts it right of the frame's left margin and it overflows the frame.
+   SILE.settings\pushState!
+   SILE.settings\set "document.parindent", SILE.types.node.glue!
+   page_preference = number_option render.options, "pagebreakpreference", 1
+   for index, path in ipairs render.systems
+      insert_system path, render.width, render.renderer, render.left_offsets[index] or 0,
+         index == 1 and render.image_pages[1] or nil, render.words[index],
+         render.lyric_scale_used or number_option(render.options, "lyricwidthscale", 1)
+      -- A break after an important bar is slightly preferable. The penalty
+      -- never forces a break (SILE's inf_bad is 10000).
+      if index < #render.systems
+         penalty = gabc_bars.page_penalty render.bars[index], page_preference
+         if penalty
+            SILE.typesetter\pushVpenalty { penalty: penalty }
+   SILE.settings\popState!
+
+-- Host-facing result of this render.
+publish_render_scratch = (render) ->
+   -- The lyric scale the engine actually applied and whether a targetlines
+   -- target was reached. Graduale logs them per piece; nil scale for a cache
+   -- entry written before the fields.
+   SILE.scratch.gabc = SILE.scratch.gabc or {}
+   SILE.scratch.gabc.lyric_width_scale = render.lyric_scale_used
+   SILE.scratch.gabc.targetlines_achieved = render.targetlines_achieved
+   -- Drop cap span for the host's placement models: systems occupied by the
+   -- lettrine and systems merged into its first slice (equal when the whole
+   -- span is one unbreakable box).
+   SILE.scratch.gabc.lettrine_systemes = render.lettrine_systems
+   SILE.scratch.gabc.lettrine_fusion = render.lettrine_merge
+   -- System count of this render (slices, drop cap merge included): the async
+   -- worker skips the survey entry the synchronous host skips (count equal to
+   -- the nominal), so it must know it.
+   SILE.scratch.gabc.systemes = #render.systems
+
 -- Render one GABC block and insert every system. `base_dir` is the
 -- directory of the GABC file, for relative image paths; nil for inline GABC.
 -- `dimensions_override` and `width_override` let an async worker reuse the
@@ -1314,28 +1474,19 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    key = cache_key options, source, width, dimensions, base_dir
    -- direct caches its SVG slices like sile; the default renderer caches PDFs.
    extension = (renderer == "sile" or renderer == "direct") and ".svg" or ".pdf"
+   -- State of this render, filled phase by phase.
+   render = {
+      :source, :options, :width, :dimensions, :renderer, :directory
+      :use_manifest, :base_dir, :key, :extension, :font_family
+      systems: {}
+      left_offsets: {}
+      image_pages: {}
+      bars: {}
+      words: {}
+   }
 
-   -- Survey: report every reachable system count in the bounds instead of
-   -- inserting systems. The series is cached by key in "<key>.series" (the
-   -- key and the file header both carry the bounds and budget); the async
-   -- pool is bypassed because the host wants the answer now.
    if boolean_option options, "survey"
-      lo, hi = targetlines_bounds_options options
-      budget = number_option options, "surveymaxpasses", SURVEY_MAX_PASSES
-      series_path = use_manifest and (directory .. "/" .. key .. ".series") or nil
-      series, passes = nil, nil
-      if series_path and file_exists series_path
-         series, passes = read_series series_path, lo, hi, budget
-      unless series
-         series, passes = survey_gabc source, width, options, base_dir, dimensions
-         unless series
-            SU.error "gabc: survey failed: " .. tostring passes
-         if series_path
-            write_series series_path, series, passes, lo, hi, budget
-      SILE.scratch.gabc = SILE.scratch.gabc or {}
-      SILE.scratch.gabc.series = series
-      SILE.scratch.gabc.series_bounds = { lo, hi }
-      SILE.scratch.gabc.series_passes = passes
+      render_survey render
       return
 
    self\loadPackage "image"
@@ -1344,135 +1495,32 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
 
    -- renderer=sile draws the drop cap image with SILE's image outputter, from
    -- the PNG file: keep it next to the cached slices.
-   dropcap_png = nil
+   render.dropcap_png = nil
    initial_image = option options, "initialimage"
    if renderer == "sile" and initial_image and initial_image != ""
       data = read_image_source initial_image, base_dir
       if data
-         dropcap_png = directory .. "/" .. key .. "-dropcap.png"
-         assert atomic_write dropcap_png, data
+         render.dropcap_png = directory .. "/" .. key .. "-dropcap.png"
+         assert atomic_write render.dropcap_png, data
 
-   manifest = use_manifest and (directory .. "/" .. key .. ".manifest") or nil
-   -- renderer=direct draws the same slices: it reads the default renderer's
-   -- manifest (so an existing cache is reused) but writes its own, never
-   -- touching the default one.
-   manifest_target = manifest
-   if manifest and renderer == "direct"
-      manifest_target = directory .. "/" .. key .. ".direct.manifest"
-      manifest = manifest_target if file_exists manifest_target
-   cached = read_manifest manifest, directory, key, extension
-   systems = cached.systems
-   left_offsets = cached.left_offsets
-   image_pages = cached.image_pages
-   bars = cached.bars
-   words = cached.words
-   lyric_scale_used = cached.lyric_scale
-   targetlines_achieved_used = cached.targetlines_achieved
-   lettrine_systems_used = cached.lettrine_systems
-   lettrine_merge_used = cached.lettrine_merge
+   resolve_manifest render
+   load_render_cache render
 
-   if #systems == 0 and use_manifest and async_enabled(options)
+   if #render.systems == 0 and use_manifest and async_enabled(options)
       -- Do not wait: a worker engraves this piece into the cache while the
       -- document continues with a provisional box.
-      queue_task options, directory, {
-         key: key
-         source: source
-         options: snapshot_options(options)
-         -- Bounds sets whose survey series and system counts the worker also
-         -- warms, with the same options as the synchronous host.
-         variants: async_variants(options)
-         width: width
-         dimensions: dimensions
-         base_dir: base_dir
-         font: {
-            family: SILE.settings\get "font.family"
-            size: tostring SILE.settings\get "font.size"
-            weight: SILE.settings\get "font.weight"
-            style: SILE.settings\get "font.style"
-         }
-      }
+      queue_render render
       insert_provisional width, estimate_height(source, width, options)
       return
 
-   if #systems == 0
-      slices, left_overflow, image_page, slice_bars, slice_words, lyric_scale_used, lettrine_systems, lettrine_merge = engrave(
-         source, width, options, base_dir, dimensions, renderer)
-      if not slices
-         SU.error tostring(left_overflow)
-      bars = slice_bars or {}
-      words = slice_words or {}
-      lettrine_systems_used = lettrine_systems
-      lettrine_merge_used = lettrine_merge
-      left = (left_overflow or 0) / SVG_PER_PT
-      targetlines_achieved_used = gabc_engine.targetlines_achieved
-      text_family = font_family\gsub "{}", ""
-      -- The engine scales the lyrics with textLength, which librsvg ignores:
-      -- mark them here and scale the text of the PDF instead. The engine
-      -- already clamped the value to its bounds (0.9-1.1 by default), so the
-      -- rewrite uses the scale it reports; letter spacing alone needs
-      -- nothing (librsvg honours it).
-      lyric_scale = lyric_scale_used or number_option(options, "lyricwidthscale", 1)
-      for index, slice in ipairs slices
-         slice, lyric = rewrite_slice slice, renderer, lyric_scale, text_family
-         slice_base = directory .. "/" .. key .. "-" .. index
-         systems[index] = system_pdf slice, slice_base .. ".svg", slice_base .. extension, renderer, lyric
-         left_offsets[index] = index == 1 and left or 0
-      image_pages[1] = image_page
-      if manifest
-         values = { tostring(#systems), string.format("%.6f", left) }
-         if image_page
-            for _, name in ipairs { "system_height", "x", "y", "width", "height" }
-               values[#values + 1] = string.format "%.6f", image_page[name]
-         for index = 1, #systems
-            name = bars[index]
-            values[#values + 1] = (name and name != "") and name or "-"
-         -- Applied lyric scale and targetlines result, for cache hits.
-         values[#values + 1] = string.format "%.6f", lyric_scale_used or 1
-         values[#values + 1] = targetlines_achieved_used and "1" or "0"
-         -- Word-end flag per system, for cache hits too.
-         for index = 1, #systems
-            values[#values + 1] = words[index] and "1" or "0"
-         -- Drop cap span (systems occupied, systems merged in the first
-         -- slice): the host keeps them across passes.
-         values[#values + 1] = tostring lettrine_systems_used or "1"
-         values[#values + 1] = tostring lettrine_merge_used or "1"
-         -- Written last and atomically: the systems are already in place
-         -- when the manifest appears, and a reader never parses a partial one.
-         assert atomic_write manifest_target, table.concat values, " "
-   if dropcap_png and image_pages[1]
-      image_pages[1].path = dropcap_png
+   if #render.systems == 0
+      engrave_render render
+      write_render_manifest render
+   if render.dropcap_png and render.image_pages[1]
+      render.image_pages[1].path = render.dropcap_png
 
-   -- Each system is a full-width box. Without this, the paragraph indent
-   -- shifts it right of the frame's left margin and it overflows the frame.
-   SILE.settings\pushState!
-   SILE.settings\set "document.parindent", SILE.types.node.glue!
-   page_preference = number_option options, "pagebreakpreference", 1
-   for index, path in ipairs systems
-      insert_system path, width, renderer, left_offsets[index] or 0,
-         index == 1 and image_pages[1] or nil, words[index],
-         lyric_scale_used or number_option(options, "lyricwidthscale", 1)
-      -- A break after an important bar is slightly preferable. The penalty
-      -- never forces a break (SILE's inf_bad is 10000).
-      if index < #systems
-         penalty = gabc_bars.page_penalty bars[index], page_preference
-         if penalty
-            SILE.typesetter\pushVpenalty { penalty: penalty }
-   SILE.settings\popState!
-   -- Host-facing result of this render: the lyric scale the engine actually
-   -- applied and whether a targetlines target was reached. Graduale logs
-   -- them per piece; nil scale for a cache entry written before the fields.
-   SILE.scratch.gabc = SILE.scratch.gabc or {}
-   SILE.scratch.gabc.lyric_width_scale = lyric_scale_used
-   SILE.scratch.gabc.targetlines_achieved = targetlines_achieved_used
-   -- Drop cap span for the host's placement models: systems occupied by the
-   -- lettrine and systems merged into its first slice (equal when the whole
-   -- span is one unbreakable box).
-   SILE.scratch.gabc.lettrine_systemes = lettrine_systems_used
-   SILE.scratch.gabc.lettrine_fusion = lettrine_merge_used
-   -- System count of this render (slices, drop cap merge included): the async
-   -- worker skips the survey entry the synchronous host skips (count equal to
-   -- the nominal), so it must know it.
-   SILE.scratch.gabc.systemes = #systems
+   insert_render_systems render
+   publish_render_scratch render
 
 -- In an async worker, after the nominal render: for every bounds set of the
 -- task, survey the reachable system counts and engrave each one, with exactly

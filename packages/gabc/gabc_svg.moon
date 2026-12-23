@@ -157,119 +157,165 @@ arc_to_cubics = (out, x0, y0, rx, ry, rotation_deg, large, sweep, x, y) ->
       }
       t = t2
 
+-- Pen state of one M.parse_path call, shared by the command handlers below:
+-- the token list and position, the open subpath, the current and subpath
+-- start points, and what the last command left for S/T reflection.
+path_state = (tokens) ->
+   {
+      tokens: tokens
+      index: 1
+      command: nil
+      subpaths: {}
+      current: nil
+      x: 0, y: 0
+      start_x: 0, start_y: 0
+      last_cmd: nil
+      last_cx: nil, last_cy: nil
+   }
+
+path_value = (state, offset) -> tonumber state.tokens[state.index + offset - 1]
+
+-- Open the implicit subpath of a drawing command that comes before any M.
+begin_subpath = (state) ->
+   unless state.current
+      state.current = { { cmd: "M", x: state.x, y: state.y } }
+   state.current
+
+-- M/m: start a subpath at the point; the following pairs repeat as L/l.
+path_move = (state, relative) ->
+   nx, ny = path_value(state, 1), path_value(state, 2)
+   if relative then nx, ny = state.x + nx, state.y + ny
+   state.x, state.y = nx, ny
+   state.start_x, state.start_y = nx, ny
+   state.current = { { cmd: "M", x: nx, y: ny } }
+   state.subpaths[#state.subpaths + 1] = state.current
+   state.index += 2
+   state.command = relative and "l" or "L"
+   state.last_cmd = "M"
+
+-- L/l, H/h, V/v: straight line to the point.
+path_line = (state, upper, relative) ->
+   -- Segment coordinates declared once per handler: a `local` inside a branch
+   -- would not reach the code after it.
+   nx, ny = nil, nil
+   if upper == "L"
+      nx, ny = path_value(state, 1), path_value(state, 2)
+      if relative then nx, ny = state.x + nx, state.y + ny
+      state.index += 2
+   elseif upper == "H"
+      nx = path_value state, 1
+      nx = state.x + nx if relative
+      ny = state.y
+      state.index += 1
+   else
+      ny = path_value state, 1
+      ny = state.y + ny if relative
+      nx = state.x
+      state.index += 1
+   begin_subpath state
+   state.current[#state.current + 1] = { cmd: "L", x: nx, y: ny }
+   state.x, state.y = nx, ny
+   state.last_cmd = upper
+
+-- C/c, S/s: cubic curve; S reflects the previous C/S control point. The
+-- command stays "C" after S, so the next S reflects it too.
+path_curve = (state, upper, relative) ->
+   x1, y1, x2, y2, nx, ny = nil, nil, nil, nil, nil, nil
+   if upper == "C"
+      x1, y1 = path_value(state, 1), path_value(state, 2)
+      x2, y2 = path_value(state, 3), path_value(state, 4)
+      nx, ny = path_value(state, 5), path_value(state, 6)
+      if relative
+         x1, y1, x2, y2 = state.x + x1, state.y + y1, state.x + x2, state.y + y2
+         nx, ny = state.x + nx, state.y + ny
+      state.index += 6
+   else
+      x2, y2 = path_value(state, 1), path_value(state, 2)
+      nx, ny = path_value(state, 3), path_value(state, 4)
+      if relative
+         x2, y2, nx, ny = state.x + x2, state.y + y2, state.x + nx, state.y + ny
+      if state.last_cmd == "C" or state.last_cmd == "S"
+         x1, y1 = 2 * state.x - state.last_cx, 2 * state.y - state.last_cy
+      else
+         x1, y1 = state.x, state.y
+      state.index += 4
+   state.last_cx, state.last_cy = x2, y2
+   begin_subpath state
+   state.current[#state.current + 1] = { cmd: "C", x1: x1, y1: y1, x2: x2, y2: y2, x: nx, y: ny }
+   state.x, state.y = nx, ny
+   state.last_cmd = "C"
+
+-- Q/q, T/t: quadratic curve; T reflects the previous Q/T control point and
+-- leaves "Q" as the last command.
+path_quad = (state, upper, relative) ->
+   x1, y1, nx, ny = nil, nil, nil, nil
+   if upper == "Q"
+      x1, y1 = path_value(state, 1), path_value(state, 2)
+      nx, ny = path_value(state, 3), path_value(state, 4)
+      if relative
+         x1, y1, nx, ny = state.x + x1, state.y + y1, state.x + nx, state.y + ny
+      state.index += 4
+   else
+      nx, ny = path_value(state, 1), path_value(state, 2)
+      if relative then nx, ny = state.x + nx, state.y + ny
+      if state.last_cmd == "Q" or state.last_cmd == "T"
+         x1, y1 = 2 * state.x - state.last_cx, 2 * state.y - state.last_cy
+      else
+         x1, y1 = state.x, state.y
+      state.index += 2
+   state.last_cx, state.last_cy = x1, y1
+   begin_subpath state
+   state.current[#state.current + 1] = { cmd: "Q", x1: x1, y1: y1, x: nx, y: ny }
+   state.x, state.y = nx, ny
+   state.last_cmd = "Q"
+
+-- A/a: elliptical arc, expanded into cubic segments of the subpath.
+path_arc = (state, relative) ->
+   rx, ry, rotation = path_value(state, 1), path_value(state, 2), path_value(state, 3)
+   large, sweep = path_value(state, 4), path_value(state, 5)
+   nx, ny = path_value(state, 6), path_value(state, 7)
+   if relative then nx, ny = state.x + nx, state.y + ny
+   begin_subpath state
+   arc_to_cubics state.current, state.x, state.y, rx, ry, rotation, large != 0, sweep != 0, nx, ny
+   state.x, state.y = nx, ny
+   state.index += 7
+   state.last_cmd = "A"
+
 -- Parse a `d` attribute into subpaths: each starts with { cmd: "M" } and holds
 -- L, C, Q segments (absolute coordinates; arcs become C, H/V become L,
 -- S/T reflect the previous control point).
 M.parse_path = (d) ->
    tokens, err = tokenize_path d or ""
    return nil, err unless tokens
-   subpaths = {}
-   current = nil
-   x, y = 0, 0
-   start_x, start_y = 0, 0
-   last_cmd = nil
-   last_cx, last_cy = nil, nil
-   -- One shared set of segment coordinates: a `local` inside a branch would
-   -- shadow the others and leave the next command reading nils.
-   nx, ny, x1, y1, x2, y2 = nil, nil, nil, nil, nil, nil
-   command = nil
-   index = 1
-   while index <= #tokens
-      token = tokens[index]
+   state = path_state tokens
+   while state.index <= #tokens
+      token = tokens[state.index]
       if type(token) == "string"
-         command = token
-         index += 1
-         if command == "Z" or command == "z"
-            if current
-               current[#current + 1] = { cmd: "Z" }
-               current = nil
-            x, y = start_x, start_y
-            last_cmd = "Z"
+         state.command = token
+         state.index += 1
+         if state.command == "Z" or state.command == "z"
+            if state.current
+               state.current[#state.current + 1] = { cmd: "Z" }
+               state.current = nil
+            state.x, state.y = state.start_x, state.start_y
+            state.last_cmd = "Z"
          continue
       -- implicit repeat: after M/m the next pairs are L/l
-      relative = command\match("[a-z]") != nil
-      upper = command\upper!
-      value = (n) -> tonumber tokens[index + n - 1]
+      relative = state.command\match("[a-z]") != nil
+      upper = state.command\upper!
       if upper == "M"
-         nx, ny = value(1), value(2)
-         if relative then nx, ny = x + nx, y + ny
-         x, y = nx, ny
-         start_x, start_y = x, y
-         current = { { cmd: "M", x: x, y: y } }
-         subpaths[#subpaths + 1] = current
-         index += 2
-         command = relative and "l" or "L"
-         last_cmd = "M"
+         path_move state, relative
       elseif upper == "L" or upper == "H" or upper == "V"
-         if upper == "L"
-            nx, ny = value(1), value(2)
-            if relative then nx, ny = x + nx, y + ny
-            index += 2
-         elseif upper == "H"
-            nx = value(1)
-            nx = x + nx if relative
-            ny = y
-            index += 1
-         else
-            ny = value(1)
-            ny = y + ny if relative
-            nx = x
-            index += 1
-         current = { { cmd: "M", x: x, y: y } } unless current
-         current[#current + 1] = { cmd: "L", x: nx, y: ny }
-         x, y = nx, ny
-         last_cmd = upper
+         path_line state, upper, relative
       elseif upper == "C" or upper == "S"
-         if upper == "C"
-            x1, y1, x2, y2, nx, ny = value(1), value(2), value(3), value(4), value(5), value(6)
-            if relative
-               x1, y1, x2, y2, nx, ny = x + x1, y + y1, x + x2, y + y2, x + nx, y + ny
-            index += 6
-         else
-            x2, y2, nx, ny = value(1), value(2), value(3), value(4)
-            if relative
-               x2, y2, nx, ny = x + x2, y + y2, x + nx, y + ny
-            if last_cmd == "C" or last_cmd == "S"
-               x1, y1 = 2 * x - last_cx, 2 * y - last_cy
-            else
-               x1, y1 = x, y
-            index += 4
-         last_cx, last_cy = x2, y2
-         current = { { cmd: "M", x: x, y: y } } unless current
-         current[#current + 1] = { cmd: "C", x1: x1, y1: y1, x2: x2, y2: y2, x: nx, y: ny }
-         x, y = nx, ny
-         last_cmd = "C"
+         path_curve state, upper, relative
       elseif upper == "Q" or upper == "T"
-         if upper == "Q"
-            x1, y1, nx, ny = value(1), value(2), value(3), value(4)
-            if relative
-               x1, y1, nx, ny = x + x1, y + y1, x + nx, y + ny
-            index += 4
-         else
-            nx, ny = value(1), value(2)
-            if relative then nx, ny = x + nx, y + ny
-            if last_cmd == "Q" or last_cmd == "T"
-               x1, y1 = 2 * x - last_cx, 2 * y - last_cy
-            else
-               x1, y1 = x, y
-            index += 2
-         last_cx, last_cy = x1, y1
-         current = { { cmd: "M", x: x, y: y } } unless current
-         current[#current + 1] = { cmd: "Q", x1: x1, y1: y1, x: nx, y: ny }
-         x, y = nx, ny
-         last_cmd = "Q"
+         path_quad state, upper, relative
       elseif upper == "A"
-         rx, ry, rotation = value(1), value(2), value(3)
-         large, sweep, nx, ny = value(4), value(5), value(6), value(7)
-         if relative then nx, ny = x + nx, y + ny
-         current = { { cmd: "M", x: x, y: y } } unless current
-         arc_to_cubics current, x, y, rx, ry, rotation, large != 0, sweep != 0, nx, ny
-         x, y = nx, ny
-         index += 7
-         last_cmd = "A"
+         path_arc state, relative
       else
-         return nil, "unsupported path command '" .. tostring(command) .. "'"
-   subpaths
+         return nil, "unsupported path command '" .. tostring(state.command) .. "'"
+   state.subpaths
 
 -- ---------------------------------------------------------------------------
 -- XML
@@ -336,6 +382,77 @@ parse_color = (text) ->
 M.parse_color = parse_color
 M.BLACK = BLACK
 
+-- Position after a comment or a declaration ("<?" ... "?>") starting at
+-- `lt`, nil when the markup is neither, or nil and an error message when it
+-- is unterminated.
+skip_markup = (source, lt, second) ->
+   if second == 33 and source\byte(lt + 2) == 45 and source\byte(lt + 3) == 45
+      -- "<!--"
+      closing = source\find "-->", lt + 4, true
+      return nil, "unterminated comment" unless closing
+      return closing + 3
+   if second == 63
+      -- "<?"
+      closing = source\find "?>", lt + 2, true
+      return nil, "unterminated declaration" unless closing
+      return closing + 2
+   nil
+
+-- End of the tag starting at `lt`, hopping from one delimiter to the next and
+-- skipping quoted values (their '>' is not the end of the tag). nil and an
+-- error message when the tag is unterminated.
+tag_end = (source, lt) ->
+   gt = nil
+   scan = lt + 1
+   while not gt
+      found = source\find "[\"'>]", scan
+      return nil, "unterminated tag" unless found
+      char = source\sub found, found
+      if char == ">"
+         gt = found
+      else
+         closing = source\find char, found + 1, true
+         return nil, "unterminated tag" unless closing
+         scan = closing + 1
+   gt
+
+-- Attributes of a tag body into node.attrs. Double-quoted values first; a
+-- single-quoted attribute needs an apostrophe: without one the second
+-- pattern could only fail, one attempt per byte of the tag.
+parse_attrs = (node, rest) ->
+   for name, value in rest\gmatch '([%w:_%-]+)%s*=%s*"([^"]*)"'
+      node.attrs[name] = M.decode_entities value
+   if rest\find "'", 1, true
+      for name, value in rest\gmatch "([%w:_%-]+)%s*=%s*'([^']*)'"
+         node.attrs[name] = M.decode_entities value
+
+-- One opening tag ("name attr=...") into a node, and whether it self-closes.
+parse_tag = (raw) ->
+   self_closing = raw\sub(-1) == "/"
+   raw = raw\sub(1, -2) if self_closing
+   tag, rest = raw\match "^%s*([^%s]+)(.*)$"
+   node = { tag: tag, attrs: {}, children: {}, text: "" }
+   parse_attrs node, rest
+   node, self_closing
+
+-- Append a text piece to the element being read.
+append_text = (node, piece) ->
+   return if piece == ""
+   if node.text == ""
+      node.text = piece
+   else
+      node.text = node.text .. piece
+
+-- Close the element named by a closing tag: the new current node and depth,
+-- or nil and the error when it does not match the open element.
+close_element = (stack, depth, current, raw) ->
+   name = raw\match "^/%s*([^%s]+)"
+   unless current and current.tag == name
+      return nil, nil, "mismatched closing tag " .. raw
+   stack[depth] = nil
+   depth -= 1
+   stack[depth], depth
+
 M.parse_xml = (source) ->
    root = nil
    stack = {}
@@ -343,66 +460,28 @@ M.parse_xml = (source) ->
    current = nil
    position = 1
    length = #source
-   append_text = (piece) ->
-      return if piece == ""
-      if current.text == ""
-         current.text = piece
-      else
-         current.text = current.text .. piece
    while position <= length
       lt = source\find "<", position, true
       if not lt
          if current
-            append_text M.decode_entities(source\sub(position))
+            append_text current, M.decode_entities(source\sub(position))
          break
       if lt > position and current
-         append_text M.decode_entities(source\sub(position, lt - 1))
+         append_text current, M.decode_entities(source\sub(position, lt - 1))
       second = source\byte lt + 1
-      if second == 33 and source\byte(lt + 2) == 45 and source\byte(lt + 3) == 45
-         -- "<!--"
-         closing = source\find "-->", lt + 4, true
-         return nil, "unterminated comment" unless closing
-         position = closing + 3
+      skipped, skip_err = skip_markup source, lt, second
+      return nil, skip_err if skip_err
+      if skipped
+         position = skipped
          continue
-      if second == 63
-         -- "<?"
-         closing = source\find "?>", lt + 2, true
-         return nil, "unterminated declaration" unless closing
-         position = closing + 2
-         continue
-      -- Find the closing '>', hopping from one delimiter to the next and
-      -- skipping quoted values (their '>' is not the end of the tag).
-      gt = nil
-      scan = lt + 1
-      while not gt
-         found = source\find "[\"'>]", scan
-         return nil, "unterminated tag" unless found
-         char = source\sub found, found
-         if char == ">"
-            gt = found
-         else
-            closing = source\find char, found + 1, true
-            return nil, "unterminated tag" unless closing
-            scan = closing + 1
+      gt, tag_err = tag_end source, lt
+      return nil, tag_err unless gt
       raw = source\sub lt + 1, gt - 1
       if raw\sub(1, 1) == "/"
-         unless current and current.tag == raw\match "^/%s*([^%s]+)"
-            return nil, "mismatched closing tag " .. raw
-         stack[depth] = nil
-         depth -= 1
-         current = stack[depth]
+         current, depth, close_err = close_element stack, depth, current, raw
+         return nil, close_err if close_err
       else
-         self_closing = raw\sub(-1) == "/"
-         raw = raw\sub(1, -2) if self_closing
-         tag, rest = raw\match "^%s*([^%s]+)(.*)$"
-         node = { tag: tag, attrs: {}, children: {}, text: "" }
-         for name, value in rest\gmatch '([%w:_%-]+)%s*=%s*"([^"]*)"'
-            node.attrs[name] = M.decode_entities value
-         -- A single-quoted attribute needs an apostrophe: without one the
-         -- second pattern could only fail, one attempt per byte of the tag.
-         if rest\find "'", 1, true
-            for name, value in rest\gmatch "([%w:_%-]+)%s*=%s*'([^']*)'"
-               node.attrs[name] = M.decode_entities value
+         node, self_closing = parse_tag raw
          if current
             current.children[#current.children + 1] = node
          elseif not root
@@ -506,6 +585,192 @@ def_bounds = (document, id) ->
    document.def_bounds[id] = bounds or false
    bounds
 
+-- Context of one document walk: the operations being built and the first
+-- unsupported construct, which stops the walk.
+document_context = (document) -> { document: document, unsupported: nil }
+
+-- Add one drawing operation to the document.
+add_operation = (context, operation) ->
+   ops = context.document.ops
+   ops[#ops + 1] = operation
+
+-- Subpaths of one `d` attribute, cached per document: the engine inlines the
+-- same glyph outlines in every system, so each distinct `d` is parsed once.
+-- Returns nil and the parse error on failure.
+document_path = (context, data) ->
+   paths = context.document.paths
+   subpaths = paths[data]
+   return subpaths if subpaths
+   subpaths, err = M.parse_path data
+   return nil, err unless subpaths
+   paths[data] = subpaths
+   subpaths
+
+-- <defs>: every identified child is a glyph definition.
+walk_defs = (context, node) ->
+   for child in *node.children
+      if child.attrs.id
+         context.document.defs[child.attrs.id] = child
+
+-- <use>: a reference to a definition, with its box when it has one.
+walk_use = (context, node, here) ->
+   use_matrix = M.parse_transform node.attrs.transform
+   unless use_matrix
+      return "use transform '" .. tostring(node.attrs.transform) .. "'"
+   href = (node.attrs["xlink:href"] or node.attrs.href or "")\gsub "^#", ""
+   x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+   bounds, bounds_err = def_bounds context.document, href
+   return bounds_err if bounds_err
+   if bounds
+      bounds = M.transform_bounds here, {
+         x0: bounds.x0 + x, y0: bounds.y0 + y
+         x1: bounds.x1 + x, y1: bounds.y1 + y
+      }
+   add_operation context, {
+      kind: "use", id: href, x: x, y: y
+      ctm: M.multiply here, use_matrix
+      bounds: bounds
+   }
+
+-- <path>: one outline, its subpaths shared between the systems.
+walk_path = (context, node, here) ->
+   subpaths, err = document_path context, node.attrs.d or ""
+   return err unless subpaths
+   add_operation context, {
+      kind: "path"
+      fill: node.attrs.fill or "black"
+      fill_rule: node.attrs["fill-rule"]
+      ctm: here
+      subpaths: subpaths
+      bounds: M.transform_bounds(here, M.subpath_bounds(subpaths))
+   }
+
+-- <rect>: one filled rectangle.
+walk_rect = (context, node, here) ->
+   x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+   width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+   add_operation context, {
+      kind: "rect", x: x, y: y, width: width, height: height
+      fill: node.attrs.fill or "black"
+      ctm: here
+      bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
+   }
+
+-- <line>: one stroked segment.
+walk_line = (context, node, here) ->
+   x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
+   x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
+   add_operation context, {
+      kind: "line", x1: x1, y1: y1, x2: x2, y2: y2
+      stroke: node.attrs.stroke or "black"
+      stroke_width: tonumber(node.attrs["stroke-width"]) or 1
+      ctm: here
+      bounds: M.transform_bounds here, M.bounds_of_points { { x1, y1 }, { x2, y2 } }
+   }
+
+-- <image>: only a PNG data URI can be drawn directly.
+walk_image = (context, node, here) ->
+   href = node.attrs["xlink:href"] or node.attrs.href
+   unless href and href\match "^data:image/png;base64,"
+      return "image without a PNG data URI"
+   x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+   width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+   add_operation context, {
+      kind: "image", href: href, x: x, y: y, width: width, height: height
+      ctm: here
+      bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
+   }
+
+-- Text runs of a <text> element, in document order. Only the span's own
+-- style: the direct renderer applies the inheritance itself (a relative size
+-- or an em would otherwise be resolved twice).
+collect_spans = (spans, element, inherited_space) ->
+   for child in *element.children
+      if child.tag == "tspan"
+         space = child.attrs["xml:space"] or inherited_space
+         spans[#spans + 1] = {
+            text: child.text
+            style: child.attrs.style or ""
+            x: tonumber child.attrs.x
+            dy: child.attrs.dy
+            class: child.attrs.class or ""
+            xml_space: space
+         }
+         collect_spans spans, child, space
+      elseif child.tag == "text" or child.tag == "g"
+         collect_spans spans, child, inherited_space
+
+-- <text>: one text operation with a conservative glyph box.
+walk_text = (context, node, here) ->
+   unless M.is_translation here
+      return "text under a scaling transform"
+   spans = {}
+   collect_spans spans, node, node.attrs["xml:space"]
+   text_x = tonumber(node.attrs.x) or 0
+   text_y = tonumber(node.attrs.y) or 0
+   origin_x = here.a * text_x + here.c * text_y + here.e
+   origin_y = here.b * text_x + here.d * text_y + here.f
+   -- The engine emits 2^53-1 as "no position" for a repeated directive:
+   -- rsvg clips it far off the page, and drawing it would overflow
+   -- libtexpdf's fixed point coordinates.
+   return if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6
+   size = tonumber(node.attrs["font-size"]) or 12
+   length = 0
+   for span in *spans
+      length += #span.text
+   add_operation context, {
+      kind: "text"
+      x: text_x
+      y: text_y
+      anchor: node.attrs["text-anchor"] or "start"
+      family: node.attrs["font-family"] or ""
+      size: size
+      style: node.attrs.style or ""
+      class: node.attrs.class or ""
+      letter_spacing: tonumber(node.attrs["letter-spacing"]) or 0
+      spans: spans
+      ctm: here
+      -- Conservative: full glyph box, the whole text to the right
+      -- (anchor start), one em of margin for accents and jambages.
+      bounds: {
+         x0: origin_x - size
+         y0: origin_y - 1.5 * size
+         x1: origin_x + (length + 1) * size
+         y1: origin_y + 0.8 * size
+      }
+   }
+
+-- Walk one element: check it, recurse into groups, hand its tag to its handler.
+-- The first error lands in context.unsupported and stops the walk.
+walk_node = (context, node, ctm) ->
+   return if context.unsupported
+   unless supported_tags[node.tag]
+      context.unsupported = "element <" .. tostring(node.tag) .. ">"
+      return
+   local_matrix = M.parse_transform node.attrs.transform
+   unless local_matrix
+      context.unsupported = "transform '" .. tostring(node.attrs.transform) .. "'"
+      return
+   here = M.multiply ctm, local_matrix
+   if node.tag == "defs"
+      walk_defs context, node
+      return
+   if node.tag == "g" or node.tag == "svg"
+      for child in *node.children
+         walk_node context, child, here
+   elseif node.tag == "use"
+      context.unsupported = walk_use context, node, here
+   elseif node.tag == "path"
+      context.unsupported = walk_path context, node, here
+   elseif node.tag == "rect"
+      walk_rect context, node, here
+   elseif node.tag == "line"
+      walk_line context, node, here
+   elseif node.tag == "image"
+      context.unsupported = walk_image context, node, here
+   elseif node.tag == "text"
+      context.unsupported = walk_text context, node, here
+
 -- Read the whole SVG once into the drawing operations of the score, with
 -- their boxes in the file's own coordinates. Every slice of a piece holds
 -- the same operations and differs only by its viewBox, so this is the part
@@ -521,157 +786,9 @@ M.parse_document = (source) ->
       paths: {}
       ops: {}
    }
-   unsupported = nil
-   walk = nil
-   walk = (node, ctm) ->
-      return if unsupported
-      unless supported_tags[node.tag]
-         unsupported = "element <" .. tostring(node.tag) .. ">"
-         return
-      local_matrix = M.parse_transform node.attrs.transform
-      unless local_matrix
-         unsupported = "transform '" .. tostring(node.attrs.transform) .. "'"
-         return
-      here = M.multiply ctm, local_matrix
-      if node.tag == "defs"
-         for child in *node.children
-            if child.attrs.id
-               document.defs[child.attrs.id] = child
-         return
-      if node.tag == "g" or node.tag == "svg"
-         for child in *node.children
-            walk child, here
-      elseif node.tag == "use"
-         use_matrix = M.parse_transform node.attrs.transform
-         unless use_matrix
-            unsupported = "use transform '" .. tostring(node.attrs.transform) .. "'"
-            return
-         href = (node.attrs["xlink:href"] or node.attrs.href or "")\gsub "^#", ""
-         x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-         bounds, bounds_err = def_bounds document, href
-         if bounds_err
-            unsupported = bounds_err
-            return
-         if bounds
-            bounds = M.transform_bounds here, {
-               x0: bounds.x0 + x, y0: bounds.y0 + y
-               x1: bounds.x1 + x, y1: bounds.y1 + y
-            }
-         document.ops[#document.ops + 1] = {
-            kind: "use", id: href, x: x, y: y
-            ctm: M.multiply here, use_matrix
-            bounds: bounds
-         }
-      elseif node.tag == "path"
-         -- The engine inlines the same glyph outlines in every system: parse
-         -- each distinct `d` once per document.
-         path_data = node.attrs.d or ""
-         subpaths = document.paths[path_data]
-         unless subpaths
-            subpaths, path_err = M.parse_path path_data
-            unless subpaths
-               unsupported = path_err
-               return
-            document.paths[path_data] = subpaths
-         document.ops[#document.ops + 1] = {
-            kind: "path"
-            fill: node.attrs.fill or "black"
-            fill_rule: node.attrs["fill-rule"]
-            ctm: here
-            subpaths: subpaths
-            bounds: M.transform_bounds(here, M.subpath_bounds(subpaths))
-         }
-      elseif node.tag == "rect"
-         x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-         width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
-         document.ops[#document.ops + 1] = {
-            kind: "rect", x: x, y: y, width: width, height: height
-            fill: node.attrs.fill or "black"
-            ctm: here
-            bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
-         }
-      elseif node.tag == "line"
-         x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
-         x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
-         document.ops[#document.ops + 1] = {
-            kind: "line", x1: x1, y1: y1, x2: x2, y2: y2
-            stroke: node.attrs.stroke or "black"
-            stroke_width: tonumber(node.attrs["stroke-width"]) or 1
-            ctm: here
-            bounds: M.transform_bounds here, M.bounds_of_points { { x1, y1 }, { x2, y2 } }
-         }
-      elseif node.tag == "image"
-         href = node.attrs["xlink:href"] or node.attrs.href
-         unless href and href\match "^data:image/png;base64,"
-            unsupported = "image without a PNG data URI"
-            return
-         x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-         width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
-         document.ops[#document.ops + 1] = {
-            kind: "image", href: href, x: x, y: y, width: width, height: height
-            ctm: here
-            bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
-         }
-      elseif node.tag == "text"
-         unless M.is_translation here
-            unsupported = "text under a scaling transform"
-            return
-         spans = {}
-         collect = nil
-         collect = (element, inherited_space) ->
-            for child in *element.children
-               if child.tag == "tspan"
-                  -- Only the span's own style: the direct renderer applies
-                  -- the inheritance itself (a relative size or an em would
-                  -- otherwise be resolved twice).
-                  space = child.attrs["xml:space"] or inherited_space
-                  spans[#spans + 1] = {
-                     text: child.text
-                     style: child.attrs.style or ""
-                     x: tonumber child.attrs.x
-                     dy: child.attrs.dy
-                     class: child.attrs.class or ""
-                     xml_space: space
-                  }
-                  collect child, space
-               elseif child.tag == "text" or child.tag == "g"
-                  collect child, inherited_space
-         collect node, node.attrs["xml:space"]
-         text_x = tonumber(node.attrs.x) or 0
-         text_y = tonumber(node.attrs.y) or 0
-         origin_x = here.a * text_x + here.c * text_y + here.e
-         origin_y = here.b * text_x + here.d * text_y + here.f
-         -- The engine emits 2^53-1 as "no position" for a repeated directive:
-         -- rsvg clips it far off the page, and drawing it would overflow
-         -- libtexpdf's fixed point coordinates.
-         return if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6
-         size = tonumber(node.attrs["font-size"]) or 12
-         length = 0
-         for span in *spans
-            length += #span.text
-         document.ops[#document.ops + 1] = {
-            kind: "text"
-            x: text_x
-            y: text_y
-            anchor: node.attrs["text-anchor"] or "start"
-            family: node.attrs["font-family"] or ""
-            size: size
-            style: node.attrs.style or ""
-            class: node.attrs.class or ""
-            letter_spacing: tonumber(node.attrs["letter-spacing"]) or 0
-            spans: spans
-            ctm: here
-            -- Conservative: full glyph box, the whole text to the right
-            -- (anchor start), one em of margin for accents and jambages.
-            bounds: {
-               x0: origin_x - size
-               y0: origin_y - 1.5 * size
-               x1: origin_x + (length + 1) * size
-               y1: origin_y + 0.8 * size
-            }
-         }
-   walk root, M.identity()
-   return nil, unsupported if unsupported
+   context = document_context document
+   walk_node context, root, M.identity()
+   return nil, context.unsupported if context.unsupported
    document
 
 -- The slice's viewBox window { minx, miny, width, height } (the file's own

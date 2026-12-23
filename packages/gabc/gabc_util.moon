@@ -321,14 +321,13 @@ open_mask = (rows, width, height, radius) ->
    eroded = sliding_filter rows, width, height, radius, false
    sliding_filter eroded, width, height, radius, true
 
--- Decode a PNG into a binary ink mask: alpha when the image has one, else
--- 255 - luminance (white = no ink). mask_options tune the mask: `threshold`
--- (0-255, default 128) is the coverage level of ink, and `opening` (a
--- fraction of the image height) removes details thinner than that.
-decode_png_mask = (data, mask_options) ->
-   chunks, err = png_chunks data
-   if not chunks
-      return nil, err
+-- Channel count per PNG colour type (0 grey, 2 RGB, 3 palette, 4 grey+alpha,
+-- 6 RGBA).
+PNG_CHANNELS = { [0]: 1, [2]: 3, [3]: 1, [4]: 2, [6]: 4 }
+
+-- Header fields of a PNG: { width, height, depth, color }, or nil and an
+-- error message.
+png_mask_header = (chunks) ->
    header = chunks.IHDR and chunks.IHDR[1]
    if not header or #header < 13
       return nil, "missing PNG header"
@@ -341,11 +340,11 @@ decode_png_mask = (data, mask_options) ->
       return nil, "unsupported PNG compression"
    if interlace != 0
       return nil, "interlaced PNG unsupported"
-   channels = ({ [0]: 1, [2]: 3, [3]: 1, [4]: 2, [6]: 4 })[color]
-   if not channels
-      return nil, "unsupported PNG colour type " .. tostring(color)
-   if depth != 8 and depth != 16 and not (color == 0 or color == 3)
-      return nil, "unsupported PNG bit depth " .. tostring(depth)
+   { width: width, height: height, depth: depth, color: color }
+
+-- Inflated and unfiltered scanlines of the PNG image data, or nil and an
+-- error message.
+png_mask_rows = (chunks, width, height, channels, depth) ->
    compressed = table.concat chunks.IDAT or {}
    if #compressed == 0
       return nil, "missing PNG image data"
@@ -360,43 +359,73 @@ decode_png_mask = (data, mask_options) ->
    stride = math.floor((width * bits + 7) / 8)
    bpp = math.max(1, math.floor((bits + 7) / 8))
    rows, unfilter_err = unfilter_png raw, height, stride, bpp
-   if not rows
-      return nil, unfilter_err
-   -- Palette colours and their optional transparency.
+   return nil, unfilter_err unless rows
+   rows
+
+-- Palette colours and their optional transparency.
+png_palette = (chunks) ->
    palette = {}
    plte = chunks.PLTE and chunks.PLTE[1]
    if plte
       for i = 1, #plte, 3
          palette[#palette + 1] = { plte\byte(i, i + 2) }
    transparency = chunks.tRNS and chunks.tRNS[1] or ""
+   palette, transparency
+
+-- Ink coverage (0-255) of one pixel: alpha when the image has one, else
+-- 255 - luminance (white = no ink).
+png_pixel_value = (row, x, color, depth, palette, transparency) ->
+   if color == 6 -- RGBA
+      return png_sample row, (x - 1) * 4 + 3, depth
+   if color == 4 -- grey + alpha
+      return png_sample row, (x - 1) * 2 + 1, depth
+   if color == 3 -- palette
+      index = png_sample(row, x - 1, depth) + 1
+      if #transparency > 0
+         -- tRNS lists alpha per palette entry; entries past its end are
+         -- fully opaque (PNG spec), not luminance-inked.
+         return transparency\byte(index) or 255
+      rgb = palette[index] or { 255, 255, 255 }
+      return 255 - luminance(rgb[1], rgb[2], rgb[3])
+   if color == 2 -- RGB
+      r = scaled_sample row, (x - 1) * 3, depth
+      g = scaled_sample row, (x - 1) * 3 + 1, depth
+      b = scaled_sample row, (x - 1) * 3 + 2, depth
+      return 255 - luminance(r, g, b)
+   -- grey
+   255 - scaled_sample(row, x - 1, depth)
+
+-- Ink coverage of every pixel of the image.
+png_coverage = (rows, width, height, color, depth, palette, transparency) ->
    coverage = {}
    for y = 1, height
       row = rows[y]
       line = {}
       for x = 1, width
-         value = nil
-         if color == 6 -- RGBA
-            value = png_sample row, (x - 1) * 4 + 3, depth
-         elseif color == 4 -- grey + alpha
-            value = png_sample row, (x - 1) * 2 + 1, depth
-         elseif color == 3 -- palette
-            index = png_sample(row, x - 1, depth) + 1
-            if #transparency > 0
-               -- tRNS lists alpha per palette entry; entries past its end
-               -- are fully opaque (PNG spec), not luminance-inked.
-               value = transparency\byte(index) or 255
-            else
-               rgb = palette[index] or { 255, 255, 255 }
-               value = 255 - luminance(rgb[1], rgb[2], rgb[3])
-         elseif color == 2 -- RGB
-            r = scaled_sample row, (x - 1) * 3, depth
-            g = scaled_sample row, (x - 1) * 3 + 1, depth
-            b = scaled_sample row, (x - 1) * 3 + 2, depth
-            value = 255 - luminance(r, g, b)
-         else -- grey
-            value = 255 - scaled_sample(row, x - 1, depth)
-         line[x] = value
+         line[x] = png_pixel_value row, x, color, depth, palette, transparency
       coverage[y] = line
+   coverage
+
+-- Decode a PNG into a binary ink mask: alpha when the image has one, else
+-- 255 - luminance (white = no ink). mask_options tune the mask: `threshold`
+-- (0-255, default 128) is the coverage level of ink, and `opening` (a
+-- fraction of the image height) removes details thinner than that.
+decode_png_mask = (data, mask_options) ->
+   chunks, err = png_chunks data
+   return nil, err unless chunks
+   header, header_err = png_mask_header chunks
+   return nil, header_err unless header
+   width, height = header.width, header.height
+   depth, color = header.depth, header.color
+   channels = PNG_CHANNELS[color]
+   if not channels
+      return nil, "unsupported PNG colour type " .. tostring(color)
+   if depth != 8 and depth != 16 and not (color == 0 or color == 3)
+      return nil, "unsupported PNG bit depth " .. tostring(depth)
+   rows, rows_err = png_mask_rows chunks, width, height, channels, depth
+   return nil, rows_err unless rows
+   palette, transparency = png_palette chunks
+   coverage = png_coverage rows, width, height, color, depth, palette, transparency
    mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height,
       mask_options and mask_options.threshold or 128)
    opening = mask_options and mask_options.opening or 0

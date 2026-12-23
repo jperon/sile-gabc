@@ -423,11 +423,8 @@ cmap_table = function(codepoints)
   subtable = u16(4) .. u16(#subtable) .. subtable:sub(5)
   return u16(0) .. u16(1) .. u16(3) .. u16(1) .. u32(12) .. subtable
 end
-M.build_ttf = function(glyphs, codepoints, options)
-  options = options or { }
-  local upem = options.unitsPerEm or M.UPEM
-  local family = options.family or "Gabc Music"
-  local num_glyphs = #glyphs + 1
+local glyph_tables
+glyph_tables = function(glyphs)
   local glyf = {
     encode_glyph({ })
   }
@@ -479,15 +476,32 @@ M.build_ttf = function(glyphs, codepoints, options)
     end
     hmtx[#hmtx + 1] = u16(0) .. i16(0)
   end
-  local glyf_data = table.concat(glyf)
+  return {
+    glyf = glyf,
+    hmtx = hmtx,
+    max_points = max_points,
+    max_contours = max_contours,
+    bounds = {
+      xmin = xmin,
+      ymin = ymin,
+      xmax = xmax,
+      ymax = ymax
+    }
+  }
+end
+local loca_table
+loca_table = function(glyf)
   local loca, offset = { }, 0
   for _, glyph in ipairs(glyf) do
     loca[#loca + 1] = u32(offset)
     offset = offset + #glyph
   end
   loca[#loca + 1] = u32(offset)
-  local ascent, descent = options.ascent or 800, options.descent or 200
-  local head = table.concat({
+  return table.concat(loca)
+end
+local head_table
+head_table = function(upem, bounds)
+  return table.concat({
     u32(0x00010000),
     u32(0x00010000),
     u32(0),
@@ -498,17 +512,20 @@ M.build_ttf = function(glyphs, codepoints, options)
     u32(0),
     u32(0),
     u32(0),
-    i16(xmin),
-    i16(ymin),
-    i16(xmax),
-    i16(ymax),
+    i16(bounds.xmin),
+    i16(bounds.ymin),
+    i16(bounds.xmax),
+    i16(bounds.ymax),
     u16(0),
     u16(8),
     i16(2),
     i16(1),
     i16(0)
   })
-  local hhea = table.concat({
+end
+local hhea_table
+hhea_table = function(ascent, descent, xmax, num_glyphs)
+  return table.concat({
     u32(0x00010000),
     i16(ascent),
     i16(-descent),
@@ -528,7 +545,10 @@ M.build_ttf = function(glyphs, codepoints, options)
     i16(0),
     u16(num_glyphs)
   })
-  local maxp = table.concat({
+end
+local maxp_table
+maxp_table = function(num_glyphs, max_points, max_contours)
+  return table.concat({
     u32(0x00010000),
     u16(num_glyphs),
     u16(max_points),
@@ -545,8 +565,14 @@ M.build_ttf = function(glyphs, codepoints, options)
     u16(0),
     u16(0)
   })
-  local post = u32(0x00030000) .. u32(0) .. i16(-100) .. i16(50) .. u32(0) .. u32(0) .. u32(0) .. u32(0) .. u32(0)
-  local os2 = table.concat({
+end
+local post_table
+post_table = function()
+  return u32(0x00030000) .. u32(0) .. i16(-100) .. i16(50) .. u32(0) .. u32(0) .. u32(0) .. u32(0) .. u32(0)
+end
+local os2_table
+os2_table = function(ascent, descent, glyph_count)
+  return table.concat({
     u16(1),
     i16(0),
     u16(400),
@@ -571,7 +597,7 @@ M.build_ttf = function(glyphs, codepoints, options)
     "GABC",
     u16(0x40),
     u16(0xE000),
-    u16(0xE000 + #glyphs),
+    u16(0xE000 + glyph_count),
     i16(ascent),
     i16(-descent),
     i16(0),
@@ -580,48 +606,9 @@ M.build_ttf = function(glyphs, codepoints, options)
     u32(0),
     u32(0)
   })
-  local tables = {
-    {
-      "cmap",
-      cmap_table(codepoints)
-    },
-    {
-      "glyf",
-      glyf_data
-    },
-    {
-      "head",
-      head
-    },
-    {
-      "hhea",
-      hhea
-    },
-    {
-      "hmtx",
-      table.concat(hmtx)
-    },
-    {
-      "loca",
-      table.concat(loca)
-    },
-    {
-      "maxp",
-      maxp
-    },
-    {
-      "name",
-      name_table(family)
-    },
-    {
-      "OS/2",
-      os2
-    },
-    {
-      "post",
-      post
-    }
-  }
+end
+local font_directory
+font_directory = function(tables)
   table.sort(tables, function(a, b)
     return a[1] < b[1]
   end)
@@ -640,7 +627,7 @@ M.build_ttf = function(glyphs, codepoints, options)
     u16(selector),
     u16(range_shift)
   }
-  offset = 12 + 16 * count
+  local offset = 12 + 16 * count
   local records, data = { }, { }
   local head_offset = nil
   for _, entry in ipairs(tables) do
@@ -653,9 +640,66 @@ M.build_ttf = function(glyphs, codepoints, options)
     end
     offset = offset + #padded
   end
-  local font = table.concat(directory) .. table.concat(records) .. table.concat(data)
+  return {
+    header = table.concat(directory),
+    records = table.concat(records),
+    data = table.concat(data),
+    head_offset = head_offset
+  }
+end
+M.build_ttf = function(glyphs, codepoints, options)
+  options = options or { }
+  local upem = options.unitsPerEm or M.UPEM
+  local family = options.family or "Gabc Music"
+  local ascent, descent = options.ascent or 800, options.descent or 200
+  local num_glyphs = #glyphs + 1
+  local glyphs_data = glyph_tables(glyphs)
+  local tables = {
+    {
+      "cmap",
+      cmap_table(codepoints)
+    },
+    {
+      "glyf",
+      table.concat(glyphs_data.glyf)
+    },
+    {
+      "head",
+      head_table(upem, glyphs_data.bounds)
+    },
+    {
+      "hhea",
+      hhea_table(ascent, descent, glyphs_data.bounds.xmax, num_glyphs)
+    },
+    {
+      "hmtx",
+      table.concat(glyphs_data.hmtx)
+    },
+    {
+      "loca",
+      loca_table(glyphs_data.glyf)
+    },
+    {
+      "maxp",
+      maxp_table(num_glyphs, glyphs_data.max_points, glyphs_data.max_contours)
+    },
+    {
+      "name",
+      name_table(family)
+    },
+    {
+      "OS/2",
+      os2_table(ascent, descent, #glyphs)
+    },
+    {
+      "post",
+      post_table()
+    }
+  }
+  local directory = font_directory(tables)
+  local font = directory.header .. directory.records .. directory.data
   local adjustment = (0xB1B0AFBA - checksum(font)) % 4294967296
-  return font:sub(1, head_offset + 8) .. u32(adjustment) .. font:sub(head_offset + 13)
+  return font:sub(1, directory.head_offset + 8) .. u32(adjustment) .. font:sub(directory.head_offset + 13)
 end
 local contours_xmin
 contours_xmin = function(contours)

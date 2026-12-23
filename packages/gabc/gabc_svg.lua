@@ -222,202 +222,220 @@ arc_to_cubics = function(out, x0, y0, rx, ry, rotation_deg, large, sweep, x, y)
     t = t2
   end
 end
+local path_state
+path_state = function(tokens)
+  return {
+    tokens = tokens,
+    index = 1,
+    command = nil,
+    subpaths = { },
+    current = nil,
+    x = 0,
+    y = 0,
+    start_x = 0,
+    start_y = 0,
+    last_cmd = nil,
+    last_cx = nil,
+    last_cy = nil
+  }
+end
+local path_value
+path_value = function(state, offset)
+  return tonumber(state.tokens[state.index + offset - 1])
+end
+local begin_subpath
+begin_subpath = function(state)
+  if not (state.current) then
+    state.current = {
+      {
+        cmd = "M",
+        x = state.x,
+        y = state.y
+      }
+    }
+  end
+  return state.current
+end
+local path_move
+path_move = function(state, relative)
+  local nx, ny = path_value(state, 1), path_value(state, 2)
+  if relative then
+    nx, ny = state.x + nx, state.y + ny
+  end
+  state.x, state.y = nx, ny
+  state.start_x, state.start_y = nx, ny
+  state.current = {
+    {
+      cmd = "M",
+      x = nx,
+      y = ny
+    }
+  }
+  state.subpaths[#state.subpaths + 1] = state.current
+  state.index = state.index + 2
+  state.command = relative and "l" or "L"
+  state.last_cmd = "M"
+end
+local path_line
+path_line = function(state, upper, relative)
+  local nx, ny = nil, nil
+  if upper == "L" then
+    nx, ny = path_value(state, 1), path_value(state, 2)
+    if relative then
+      nx, ny = state.x + nx, state.y + ny
+    end
+    state.index = state.index + 2
+  elseif upper == "H" then
+    nx = path_value(state, 1)
+    if relative then
+      nx = state.x + nx
+    end
+    ny = state.y
+    state.index = state.index + 1
+  else
+    ny = path_value(state, 1)
+    if relative then
+      ny = state.y + ny
+    end
+    nx = state.x
+    state.index = state.index + 1
+  end
+  begin_subpath(state)
+  state.current[#state.current + 1] = {
+    cmd = "L",
+    x = nx,
+    y = ny
+  }
+  state.x, state.y = nx, ny
+  state.last_cmd = upper
+end
+local path_curve
+path_curve = function(state, upper, relative)
+  local x1, y1, x2, y2, nx, ny = nil, nil, nil, nil, nil, nil
+  if upper == "C" then
+    x1, y1 = path_value(state, 1), path_value(state, 2)
+    x2, y2 = path_value(state, 3), path_value(state, 4)
+    nx, ny = path_value(state, 5), path_value(state, 6)
+    if relative then
+      x1, y1, x2, y2 = state.x + x1, state.y + y1, state.x + x2, state.y + y2
+      nx, ny = state.x + nx, state.y + ny
+    end
+    state.index = state.index + 6
+  else
+    x2, y2 = path_value(state, 1), path_value(state, 2)
+    nx, ny = path_value(state, 3), path_value(state, 4)
+    if relative then
+      x2, y2, nx, ny = state.x + x2, state.y + y2, state.x + nx, state.y + ny
+    end
+    if state.last_cmd == "C" or state.last_cmd == "S" then
+      x1, y1 = 2 * state.x - state.last_cx, 2 * state.y - state.last_cy
+    else
+      x1, y1 = state.x, state.y
+    end
+    state.index = state.index + 4
+  end
+  state.last_cx, state.last_cy = x2, y2
+  begin_subpath(state)
+  state.current[#state.current + 1] = {
+    cmd = "C",
+    x1 = x1,
+    y1 = y1,
+    x2 = x2,
+    y2 = y2,
+    x = nx,
+    y = ny
+  }
+  state.x, state.y = nx, ny
+  state.last_cmd = "C"
+end
+local path_quad
+path_quad = function(state, upper, relative)
+  local x1, y1, nx, ny = nil, nil, nil, nil
+  if upper == "Q" then
+    x1, y1 = path_value(state, 1), path_value(state, 2)
+    nx, ny = path_value(state, 3), path_value(state, 4)
+    if relative then
+      x1, y1, nx, ny = state.x + x1, state.y + y1, state.x + nx, state.y + ny
+    end
+    state.index = state.index + 4
+  else
+    nx, ny = path_value(state, 1), path_value(state, 2)
+    if relative then
+      nx, ny = state.x + nx, state.y + ny
+    end
+    if state.last_cmd == "Q" or state.last_cmd == "T" then
+      x1, y1 = 2 * state.x - state.last_cx, 2 * state.y - state.last_cy
+    else
+      x1, y1 = state.x, state.y
+    end
+    state.index = state.index + 2
+  end
+  state.last_cx, state.last_cy = x1, y1
+  begin_subpath(state)
+  state.current[#state.current + 1] = {
+    cmd = "Q",
+    x1 = x1,
+    y1 = y1,
+    x = nx,
+    y = ny
+  }
+  state.x, state.y = nx, ny
+  state.last_cmd = "Q"
+end
+local path_arc
+path_arc = function(state, relative)
+  local rx, ry, rotation = path_value(state, 1), path_value(state, 2), path_value(state, 3)
+  local large, sweep = path_value(state, 4), path_value(state, 5)
+  local nx, ny = path_value(state, 6), path_value(state, 7)
+  if relative then
+    nx, ny = state.x + nx, state.y + ny
+  end
+  begin_subpath(state)
+  arc_to_cubics(state.current, state.x, state.y, rx, ry, rotation, large ~= 0, sweep ~= 0, nx, ny)
+  state.x, state.y = nx, ny
+  state.index = state.index + 7
+  state.last_cmd = "A"
+end
 M.parse_path = function(d)
   local tokens, err = tokenize_path(d or "")
   if not (tokens) then
     return nil, err
   end
-  local subpaths = { }
-  local current = nil
-  local x, y = 0, 0
-  local start_x, start_y = 0, 0
-  local last_cmd = nil
-  local last_cx, last_cy = nil, nil
-  local nx, ny, x1, y1, x2, y2 = nil, nil, nil, nil, nil, nil
-  local command = nil
-  local index = 1
-  while index <= #tokens do
+  local state = path_state(tokens)
+  while state.index <= #tokens do
     local _continue_0 = false
     repeat
-      local token = tokens[index]
+      local token = tokens[state.index]
       if type(token) == "string" then
-        command = token
-        index = index + 1
-        if command == "Z" or command == "z" then
-          if current then
-            current[#current + 1] = {
+        state.command = token
+        state.index = state.index + 1
+        if state.command == "Z" or state.command == "z" then
+          if state.current then
+            state.current[#state.current + 1] = {
               cmd = "Z"
             }
-            current = nil
+            state.current = nil
           end
-          x, y = start_x, start_y
-          last_cmd = "Z"
+          state.x, state.y = state.start_x, state.start_y
+          state.last_cmd = "Z"
         end
         _continue_0 = true
         break
       end
-      local relative = command:match("[a-z]") ~= nil
-      local upper = command:upper()
-      local value
-      value = function(n)
-        return tonumber(tokens[index + n - 1])
-      end
+      local relative = state.command:match("[a-z]") ~= nil
+      local upper = state.command:upper()
       if upper == "M" then
-        nx, ny = value(1), value(2)
-        if relative then
-          nx, ny = x + nx, y + ny
-        end
-        x, y = nx, ny
-        start_x, start_y = x, y
-        current = {
-          {
-            cmd = "M",
-            x = x,
-            y = y
-          }
-        }
-        subpaths[#subpaths + 1] = current
-        index = index + 2
-        command = relative and "l" or "L"
-        last_cmd = "M"
+        path_move(state, relative)
       elseif upper == "L" or upper == "H" or upper == "V" then
-        if upper == "L" then
-          nx, ny = value(1), value(2)
-          if relative then
-            nx, ny = x + nx, y + ny
-          end
-          index = index + 2
-        elseif upper == "H" then
-          nx = value(1)
-          if relative then
-            nx = x + nx
-          end
-          ny = y
-          index = index + 1
-        else
-          ny = value(1)
-          if relative then
-            ny = y + ny
-          end
-          nx = x
-          index = index + 1
-        end
-        if not (current) then
-          current = {
-            {
-              cmd = "M",
-              x = x,
-              y = y
-            }
-          }
-        end
-        current[#current + 1] = {
-          cmd = "L",
-          x = nx,
-          y = ny
-        }
-        x, y = nx, ny
-        last_cmd = upper
+        path_line(state, upper, relative)
       elseif upper == "C" or upper == "S" then
-        if upper == "C" then
-          x1, y1, x2, y2, nx, ny = value(1), value(2), value(3), value(4), value(5), value(6)
-          if relative then
-            x1, y1, x2, y2, nx, ny = x + x1, y + y1, x + x2, y + y2, x + nx, y + ny
-          end
-          index = index + 6
-        else
-          x2, y2, nx, ny = value(1), value(2), value(3), value(4)
-          if relative then
-            x2, y2, nx, ny = x + x2, y + y2, x + nx, y + ny
-          end
-          if last_cmd == "C" or last_cmd == "S" then
-            x1, y1 = 2 * x - last_cx, 2 * y - last_cy
-          else
-            x1, y1 = x, y
-          end
-          index = index + 4
-        end
-        last_cx, last_cy = x2, y2
-        if not (current) then
-          current = {
-            {
-              cmd = "M",
-              x = x,
-              y = y
-            }
-          }
-        end
-        current[#current + 1] = {
-          cmd = "C",
-          x1 = x1,
-          y1 = y1,
-          x2 = x2,
-          y2 = y2,
-          x = nx,
-          y = ny
-        }
-        x, y = nx, ny
-        last_cmd = "C"
+        path_curve(state, upper, relative)
       elseif upper == "Q" or upper == "T" then
-        if upper == "Q" then
-          x1, y1, nx, ny = value(1), value(2), value(3), value(4)
-          if relative then
-            x1, y1, nx, ny = x + x1, y + y1, x + nx, y + ny
-          end
-          index = index + 4
-        else
-          nx, ny = value(1), value(2)
-          if relative then
-            nx, ny = x + nx, y + ny
-          end
-          if last_cmd == "Q" or last_cmd == "T" then
-            x1, y1 = 2 * x - last_cx, 2 * y - last_cy
-          else
-            x1, y1 = x, y
-          end
-          index = index + 2
-        end
-        last_cx, last_cy = x1, y1
-        if not (current) then
-          current = {
-            {
-              cmd = "M",
-              x = x,
-              y = y
-            }
-          }
-        end
-        current[#current + 1] = {
-          cmd = "Q",
-          x1 = x1,
-          y1 = y1,
-          x = nx,
-          y = ny
-        }
-        x, y = nx, ny
-        last_cmd = "Q"
+        path_quad(state, upper, relative)
       elseif upper == "A" then
-        local rx, ry, rotation = value(1), value(2), value(3)
-        local large, sweep
-        large, sweep, nx, ny = value(4), value(5), value(6), value(7)
-        if relative then
-          nx, ny = x + nx, y + ny
-        end
-        if not (current) then
-          current = {
-            {
-              cmd = "M",
-              x = x,
-              y = y
-            }
-          }
-        end
-        arc_to_cubics(current, x, y, rx, ry, rotation, large ~= 0, sweep ~= 0, nx, ny)
-        x, y = nx, ny
-        index = index + 7
-        last_cmd = "A"
+        path_arc(state, relative)
       else
-        return nil, "unsupported path command '" .. tostring(command) .. "'"
+        return nil, "unsupported path command '" .. tostring(state.command) .. "'"
       end
       _continue_0 = true
     until true
@@ -425,7 +443,7 @@ M.parse_path = function(d)
       break
     end
   end
-  return subpaths
+  return state.subpaths
 end
 local utf8_char
 utf8_char = function(code)
@@ -523,6 +541,94 @@ parse_color = function(text)
 end
 M.parse_color = parse_color
 M.BLACK = BLACK
+local skip_markup
+skip_markup = function(source, lt, second)
+  if second == 33 and source:byte(lt + 2) == 45 and source:byte(lt + 3) == 45 then
+    local closing = source:find("-->", lt + 4, true)
+    if not (closing) then
+      return nil, "unterminated comment"
+    end
+    return closing + 3
+  end
+  if second == 63 then
+    local closing = source:find("?>", lt + 2, true)
+    if not (closing) then
+      return nil, "unterminated declaration"
+    end
+    return closing + 2
+  end
+  return nil
+end
+local tag_end
+tag_end = function(source, lt)
+  local gt = nil
+  local scan = lt + 1
+  while not gt do
+    local found = source:find("[\"'>]", scan)
+    if not (found) then
+      return nil, "unterminated tag"
+    end
+    local char = source:sub(found, found)
+    if char == ">" then
+      gt = found
+    else
+      local closing = source:find(char, found + 1, true)
+      if not (closing) then
+        return nil, "unterminated tag"
+      end
+      scan = closing + 1
+    end
+  end
+  return gt
+end
+local parse_attrs
+parse_attrs = function(node, rest)
+  for name, value in rest:gmatch('([%w:_%-]+)%s*=%s*"([^"]*)"') do
+    node.attrs[name] = M.decode_entities(value)
+  end
+  if rest:find("'", 1, true) then
+    for name, value in rest:gmatch("([%w:_%-]+)%s*=%s*'([^']*)'") do
+      node.attrs[name] = M.decode_entities(value)
+    end
+  end
+end
+local parse_tag
+parse_tag = function(raw)
+  local self_closing = raw:sub(-1) == "/"
+  if self_closing then
+    raw = raw:sub(1, -2)
+  end
+  local tag, rest = raw:match("^%s*([^%s]+)(.*)$")
+  local node = {
+    tag = tag,
+    attrs = { },
+    children = { },
+    text = ""
+  }
+  parse_attrs(node, rest)
+  return node, self_closing
+end
+local append_text
+append_text = function(node, piece)
+  if piece == "" then
+    return 
+  end
+  if node.text == "" then
+    node.text = piece
+  else
+    node.text = node.text .. piece
+  end
+end
+local close_element
+close_element = function(stack, depth, current, raw)
+  local name = raw:match("^/%s*([^%s]+)")
+  if not (current and current.tag == name) then
+    return nil, nil, "mismatched closing tag " .. raw
+  end
+  stack[depth] = nil
+  depth = depth - 1
+  return stack[depth], depth
+end
 M.parse_xml = function(source)
   local root = nil
   local stack = { }
@@ -530,95 +636,42 @@ M.parse_xml = function(source)
   local current = nil
   local position = 1
   local length = #source
-  local append_text
-  append_text = function(piece)
-    if piece == "" then
-      return 
-    end
-    if current.text == "" then
-      current.text = piece
-    else
-      current.text = current.text .. piece
-    end
-  end
   while position <= length do
     local _continue_0 = false
     repeat
       local lt = source:find("<", position, true)
       if not lt then
         if current then
-          append_text(M.decode_entities(source:sub(position)))
+          append_text(current, M.decode_entities(source:sub(position)))
         end
         break
       end
       if lt > position and current then
-        append_text(M.decode_entities(source:sub(position, lt - 1)))
+        append_text(current, M.decode_entities(source:sub(position, lt - 1)))
       end
       local second = source:byte(lt + 1)
-      if second == 33 and source:byte(lt + 2) == 45 and source:byte(lt + 3) == 45 then
-        local closing = source:find("-->", lt + 4, true)
-        if not (closing) then
-          return nil, "unterminated comment"
-        end
-        position = closing + 3
+      local skipped, skip_err = skip_markup(source, lt, second)
+      if skip_err then
+        return nil, skip_err
+      end
+      if skipped then
+        position = skipped
         _continue_0 = true
         break
       end
-      if second == 63 then
-        local closing = source:find("?>", lt + 2, true)
-        if not (closing) then
-          return nil, "unterminated declaration"
-        end
-        position = closing + 2
-        _continue_0 = true
-        break
-      end
-      local gt = nil
-      local scan = lt + 1
-      while not gt do
-        local found = source:find("[\"'>]", scan)
-        if not (found) then
-          return nil, "unterminated tag"
-        end
-        local char = source:sub(found, found)
-        if char == ">" then
-          gt = found
-        else
-          local closing = source:find(char, found + 1, true)
-          if not (closing) then
-            return nil, "unterminated tag"
-          end
-          scan = closing + 1
-        end
+      local gt, tag_err = tag_end(source, lt)
+      if not (gt) then
+        return nil, tag_err
       end
       local raw = source:sub(lt + 1, gt - 1)
       if raw:sub(1, 1) == "/" then
-        if not (current and current.tag == raw:match("^/%s*([^%s]+)")) then
-          return nil, "mismatched closing tag " .. raw
+        local close_err
+        current, depth, close_err = close_element(stack, depth, current, raw)
+        if close_err then
+          return nil, close_err
         end
-        stack[depth] = nil
-        depth = depth - 1
-        current = stack[depth]
       else
-        local self_closing = raw:sub(-1) == "/"
-        if self_closing then
-          raw = raw:sub(1, -2)
-        end
-        local tag, rest = raw:match("^%s*([^%s]+)(.*)$")
-        local node = {
-          tag = tag,
-          attrs = { },
-          children = { },
-          text = ""
-        }
-        for name, value in rest:gmatch('([%w:_%-]+)%s*=%s*"([^"]*)"') do
-          node.attrs[name] = M.decode_entities(value)
-        end
-        if rest:find("'", 1, true) then
-          for name, value in rest:gmatch("([%w:_%-]+)%s*=%s*'([^']*)'") do
-            node.attrs[name] = M.decode_entities(value)
-          end
-        end
+        local node, self_closing = parse_tag(raw)
         if current then
           current.children[#current.children + 1] = node
         elseif not root then
@@ -798,6 +851,256 @@ def_bounds = function(document, id)
   document.def_bounds[id] = bounds or false
   return bounds
 end
+local document_context
+document_context = function(document)
+  return {
+    document = document,
+    unsupported = nil
+  }
+end
+local add_operation
+add_operation = function(context, operation)
+  local ops = context.document.ops
+  ops[#ops + 1] = operation
+end
+local document_path
+document_path = function(context, data)
+  local paths = context.document.paths
+  local subpaths = paths[data]
+  if subpaths then
+    return subpaths
+  end
+  local err
+  subpaths, err = M.parse_path(data)
+  if not (subpaths) then
+    return nil, err
+  end
+  paths[data] = subpaths
+  return subpaths
+end
+local walk_defs
+walk_defs = function(context, node)
+  local _list_1 = node.children
+  for _index_0 = 1, #_list_1 do
+    local child = _list_1[_index_0]
+    if child.attrs.id then
+      context.document.defs[child.attrs.id] = child
+    end
+  end
+end
+local walk_use
+walk_use = function(context, node, here)
+  local use_matrix = M.parse_transform(node.attrs.transform)
+  if not (use_matrix) then
+    return "use transform '" .. tostring(node.attrs.transform) .. "'"
+  end
+  local href = (node.attrs["xlink:href"] or node.attrs.href or ""):gsub("^#", "")
+  local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+  local bounds, bounds_err = def_bounds(context.document, href)
+  if bounds_err then
+    return bounds_err
+  end
+  if bounds then
+    bounds = M.transform_bounds(here, {
+      x0 = bounds.x0 + x,
+      y0 = bounds.y0 + y,
+      x1 = bounds.x1 + x,
+      y1 = bounds.y1 + y
+    })
+  end
+  return add_operation(context, {
+    kind = "use",
+    id = href,
+    x = x,
+    y = y,
+    ctm = M.multiply(here, use_matrix),
+    bounds = bounds
+  })
+end
+local walk_path
+walk_path = function(context, node, here)
+  local subpaths, err = document_path(context, node.attrs.d or "")
+  if not (subpaths) then
+    return err
+  end
+  return add_operation(context, {
+    kind = "path",
+    fill = node.attrs.fill or "black",
+    fill_rule = node.attrs["fill-rule"],
+    ctm = here,
+    subpaths = subpaths,
+    bounds = M.transform_bounds(here, M.subpath_bounds(subpaths))
+  })
+end
+local walk_rect
+walk_rect = function(context, node, here)
+  local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+  local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+  return add_operation(context, {
+    kind = "rect",
+    x = x,
+    y = y,
+    width = width,
+    height = height,
+    fill = node.attrs.fill or "black",
+    ctm = here,
+    bounds = M.transform_bounds(here, {
+      x0 = x,
+      y0 = y,
+      x1 = x + width,
+      y1 = y + height
+    })
+  })
+end
+local walk_line
+walk_line = function(context, node, here)
+  local x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
+  local x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
+  return add_operation(context, {
+    kind = "line",
+    x1 = x1,
+    y1 = y1,
+    x2 = x2,
+    y2 = y2,
+    stroke = node.attrs.stroke or "black",
+    stroke_width = tonumber(node.attrs["stroke-width"]) or 1,
+    ctm = here,
+    bounds = M.transform_bounds(here, M.bounds_of_points({
+      {
+        x1,
+        y1
+      },
+      {
+        x2,
+        y2
+      }
+    }))
+  })
+end
+local walk_image
+walk_image = function(context, node, here)
+  local href = node.attrs["xlink:href"] or node.attrs.href
+  if not (href and href:match("^data:image/png;base64,")) then
+    return "image without a PNG data URI"
+  end
+  local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+  local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+  return add_operation(context, {
+    kind = "image",
+    href = href,
+    x = x,
+    y = y,
+    width = width,
+    height = height,
+    ctm = here,
+    bounds = M.transform_bounds(here, {
+      x0 = x,
+      y0 = y,
+      x1 = x + width,
+      y1 = y + height
+    })
+  })
+end
+local collect_spans
+collect_spans = function(spans, element, inherited_space)
+  local _list_1 = element.children
+  for _index_0 = 1, #_list_1 do
+    local child = _list_1[_index_0]
+    if child.tag == "tspan" then
+      local space = child.attrs["xml:space"] or inherited_space
+      spans[#spans + 1] = {
+        text = child.text,
+        style = child.attrs.style or "",
+        x = tonumber(child.attrs.x),
+        dy = child.attrs.dy,
+        class = child.attrs.class or "",
+        xml_space = space
+      }
+      collect_spans(spans, child, space)
+    elseif child.tag == "text" or child.tag == "g" then
+      collect_spans(spans, child, inherited_space)
+    end
+  end
+end
+local walk_text
+walk_text = function(context, node, here)
+  if not (M.is_translation(here)) then
+    return "text under a scaling transform"
+  end
+  local spans = { }
+  collect_spans(spans, node, node.attrs["xml:space"])
+  local text_x = tonumber(node.attrs.x) or 0
+  local text_y = tonumber(node.attrs.y) or 0
+  local origin_x = here.a * text_x + here.c * text_y + here.e
+  local origin_y = here.b * text_x + here.d * text_y + here.f
+  if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6 then
+    return 
+  end
+  local size = tonumber(node.attrs["font-size"]) or 12
+  local length = 0
+  for _index_0 = 1, #spans do
+    local span = spans[_index_0]
+    length = length + #span.text
+  end
+  return add_operation(context, {
+    kind = "text",
+    x = text_x,
+    y = text_y,
+    anchor = node.attrs["text-anchor"] or "start",
+    family = node.attrs["font-family"] or "",
+    size = size,
+    style = node.attrs.style or "",
+    class = node.attrs.class or "",
+    letter_spacing = tonumber(node.attrs["letter-spacing"]) or 0,
+    spans = spans,
+    ctm = here,
+    bounds = {
+      x0 = origin_x - size,
+      y0 = origin_y - 1.5 * size,
+      x1 = origin_x + (length + 1) * size,
+      y1 = origin_y + 0.8 * size
+    }
+  })
+end
+local walk_node
+walk_node = function(context, node, ctm)
+  if context.unsupported then
+    return 
+  end
+  if not (supported_tags[node.tag]) then
+    context.unsupported = "element <" .. tostring(node.tag) .. ">"
+    return 
+  end
+  local local_matrix = M.parse_transform(node.attrs.transform)
+  if not (local_matrix) then
+    context.unsupported = "transform '" .. tostring(node.attrs.transform) .. "'"
+    return 
+  end
+  local here = M.multiply(ctm, local_matrix)
+  if node.tag == "defs" then
+    walk_defs(context, node)
+    return 
+  end
+  if node.tag == "g" or node.tag == "svg" then
+    local _list_1 = node.children
+    for _index_0 = 1, #_list_1 do
+      local child = _list_1[_index_0]
+      walk_node(context, child, here)
+    end
+  elseif node.tag == "use" then
+    context.unsupported = walk_use(context, node, here)
+  elseif node.tag == "path" then
+    context.unsupported = walk_path(context, node, here)
+  elseif node.tag == "rect" then
+    return walk_rect(context, node, here)
+  elseif node.tag == "line" then
+    return walk_line(context, node, here)
+  elseif node.tag == "image" then
+    context.unsupported = walk_image(context, node, here)
+  elseif node.tag == "text" then
+    context.unsupported = walk_text(context, node, here)
+  end
+end
 M.parse_document = function(source)
   local root, err = M.parse_xml(source)
   if not (root) then
@@ -811,216 +1114,10 @@ M.parse_document = function(source)
     paths = { },
     ops = { }
   }
-  local unsupported = nil
-  local walk = nil
-  walk = function(node, ctm)
-    if unsupported then
-      return 
-    end
-    if not (supported_tags[node.tag]) then
-      unsupported = "element <" .. tostring(node.tag) .. ">"
-      return 
-    end
-    local local_matrix = M.parse_transform(node.attrs.transform)
-    if not (local_matrix) then
-      unsupported = "transform '" .. tostring(node.attrs.transform) .. "'"
-      return 
-    end
-    local here = M.multiply(ctm, local_matrix)
-    if node.tag == "defs" then
-      local _list_1 = node.children
-      for _index_0 = 1, #_list_1 do
-        local child = _list_1[_index_0]
-        if child.attrs.id then
-          document.defs[child.attrs.id] = child
-        end
-      end
-      return 
-    end
-    if node.tag == "g" or node.tag == "svg" then
-      local _list_1 = node.children
-      for _index_0 = 1, #_list_1 do
-        local child = _list_1[_index_0]
-        walk(child, here)
-      end
-    elseif node.tag == "use" then
-      local use_matrix = M.parse_transform(node.attrs.transform)
-      if not (use_matrix) then
-        unsupported = "use transform '" .. tostring(node.attrs.transform) .. "'"
-        return 
-      end
-      local href = (node.attrs["xlink:href"] or node.attrs.href or ""):gsub("^#", "")
-      local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-      local bounds, bounds_err = def_bounds(document, href)
-      if bounds_err then
-        unsupported = bounds_err
-        return 
-      end
-      if bounds then
-        bounds = M.transform_bounds(here, {
-          x0 = bounds.x0 + x,
-          y0 = bounds.y0 + y,
-          x1 = bounds.x1 + x,
-          y1 = bounds.y1 + y
-        })
-      end
-      document.ops[#document.ops + 1] = {
-        kind = "use",
-        id = href,
-        x = x,
-        y = y,
-        ctm = M.multiply(here, use_matrix),
-        bounds = bounds
-      }
-    elseif node.tag == "path" then
-      local path_data = node.attrs.d or ""
-      local subpaths = document.paths[path_data]
-      if not (subpaths) then
-        local path_err
-        subpaths, path_err = M.parse_path(path_data)
-        if not (subpaths) then
-          unsupported = path_err
-          return 
-        end
-        document.paths[path_data] = subpaths
-      end
-      document.ops[#document.ops + 1] = {
-        kind = "path",
-        fill = node.attrs.fill or "black",
-        fill_rule = node.attrs["fill-rule"],
-        ctm = here,
-        subpaths = subpaths,
-        bounds = M.transform_bounds(here, M.subpath_bounds(subpaths))
-      }
-    elseif node.tag == "rect" then
-      local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-      local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
-      document.ops[#document.ops + 1] = {
-        kind = "rect",
-        x = x,
-        y = y,
-        width = width,
-        height = height,
-        fill = node.attrs.fill or "black",
-        ctm = here,
-        bounds = M.transform_bounds(here, {
-          x0 = x,
-          y0 = y,
-          x1 = x + width,
-          y1 = y + height
-        })
-      }
-    elseif node.tag == "line" then
-      local x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
-      local x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
-      document.ops[#document.ops + 1] = {
-        kind = "line",
-        x1 = x1,
-        y1 = y1,
-        x2 = x2,
-        y2 = y2,
-        stroke = node.attrs.stroke or "black",
-        stroke_width = tonumber(node.attrs["stroke-width"]) or 1,
-        ctm = here,
-        bounds = M.transform_bounds(here, M.bounds_of_points({
-          {
-            x1,
-            y1
-          },
-          {
-            x2,
-            y2
-          }
-        }))
-      }
-    elseif node.tag == "image" then
-      local href = node.attrs["xlink:href"] or node.attrs.href
-      if not (href and href:match("^data:image/png;base64,")) then
-        unsupported = "image without a PNG data URI"
-        return 
-      end
-      local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-      local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
-      document.ops[#document.ops + 1] = {
-        kind = "image",
-        href = href,
-        x = x,
-        y = y,
-        width = width,
-        height = height,
-        ctm = here,
-        bounds = M.transform_bounds(here, {
-          x0 = x,
-          y0 = y,
-          x1 = x + width,
-          y1 = y + height
-        })
-      }
-    elseif node.tag == "text" then
-      if not (M.is_translation(here)) then
-        unsupported = "text under a scaling transform"
-        return 
-      end
-      local spans = { }
-      local collect = nil
-      collect = function(element, inherited_space)
-        local _list_1 = element.children
-        for _index_0 = 1, #_list_1 do
-          local child = _list_1[_index_0]
-          if child.tag == "tspan" then
-            local space = child.attrs["xml:space"] or inherited_space
-            spans[#spans + 1] = {
-              text = child.text,
-              style = child.attrs.style or "",
-              x = tonumber(child.attrs.x),
-              dy = child.attrs.dy,
-              class = child.attrs.class or "",
-              xml_space = space
-            }
-            collect(child, space)
-          elseif child.tag == "text" or child.tag == "g" then
-            collect(child, inherited_space)
-          end
-        end
-      end
-      collect(node, node.attrs["xml:space"])
-      local text_x = tonumber(node.attrs.x) or 0
-      local text_y = tonumber(node.attrs.y) or 0
-      local origin_x = here.a * text_x + here.c * text_y + here.e
-      local origin_y = here.b * text_x + here.d * text_y + here.f
-      if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6 then
-        return 
-      end
-      local size = tonumber(node.attrs["font-size"]) or 12
-      local length = 0
-      for _index_0 = 1, #spans do
-        local span = spans[_index_0]
-        length = length + #span.text
-      end
-      document.ops[#document.ops + 1] = {
-        kind = "text",
-        x = text_x,
-        y = text_y,
-        anchor = node.attrs["text-anchor"] or "start",
-        family = node.attrs["font-family"] or "",
-        size = size,
-        style = node.attrs.style or "",
-        class = node.attrs.class or "",
-        letter_spacing = tonumber(node.attrs["letter-spacing"]) or 0,
-        spans = spans,
-        ctm = here,
-        bounds = {
-          x0 = origin_x - size,
-          y0 = origin_y - 1.5 * size,
-          x1 = origin_x + (length + 1) * size,
-          y1 = origin_y + 0.8 * size
-        }
-      }
-    end
-  end
-  walk(root, M.identity())
-  if unsupported then
-    return nil, unsupported
+  local context = document_context(document)
+  walk_node(context, root, M.identity())
+  if context.unsupported then
+    return nil, context.unsupported
   end
   return document
 end
