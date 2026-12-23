@@ -483,7 +483,7 @@ first_line_translate = (svg) ->
 
 -- The svg package's minimal renderer ignores <image>. Remove the drop cap
 -- image from a slice and return where it goes in slice coordinates: the
--- geometry recorded by gabc_dropcap_overlay, shifted by the translate of the
+-- geometry reported by the engine, shifted by the translate of the
 -- chant line group that contains it. Returns the cleaned slice and the
 -- geometry, or the slice unchanged when it has no drop cap image.
 extract_dropcap_image = (svg, geometry) ->

@@ -11,9 +11,8 @@ TeX. Ce dépôt ne contient que l'intégration SILE ; le graveur est le sous-mod
     gestionnaire `raw`, options, cache, rendu SVG → PDF.
   - `gabc_util.moon` : helpers purs (en-tête GABC, options, décodage PNG,
     découpe SVG), sans dépendance SILE.
-  - `gabc_bars.moon`, `gabc_engine_digest.moon`,
-    `gabc_dropcap_overlay.moon` : barres des systèmes, empreinte du moteur,
-    habillage de la lettrine image.
+  - `gabc_bars.moon`, `gabc_engine_digest.moon` : barres des systèmes,
+    empreinte du moteur.
   - `gabc_pdf.moon` : condensation PDF des paroles (`lyricwidthscale`) :
     marquage des tspan lyriques dans le SVG, mise à l'échelle des matrices de
     texte dans le PDF de Ghostscript, à longueur de flux constante.

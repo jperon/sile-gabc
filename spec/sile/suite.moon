@@ -305,6 +305,10 @@ with_stub_engine = (fn, svg = STUB_SVG, lines = STUB_LINES, err = nil) ->
    stub_calls = {}
    stub_surveys = {}
    engine.render = (source, width, options) ->
+      -- Un rendu réel remet à zéro la géométrie de lettrine et le débordement
+      -- (gabc_engine.render_score) : le stub en fait autant.
+      engine.dropcap_geometry = nil
+      engine.left_overflow = 0
       -- Shallow copy: the caller mutates its options table after the call
       -- (targetlines is cleared once tried), the recording must not follow.
       recorded = {}
@@ -313,6 +317,8 @@ with_stub_engine = (fn, svg = STUB_SVG, lines = STUB_LINES, err = nil) ->
       stub_calls[#stub_calls + 1] = { source: source, width: width, options: recorded }
       svg, lines, err
    engine.line_counts = (source, width, options) ->
+      engine.dropcap_geometry = nil
+      engine.left_overflow = 0
       recorded = {}
       for name, value in pairs options or {}
          recorded[name] = value
