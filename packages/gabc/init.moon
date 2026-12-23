@@ -164,7 +164,8 @@ font_descender = (options) ->
    else
       0
 
-sile_measure = (family, weight, style) ->
+-- Options de la police factice du moteur : la famille demandée, à 1000 pt.
+measure_font_options = (family, weight, style) ->
    options = SILE.font.loadDefaults {
       family: family
       size: 1000
@@ -174,6 +175,10 @@ sile_measure = (family, weight, style) ->
    -- A document using \font[filename=...] must not replace our family.
    options.family = family
    options.filename = nil
+   options
+
+sile_measure = (family, weight, style) ->
+   options = measure_font_options family, weight, style
    layout = (text) ->
       items = SILE.shaper\shapeToken text, options
       width = 0
@@ -185,14 +190,7 @@ sile_measure = (family, weight, style) ->
    { unitsPerEm: 1000, layout: layout, descender: font_descender(options) }
 
 resolved_family = (family, weight, style) ->
-   options = SILE.font.loadDefaults {
-      family: family
-      size: 1000
-      weight: weight
-      style: style
-   }
-   options.family = family
-   options.filename = nil
+   options = measure_font_options family, weight, style
    face = SILE.font.cache options, SILE.shaper.getFace
    face and face.family or family
 

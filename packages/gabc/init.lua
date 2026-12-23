@@ -321,8 +321,8 @@ font_descender = function(options)
     return 0
   end
 end
-local sile_measure
-sile_measure = function(family, weight, style)
+local measure_font_options
+measure_font_options = function(family, weight, style)
   local options = SILE.font.loadDefaults({
     family = family,
     size = 1000,
@@ -331,6 +331,11 @@ sile_measure = function(family, weight, style)
   })
   options.family = family
   options.filename = nil
+  return options
+end
+local sile_measure
+sile_measure = function(family, weight, style)
+  local options = measure_font_options(family, weight, style)
   local layout
   layout = function(text)
     local items = SILE.shaper:shapeToken(text, options)
@@ -355,14 +360,7 @@ sile_measure = function(family, weight, style)
 end
 local resolved_family
 resolved_family = function(family, weight, style)
-  local options = SILE.font.loadDefaults({
-    family = family,
-    size = 1000,
-    weight = weight,
-    style = style
-  })
-  options.family = family
-  options.filename = nil
+  local options = measure_font_options(family, weight, style)
   local face = SILE.font.cache(options, SILE.shaper.getFace)
   return face and face.family or family
 end
