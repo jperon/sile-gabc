@@ -10,7 +10,6 @@ local gabc_engine = require("gabc_engine")
 local gabc_sha1 = require("gabc_sha1")
 local dimension_defs = require("exsurge.dimensions").defs
 _G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
-local dropcap_overlay = require("gabc_dropcap_overlay")
 local engine_digest = require("gabc_engine_digest")
 local gabc_async = require("gabc_async")
 local gabc_bars = require("gabc_bars")
@@ -229,12 +228,6 @@ local setting_declarations = {
     "boolean",
     false,
     "Justify at every syllable gap and around bars, spreading the whole line space"
-  },
-  {
-    "gabc.justifywithinwords",
-    "boolean or nil",
-    nil,
-    "Deprecated alias of gabc.justifybetweensyllables"
   },
   {
     "gabc.hyphenatewithinsyllables",
@@ -567,11 +560,7 @@ boolean_option = function(options, name)
 end
 local justify_between_syllables
 justify_between_syllables = function(options)
-  local value = boolean_option(options, "justifybetweensyllables")
-  if value == nil then
-    value = boolean_option(options, "justifywithinwords")
-  end
-  return value
+  return boolean_option(options, "justifybetweensyllables")
 end
 local dimensions_key = gabc_util.dimensions_key
 local targetlines_bounds_options
@@ -856,7 +845,10 @@ prepare_engine = function(source, width, options, base_dir, dimensions)
     lyricWidthScale = lyric_width_scale,
     lyricLetterSpacing = lyric_letter_spacing,
     targetlines_start_scale = number_option(options, "targetlinesscale", nil),
-    annotationScale = annotation_scale
+    annotationScale = annotation_scale,
+    dropCapImageScale = scale_option(options),
+    dropCapImageX = offset_option(options, "initialxoffset"),
+    dropCapImageY = offset_option(options, "initialyoffset")
   }
   local rubric_italics = boolean_option(options, "rubricitalics")
   if rubric_italics ~= nil then
@@ -902,11 +894,6 @@ local engrave
 engrave = function(source, width, options, base_dir, dimensions, renderer)
   local render_options, engrave_svg, pad, image
   source, render_options, engrave_svg, pad, image = prepare_engine(source, width, options, base_dir, dimensions)
-  dropcap_overlay.configure({
-    scale = scale_option(options),
-    x = offset_option(options, "initialxoffset"),
-    y = offset_option(options, "initialyoffset")
-  })
   local svg, lines, err = nil, nil, nil
   local target = tostring(option(options, "targetlines") or "")
   local lo = number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE)
@@ -943,9 +930,8 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
     end
   end
   local lyric_scale_used = gabc_engine.lyric_width_scale
-  local left_overflow = dropcap_overlay.left_overflow()
-  local dropcap_svg = dropcap_overlay.image_geometry()
-  dropcap_overlay.reset()
+  local left_overflow = gabc_engine.left_overflow
+  local dropcap_svg = gabc_engine.dropcap_geometry
   if not svg then
     return nil, err
   end
@@ -1002,13 +988,7 @@ survey_gabc = function(source, width, options, base_dir, dimensions)
   render_options.targetlines_survey = true
   render_options.survey_max_passes = number_option(options, "surveymaxpasses", SURVEY_MAX_PASSES)
   render_options.targetlines_min_scale, render_options.targetlines_max_scale = targetlines_bounds_options(options)
-  dropcap_overlay.configure({
-    scale = scale_option(options),
-    x = offset_option(options, "initialxoffset"),
-    y = offset_option(options, "initialyoffset")
-  })
   local series, passes = gabc_engine.line_counts(source, engrave_svg, render_options)
-  dropcap_overlay.reset()
   return series, passes
 end
 local ghostscript_pdf
@@ -1864,8 +1844,6 @@ the syllables of a word and around bars, spreading the whole line space over
 all usable gaps (each intra-word gap gets enough room for its hyphen;
 default false). \autodoc:parameter{maxextraspace} still bounds the average
 stretch used by \autodoc:parameter{greedystretchlimit}.
-\autodoc:parameter{justifywithinwords} is the deprecated former name of
-\autodoc:parameter{justifybetweensyllables}, still accepted.
 \autodoc:parameter{hyphenatewithinsyllables} allows a line break inside a
 syllable, with a hyphen, the neume staying with the right part of the word
 (default false).

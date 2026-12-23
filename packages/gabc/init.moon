@@ -27,10 +27,8 @@ gabc_engine = require "gabc_engine"
 gabc_sha1 = require "gabc_sha1"
 -- Named layout dimensions of the engine (exsurge/dimensions.moon).
 dimension_defs = require("exsurge.dimensions").defs
--- Position/size options of the image drop cap, applied to the vendored
--- engine at runtime (the submodule is never edited).
+-- The package's own modules are required by bare name (gabc_util, gabc_bars…).
 _G.package.path = root .. "/packages/gabc/?.lua;" .. _G.package.path
-dropcap_overlay = require "gabc_dropcap_overlay"
 engine_digest = require "gabc_engine_digest"
 gabc_async = require "gabc_async"
 gabc_bars = require "gabc_bars"
@@ -102,7 +100,6 @@ setting_declarations = {
    { "gabc.rubricitalics", "boolean", true, "Colour the rubrics (Ps., ij., Non repetitur.…) like <c> at engraving time" }
    { "gabc.rubricaltscale", "number or nil", nil, "Size of the above-staff annotations (<alt>) as a multiple of the lyric size; nil = unchanged" }
    { "gabc.justifybetweensyllables", "boolean", false, "Justify at every syllable gap and around bars, spreading the whole line space" }
-   { "gabc.justifywithinwords", "boolean or nil", nil, "Deprecated alias of gabc.justifybetweensyllables" }
    { "gabc.hyphenatewithinsyllables", "boolean", false, "Hyphenate inside a syllable when breaking a line: the neume stays with the right part of the word" }
    { "gabc.pagebreakpreference", "number", 1, "Page break preference after an important bar: 0 = none, 1 = -50 x (weight - 1)" }
    { "gabc.async", "boolean or nil", nil, "Engrave cache misses in a background pool (GABC_ASYNC=1 from the environment)" }
@@ -357,12 +354,8 @@ boolean_option = (options, name) ->
 -- Justification between syllables: every gap between the syllables of a word
 -- and around bars becomes elastic, and the whole line space is spread over
 -- all usable gaps (intra-word gaps first get enough room for their hyphen).
--- The canonical name is justifybetweensyllables; justifywithinwords stays
--- accepted as the deprecated former name of the same render option.
 justify_between_syllables = (options) ->
-   value = boolean_option options, "justifybetweensyllables"
-   value = boolean_option options, "justifywithinwords" if value == nil
-   value
+   boolean_option options, "justifybetweensyllables"
 
 dimensions_key = gabc_util.dimensions_key
 
@@ -637,6 +630,11 @@ prepare_engine = (source, width, options, base_dir, dimensions) ->
       targetlines_start_scale: number_option(options, "targetlinesscale", nil)
       -- Annotation above the drop cap: font-size factor (default 1).
       annotationScale: annotation_scale
+      -- Image drop cap: drawn scale and offsets, resolved once here (the
+      -- engine keeps the layout box and only moves the drawn image).
+      dropCapImageScale: scale_option options
+      dropCapImageX: offset_option options, "initialxoffset"
+      dropCapImageY: offset_option options, "initialyoffset"
    }
    -- Implicit rubrics ("Ps.", "T. P.", "ij."...): the engine colours them
    -- like <c> by default, so only an explicit value is forwarded.
@@ -648,7 +646,7 @@ prepare_engine = (source, width, options, base_dir, dimensions) ->
    greedy_stretch = boolean_option options, "greedystretchlimit"
    render_options.greedy_stretch_limit = greedy_stretch if greedy_stretch != nil
    -- Justification between syllables: off in the engine, so an explicit true
-   -- only (the deprecated justifywithinwords alias resolves to the same).
+   -- only.
    between_syllables = justify_between_syllables options
    render_options.justify_between_syllables = between_syllables if between_syllables != nil
    -- Césure intra-syllabe: off in the engine, so an explicit value only.
@@ -682,11 +680,6 @@ prepare_engine = (source, width, options, base_dir, dimensions) ->
 engrave = (source, width, options, base_dir, dimensions, renderer) ->
    source, render_options, engrave_svg, pad, image = prepare_engine(
       source, width, options, base_dir, dimensions)
-   dropcap_overlay.configure {
-      scale: scale_option(options)
-      x: offset_option(options, "initialxoffset")
-      y: offset_option(options, "initialyoffset")
-   }
    svg, lines, err = nil, nil, nil
    -- targetlines: the engine scales the lyrics only, within the bounds, to
    -- reach the preferred system count (below 1 condenses, above 1 expands).
@@ -729,9 +722,10 @@ engrave = (source, width, options, base_dir, dimensions, renderer) ->
    -- The scale the engine actually applied (after its bounds), for the PDF
    -- rewrite and the cache: targetlines may have changed it.
    lyric_scale_used = gabc_engine.lyric_width_scale
-   left_overflow = dropcap_overlay.left_overflow!
-   dropcap_svg = dropcap_overlay.image_geometry!
-   dropcap_overlay.reset!
+   -- Drawn drop cap of the last layout ({x, y, width, height}, nil without an
+   -- image) and its left overflow, reported by the engine.
+   left_overflow = gabc_engine.left_overflow
+   dropcap_svg = gabc_engine.dropcap_geometry
    if not svg
       return nil, err
    -- The svg package inserts the slice at the requested width: the slice is
@@ -808,13 +802,7 @@ survey_gabc = (source, width, options, base_dir, dimensions) ->
    render_options.targetlines_survey = true
    render_options.survey_max_passes = number_option options, "surveymaxpasses", SURVEY_MAX_PASSES
    render_options.targetlines_min_scale, render_options.targetlines_max_scale = targetlines_bounds_options options
-   dropcap_overlay.configure {
-      scale: scale_option(options)
-      x: offset_option(options, "initialxoffset")
-      y: offset_option(options, "initialyoffset")
-   }
    series, passes = gabc_engine.line_counts source, engrave_svg, render_options
-   dropcap_overlay.reset!
    series, passes
 
 -- One Ghostscript rewrite of a PDF into the flavour libtexpdf can embed.
@@ -1661,8 +1649,6 @@ the syllables of a word and around bars, spreading the whole line space over
 all usable gaps (each intra-word gap gets enough room for its hyphen;
 default false). \autodoc:parameter{maxextraspace} still bounds the average
 stretch used by \autodoc:parameter{greedystretchlimit}.
-\autodoc:parameter{justifywithinwords} is the deprecated former name of
-\autodoc:parameter{justifybetweensyllables}, still accepted.
 \autodoc:parameter{hyphenatewithinsyllables} allows a line break inside a
 syllable, with a hyphen, the neume staying with the right part of the word
 (default false).

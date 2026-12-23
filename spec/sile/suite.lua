@@ -340,6 +340,8 @@ with_stub_engine = function(fn, svg, lines, err)
   stub_calls = { }
   stub_surveys = { }
   engine.render = function(source, width, options)
+    engine.dropcap_geometry = nil
+    engine.left_overflow = 0
     local recorded = { }
     for name, value in pairs(options or { }) do
       recorded[name] = value
@@ -352,6 +354,8 @@ with_stub_engine = function(fn, svg, lines, err)
     return svg, lines, err
   end
   engine.line_counts = function(source, width, options)
+    engine.dropcap_geometry = nil
+    engine.left_overflow = 0
     local recorded = { }
     for name, value in pairs(options or { }) do
       recorded[name] = value
