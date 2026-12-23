@@ -18,7 +18,8 @@ TeX. Ce dépôt ne contient que l'intégration SILE ; le graveur est le sous-mod
     texte dans le PDF de Ghostscript, à longueur de flux constante.
   - `gabc_direct.moon` : rendu direct d'une tranche SVG par l'outputter de
     SILE (`renderer=direct`) : sélection de la fenêtre, police musicale
-    générée depuis les `<defs>`, dessin des paroles, des notes et des traits,
+    générée depuis les `<defs>`, dessin des paroles, des notes, des traits et
+    des images PNG (décodées dans le cache sous un nom tiré de leur contenu),
     cache d'une pièce. `init.moon` n'en garde que l'appel et le repli.
   - `gabc_options.moon` : helpers d'options SILE (settings, nombres,
     échelles, décalages, dimensions du moteur), SILE/SU lus à l'appel.

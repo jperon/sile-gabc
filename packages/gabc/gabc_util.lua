@@ -335,6 +335,25 @@ local PNG_CHANNELS = {
   [4] = 2,
   [6] = 4
 }
+local png_size
+png_size = function(data)
+  local chunks, err = png_chunks(data)
+  if not (chunks) then
+    return nil, err
+  end
+  local header = chunks.IHDR and chunks.IHDR[1]
+  if not header or #header < 13 then
+    return nil, "missing PNG header"
+  end
+  local width, height = u32(header, 1), u32(header, 5)
+  if not width or width == 0 or not height or height == 0 then
+    return nil, "empty PNG"
+  end
+  return {
+    width = width,
+    height = height
+  }
+end
 local png_mask_header
 png_mask_header = function(chunks)
   local header = chunks.IHDR and chunks.IHDR[1]
@@ -489,6 +508,37 @@ base64 = function(data)
     local c4 = n % 64
     out[#out + 1] = BASE64:sub(c1 + 1, c1 + 1) .. BASE64:sub(c2 + 1, c2 + 1)
     out[#out + 1] = (b and BASE64:sub(c3 + 1, c3 + 1) or "=") .. (c and BASE64:sub(c4 + 1, c4 + 1) or "=")
+  end
+  return table.concat(out)
+end
+local BASE64_VALUES = { }
+for index = 1, #BASE64 do
+  BASE64_VALUES[BASE64:sub(index, index)] = index - 1
+end
+local base64_decode
+base64_decode = function(text)
+  local data = tostring(text or ""):gsub("%s", "")
+  data = data:gsub("=+$", "")
+  local out = { }
+  local buffer, bits = 0, 0
+  for index = 1, #data do
+    local value = BASE64_VALUES[data:sub(index, index)]
+    if not (value) then
+      return nil, "invalid base64 character"
+    end
+    buffer = buffer * 64 + value
+    bits = bits + 6
+    if bits >= 8 then
+      bits = bits - 8
+      out[#out + 1] = string.char(math.floor(buffer / 2 ^ bits) % 256)
+      buffer = buffer % 2 ^ bits
+    end
+  end
+  if bits >= 6 then
+    return nil, "truncated base64"
+  end
+  if bits > 0 and buffer ~= 0 then
+    return nil, "non-zero base64 padding"
   end
   return table.concat(out)
 end
@@ -667,12 +717,14 @@ M.png_chunks = png_chunks
 M.paeth = paeth
 M.unfilter_png = unfilter_png
 M.png_sample = png_sample
+M.png_size = png_size
 M.scaled_sample = scaled_sample
 M.luminance = luminance
 M.sliding_filter = sliding_filter
 M.open_mask = open_mask
 M.decode_png_mask = decode_png_mask
 M.base64 = base64
+M.base64_decode = base64_decode
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
 M.for_each_system = for_each_system

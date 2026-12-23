@@ -6,10 +6,11 @@
 -- lyrics, drop cap text and annotation go through SILE's shaper (each face is
 -- written once in the whole document), and each musical glyph becomes a glyph
 -- of a music font generated from the slice's <defs> (each glyph program once,
--- drawn by its code). Staff lines, stems and bars are plain rules. A slice
--- outside the known SVG subset is left to the external renderer (with a
--- warning, except for a slice with an image: libtexpdf would re-encode it,
--- so the external renderer keeps the image as is, silently).
+-- drawn by its code). Staff lines, stems and bars are plain rules. A drop cap
+-- PNG is decoded once into the cache, under a name made from its content, and
+-- drawn by libtexpdf without loss (the external renderer recompresses it as
+-- JPEG). A slice outside the known SVG subset is left to the external
+-- renderer, with a warning.
 --
 -- The engine writes the whole piece in every slice and shows one system
 -- through its viewBox: one document is parsed per piece and each slice draws
@@ -28,6 +29,8 @@ file_exists = gabc_util.file_exists
 
 DIRECT_SCALE = 0.75 -- SVG user units (CSS px) to points: 96/72
 BLACK = gabc_svg.BLACK
+-- The only image form the SVG parser lets through (walk_image).
+IMAGE_URI = "data:image/png;base64,"
 
 music_store = nil
 music_store_directory = nil
@@ -202,6 +205,57 @@ draw_rect = (op, x0, y0) ->
       fmt(DIRECT_SCALE * (right - left)), fmt(DIRECT_SCALE * (bottom - top))
       "re f Q"
    }, " "
+
+-- The picture's box inside an <image> element, in SVG user units, with SVG's
+-- default preserveAspectRatio="xMidYMid meet": it keeps the PNG's own ratio
+-- (IHDR) and is centred in the element box, like rsvg. nil when the box or
+-- the PNG has no surface.
+image_box = (op) ->
+   return nil unless op.width > 0 and op.height > 0 and
+      op.image_width > 0 and op.image_height > 0
+   ratio = op.image_width / op.image_height
+   width, height = nil, nil
+   if ratio > op.width / op.height
+      width = op.width
+      height = width / ratio
+   else
+      height = op.height
+      width = height * ratio
+   {
+      x: op.x + (op.width - width) / 2
+      y: op.y + (op.height - height) / 2
+      width: width
+      height: height
+   }
+
+-- Draw one <image>: the PNG file prepared in the cache, at the slice's scale
+-- and offset. y is the top of the image in SILE's page frame (y down), as
+-- drawImage expects it.
+draw_image = (op, x0, y0) ->
+   box = image_box op
+   return unless box
+   cx = (x, y) -> op.ctm.a * x + op.ctm.c * y + op.ctm.e
+   cy = (x, y) -> op.ctm.b * x + op.ctm.d * y + op.ctm.f
+   points = {
+      { box.x, box.y }
+      { box.x + box.width, box.y }
+      { box.x, box.y + box.height }
+      { box.x + box.width, box.y + box.height }
+   }
+   left, top = math.huge, math.huge
+   right, bottom = -math.huge, -math.huge
+   for point in *points
+      px, py = cx(point[1], point[2]), cy(point[1], point[2])
+      left, right = math.min(left, px), math.max(right, px)
+      top, bottom = math.min(top, py), math.max(bottom, py)
+   -- Page 1, like the other drawImage calls of the package: only a PDF image
+   -- uses it to pick a page, a PNG has just one.
+   SILE.outputter\drawImage op.image_path,
+      x0 + DIRECT_SCALE * left,
+      y0 + DIRECT_SCALE * top,
+      DIRECT_SCALE * (right - left),
+      DIRECT_SCALE * (bottom - top),
+      1
 
 -- A CSS length ("18px", "0.22em", "12") in SVG user units.
 parse_css_length = (text, em) ->
@@ -501,6 +555,8 @@ draw_direct = (parsed, x0, y0, lyric_scale) ->
             draw_rect op, ox, oy
          when "text"
             draw_text op, ox, oy, lyric_scale
+         when "image"
+            draw_image op, ox, oy
          when "use"
             info = parsed.glyphs[op.id]
             continue if info.empty
@@ -594,6 +650,27 @@ prepare_slice = (key, svg, directory) ->
    slice_cache.put key, { :document, :reason }
    document, reason
 
+-- Decode the PNG of one <image> operation into the slice cache, once: the
+-- file is named after the image content, so the same picture always maps to
+-- the same file (libtexpdf then embeds it once), and an already written file
+-- is never rewritten. Records the file and intrinsic size on the operation.
+prepare_image = (op, directory) ->
+   return true if op.image_path
+   payload = op.href\sub #IMAGE_URI + 1
+   data, err = gabc_util.base64_decode payload
+   return nil, "unreadable image: " .. tostring(err) unless data
+   size, size_err = gabc_util.png_size data
+   return nil, "unreadable image: " .. tostring(size_err) unless size
+   path = directory .. "/image-" .. gabc_sha1(data) .. ".png"
+   unless file_exists path
+      written, write_err = atomic_write path, data
+      unless written
+         return nil, "cannot write image '" .. path .. "': " .. tostring(write_err)
+   op.image_path = path
+   op.image_width = size.width
+   op.image_height = size.height
+   true
+
 -- The operations one slice shows: its window of the piece, or nil and the
 -- reason of the fallback. `key` identifies the piece, shared by its slices.
 direct_slice = (svg, directory, key) ->
@@ -604,9 +681,9 @@ direct_slice = (svg, directory, key) ->
       return nil, "slice without width or height"
    ops = gabc_svg.select document, window.minx, window.miny, window.width, window.height
    for op in *ops
-      -- libtexpdf would re-encode the image: keep the external renderer's
-      -- compact one, silently.
-      return nil, "image" if op.kind == "image"
+      if op.kind == "image"
+         prepared, err = prepare_image op, directory
+         return nil, err unless prepared
    -- A missing glyph (gid 0) would be drawn as .notdef without a word: let
    -- the external renderer, which does font fallback, take the slice. The runs
    -- are shaped here and cached on the operation, so drawing them later costs
@@ -638,7 +715,11 @@ read_svg_header = (handle) ->
       return data if data\find "<svg[^>]*>"
    data
 
-insert_direct_system = (path, width, lyric_scale) ->
+-- `left` is the slice's left overflow (a drop cap drawn in the margin): the
+-- slice is that much wider than the space it occupies, so its drawing starts
+-- at cursor minus left while the box keeps the width.
+insert_direct_system = (path, width, lyric_scale, left) ->
+   left = left or 0
    handle = io.open path, "rb"
    return false unless handle
    -- Every slice -N.svg of one piece shares this key.
@@ -654,9 +735,7 @@ insert_direct_system = (path, width, lyric_scale) ->
    directory = (path\match "^(.*)/[^/]*$") or "."
    parsed, err = direct_slice svg, directory, key
    unless parsed
-      -- An image slice falls back silently: the external renderer keeps the
-      -- image's own compression.
-      if err and err != "image"
+      if err
          SU.warn "gabc: renderer=direct: " .. tostring(err) ..
             "; falling back to the external renderer"
       return false
@@ -668,7 +747,7 @@ insert_direct_system = (path, width, lyric_scale) ->
       outputYourself: (node, typesetter, _) ->
          cursor_x = typesetter.frame.state.cursorX\tonumber!
          cursor_y = typesetter.frame.state.cursorY\tonumber!
-         draw_direct parsed, cursor_x, cursor_y - height, lyric_scale
+         draw_direct parsed, cursor_x - left, cursor_y - height, lyric_scale
          typesetter.frame\advanceWritingDirection node.width
    }
    true
@@ -680,5 +759,10 @@ M.insert_system = insert_direct_system
 -- Le cache borné, exposé pour sa spec.
 M.SLICE_CACHE_SIZE = SLICE_CACHE_SIZE
 M.bounded_cache = bounded_cache
+
+-- Le décodage et le dessin d'une image, exposés pour leur spec.
+M.prepare_image = prepare_image
+M.image_box = image_box
+M.draw_image = draw_image
 
 M

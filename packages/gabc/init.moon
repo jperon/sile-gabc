@@ -973,7 +973,10 @@ insert_system = (path, width, renderer, left, dropcap, word_end, lyric_scale) ->
    left = left or 0
    direct_done = false
    if renderer == "direct"
-      direct_done = gabc_direct.insert_system path, width, lyric_scale
+      -- left: the slice was widened on the left for a drop cap overflowing
+      -- into the margin; the direct renderer shifts its drawing by it but
+      -- keeps occupying width only.
+      direct_done = gabc_direct.insert_system path, width, lyric_scale, left
       unless direct_done
          -- The SVG is outside the direct subset: convert it exactly like the
          -- default renderer (lyric condensation included) and embed the PDF.

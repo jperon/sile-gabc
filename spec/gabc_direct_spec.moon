@@ -1,11 +1,46 @@
--- gabc_direct : le cache borné des pièces préparées.
--- Lua pur, tourne sous LuaJIT nu (sans SILE).
+-- gabc_direct : le cache borné des pièces préparées, le décodage et le
+-- dessin d'une image. Lua pur, tourne sous LuaJIT nu (sans SILE).
 
 direct = require "gabc_direct"
+u = require "gabc_util"
+lfs = require "lfs"
 
 fill = (cache, count) ->
    for index = 1, count
       cache.put "pièce-" .. index, { index: index }
+
+image_directory = "tmp/spec-direct-image"
+
+read = (path) ->
+   handle = io.open path, "rb"
+   return nil unless handle
+   data = handle\read "*a"
+   handle\close!
+   data
+
+-- A PNG with only what the size reader needs: signature, IHDR, IEND (the
+-- chunk CRCs are ignored by the parser).
+be32 = (n) ->
+   string.char(
+      math.floor(n / 0x1000000) % 256,
+      math.floor(n / 0x10000) % 256,
+      math.floor(n / 0x100) % 256,
+      n % 256)
+
+chunk = (kind, payload) ->
+   be32(#payload) .. kind .. payload .. "\0\0\0\0"
+
+png_data = "\137PNG\r\n\26\n" ..
+   chunk("IHDR", be32(7) .. be32(5) .. string.char(8, 6, 0, 0, 0)) ..
+   chunk("IEND", "")
+
+image_op = ->
+   {
+      kind: "image"
+      href: "data:image/png;base64," .. u.base64 png_data
+      x: 0, y: 0, width: 10, height: 10
+      ctm: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
+   }
 
 describe "gabc_direct.bounded_cache", ->
    capacity = direct.SLICE_CACHE_SIZE
@@ -33,3 +68,139 @@ describe "gabc_direct.bounded_cache", ->
       assert.is_nil cache.get nil
       for index = 1, capacity
          assert.are.equal index, cache.get("pièce-" .. index).index
+
+describe "gabc_direct.prepare_image", ->
+   before_each ->
+      os.execute "mkdir -p " .. image_directory
+   after_each ->
+      os.execute "rm -rf " .. image_directory
+
+   it "décode le PNG une fois, sous un nom tiré de son contenu", ->
+      op = image_op!
+      assert.is_true direct.prepare_image op, image_directory
+      assert.are.equal 1, op.image_path\find(image_directory .. "/image-", 1, true)
+      assert.is_truthy op.image_path\match "image%-%x+%.png$"
+      assert.are.equal png_data, read op.image_path
+      assert.are.equal 7, op.image_width
+      assert.are.equal 5, op.image_height
+      -- The file exists: the same image is never rewritten.
+      handle = assert io.open op.image_path, "wb"
+      handle\write "sentinelle"
+      handle\close!
+      again = image_op!
+      assert.is_true direct.prepare_image again, image_directory
+      assert.are.equal op.image_path, again.image_path
+      assert.are.equal "sentinelle", read again.image_path
+
+   it "replie sur une erreur lisible pour un PNG illisible", ->
+      op = image_op!
+      op.href = "data:image/png;base64,!!!!"
+      prepared, err = direct.prepare_image op, image_directory
+      assert.is_nil prepared
+      assert.are.equal "unreadable image: invalid base64 character", err
+      op.href = "data:image/png;base64," .. u.base64 "hello"
+      prepared, err = direct.prepare_image op, image_directory
+      assert.is_nil prepared
+      assert.are.equal "unreadable image: not a PNG", err
+      assert.is_nil op.image_path
+
+   it "replie quand le cache n'est pas inscriptible", ->
+      op = image_op!
+      prepared, err = direct.prepare_image op, "tmp/spec-direct-absent"
+      assert.is_nil prepared
+      assert.is_truthy err\match "^cannot write image "
+
+describe "gabc_direct.image_box", ->
+   box_op = (width, height, image_width, image_height) -> {
+      x: 2, y: 3, width: width, height: height
+      image_width: image_width, image_height: image_height
+   }
+
+   it "garde la boîte quand les rapports coïncident", ->
+      assert.are.same { x: 2, y: 3, width: 40, height: 20 },
+         direct.image_box box_op 40, 20, 100, 50
+
+   it "centre l'image plus large que la boîte (meet, xMidYMid)", ->
+      -- 100x50 in 20x20: full width, half height, centred vertically.
+      box = direct.image_box box_op 20, 20, 100, 50
+      assert.near 2, box.x, 1e-12
+      assert.near 8, box.y, 1e-12
+      assert.near 20, box.width, 1e-12
+      assert.near 10, box.height, 1e-12
+
+   it "centre l'image plus étroite que la boîte", ->
+      -- 20x100 in 10x40: full height, fifth of the width, centred.
+      box = direct.image_box box_op 10, 40, 20, 100
+      assert.near 3, box.x, 1e-12
+      assert.near 3, box.y, 1e-12
+      assert.near 8, box.width, 1e-12
+      assert.near 40, box.height, 1e-12
+
+   it "ne dessine rien sans surface", ->
+      assert.is_nil direct.image_box box_op 0, 20, 100, 50
+      assert.is_nil direct.image_box box_op 20, 20, 0, 50
+
+describe "gabc_direct.draw_image", ->
+   it "dessine l'image à l'échelle et au décalage de la tranche", ->
+      calls = {}
+      real = _G.SILE
+      -- The method call passes the outputter as its first argument.
+      _G.SILE = { outputter: { drawImage: (_, ...) -> calls[#calls + 1] = { ... } } }
+      op = {
+         kind: "image", image_path: "img.png"
+         image_width: 10, image_height: 10
+         x: 2, y: 3, width: 10, height: 6
+         ctm: { a: 1, b: 0, c: 0, d: 1, e: 5, f: 7 }
+      }
+      direct.draw_image op, 100, 200
+      _G.SILE = real
+      assert.are.equal 1, #calls
+      source, x, y, width, height, page = unpack calls[1]
+      assert.are.equal "img.png", source
+      assert.are.equal 1, page
+      -- Meet: 6x6 centred in 10x6 at (4, 3); then translate (5, 7) and
+      -- scale 0.75, offset by the slice origin.
+      assert.near 106.75, x, 1e-9
+      assert.near 207.5, y, 1e-9
+      assert.near 4.5, width, 1e-9
+      assert.near 4.5, height, 1e-9
+
+describe "gabc_direct.insert_system", ->
+   state = {}
+
+   before_each ->
+      os.execute "mkdir -p tmp/spec-direct-slice"
+      handle = io.open "tmp/spec-direct-slice/slice-1.svg", "wb"
+      handle\write '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100"><g class="chantLine" transform="translate(10,20)"></g></svg>'
+      handle\close!
+      state.real_sile = _G.SILE
+      state.raws = {}
+      state.box, state.advanced = nil, nil
+      raws = state.raws
+      _G.SILE = {
+         types: { length: (value) -> { tonumber: -> value } }
+         typesetter: {
+            pushHbox: (_, box) -> state.box = box
+            frame: {
+               state: {
+                  cursorX: { tonumber: -> 100 }
+                  cursorY: { tonumber: -> 300 }
+               }
+               advanceWritingDirection: (_, width) -> state.advanced = width
+            }
+         }
+         outputter: { drawRaw: (_, raw) -> raws[#raws + 1] = raw }
+      }
+
+   after_each ->
+      _G.SILE = state.real_sile
+      os.execute "rm -rf tmp/spec-direct-slice"
+
+   it "décale le dessin du débord gauche sans élargir la boîte", ->
+      assert.is_true direct.insert_system "tmp/spec-direct-slice/slice-1.svg", 200, 1, 10
+      -- The box claims the frame width only, not width + left.
+      assert.are.equal 200, state.box.width\tonumber!
+      state.box.outputYourself state.box, _G.SILE.typesetter, nil
+      -- The clip starts at cursorX - left = 90, not at cursorX = 100.
+      assert.is_truthy state.raws[1]\match "^q 90%.000 "
+      assert.are.equal state.box.width, state.advanced

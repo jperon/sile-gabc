@@ -184,6 +184,22 @@ describe "gabc_util.png_chunks", ->
       assert.is_nil chunks.IDAT
       assert.is_truthy chunks.IEND
 
+describe "gabc_util.png_size", ->
+   it "reads the IHDR dimensions", ->
+      data = png(chunk("IHDR", ihdr(7, 5)), chunk("IEND", ""))
+      assert.are.same { width: 7, height: 5 }, u.png_size data
+
+   it "rejects a non-PNG, a missing header and an empty image", ->
+      size, err = u.png_size "hello"
+      assert.is_nil size
+      assert.are.equal "not a PNG", err
+      size, err = u.png_size png(chunk("IEND", ""))
+      assert.is_nil size
+      assert.are.equal "missing PNG header", err
+      size, err = u.png_size png(chunk("IHDR", ihdr(0, 5)))
+      assert.is_nil size
+      assert.are.equal "empty PNG", err
+
 describe "gabc_util.paeth", ->
    it "picks a, b or c by the smallest distance", ->
       assert.are.equal 1, u.paeth 1, 2, 3 -- p=0, pa=1
@@ -315,6 +331,35 @@ describe "gabc_util.base64", ->
       assert.are.equal "Zm9vYg==", u.base64 "foob"
       assert.are.equal "Zm9vYmE=", u.base64 "fooba"
       assert.are.equal "Zm9vYmFy", u.base64 "foobar"
+
+describe "gabc_util.base64_decode", ->
+   it "decodes the RFC 4648 vectors, padding or not", ->
+      assert.are.equal "", u.base64_decode ""
+      assert.are.equal "f", u.base64_decode "Zg=="
+      assert.are.equal "fo", u.base64_decode "Zm8="
+      assert.are.equal "foo", u.base64_decode "Zm9v"
+      assert.are.equal "foob", u.base64_decode "Zm9vYg=="
+      assert.are.equal "fooba", u.base64_decode "Zm9vYmE="
+      assert.are.equal "foobar", u.base64_decode "Zm9vYmFy"
+      assert.are.equal "foobar", u.base64_decode "Zm9v YmFy\n"
+
+   it "round-trips every byte value", ->
+      data = {}
+      for byte = 0, 255
+         data[#data + 1] = string.char byte
+      data = table.concat data
+      assert.are.equal data, u.base64_decode u.base64 data
+
+   it "reports a bad character, a truncated group and bad padding", ->
+      value, err = u.base64_decode "Zm9v!"
+      assert.is_nil value
+      assert.are.equal "invalid base64 character", err
+      value, err = u.base64_decode "Zm9vY"
+      assert.is_nil value
+      assert.are.equal "truncated base64", err
+      value, err = u.base64_decode "Zh=="
+      assert.is_nil value
+      assert.are.equal "non-zero base64 padding", err
 
 describe "gabc_util.pad_svg_right", ->
    it "widens the width and the viewBox on the right", ->

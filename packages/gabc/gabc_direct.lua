@@ -8,6 +8,7 @@ local atomic_write = gabc_util.atomic_write
 local file_exists = gabc_util.file_exists
 local DIRECT_SCALE = 0.75
 local BLACK = gabc_svg.BLACK
+local IMAGE_URI = "data:image/png;base64,"
 local music_store = nil
 local music_store_directory = nil
 local music_store_for
@@ -266,6 +267,69 @@ draw_rect = function(op, x0, y0)
     fmt(DIRECT_SCALE * (bottom - top)),
     "re f Q"
   }, " "))
+end
+local image_box
+image_box = function(op)
+  if not (op.width > 0 and op.height > 0 and op.image_width > 0 and op.image_height > 0) then
+    return nil
+  end
+  local ratio = op.image_width / op.image_height
+  local width, height = nil, nil
+  if ratio > op.width / op.height then
+    width = op.width
+    height = width / ratio
+  else
+    height = op.height
+    width = height * ratio
+  end
+  return {
+    x = op.x + (op.width - width) / 2,
+    y = op.y + (op.height - height) / 2,
+    width = width,
+    height = height
+  }
+end
+local draw_image
+draw_image = function(op, x0, y0)
+  local box = image_box(op)
+  if not (box) then
+    return 
+  end
+  local cx
+  cx = function(x, y)
+    return op.ctm.a * x + op.ctm.c * y + op.ctm.e
+  end
+  local cy
+  cy = function(x, y)
+    return op.ctm.b * x + op.ctm.d * y + op.ctm.f
+  end
+  local points = {
+    {
+      box.x,
+      box.y
+    },
+    {
+      box.x + box.width,
+      box.y
+    },
+    {
+      box.x,
+      box.y + box.height
+    },
+    {
+      box.x + box.width,
+      box.y + box.height
+    }
+  }
+  local left, top = math.huge, math.huge
+  local right, bottom = -math.huge, -math.huge
+  for _index_0 = 1, #points do
+    local point = points[_index_0]
+    local px, py = cx(point[1], point[2]), cy(point[1], point[2])
+    left, right = math.min(left, px), math.max(right, px)
+    top, bottom = math.min(top, py), math.max(bottom, py)
+  end
+  return SILE.outputter:drawImage(op.image_path, x0 + DIRECT_SCALE * left, y0 + DIRECT_SCALE * top, DIRECT_SCALE * (right - left), DIRECT_SCALE * (bottom - top), 1)
 end
 local parse_css_length
 parse_css_length = function(text, em)
@@ -670,6 +734,8 @@ draw_direct = function(parsed, x0, y0, lyric_scale)
         draw_rect(op, ox, oy)
       elseif "text" == _exp_0 then
         draw_text(op, ox, oy, lyric_scale)
+      elseif "image" == _exp_0 then
+        draw_image(op, ox, oy)
       elseif "use" == _exp_0 then
         local info = parsed.glyphs[op.id]
         if info.empty then
@@ -796,6 +862,32 @@ prepare_slice = function(key, svg, directory)
   })
   return document, reason
 end
+local prepare_image
+prepare_image = function(op, directory)
+  if op.image_path then
+    return true
+  end
+  local payload = op.href:sub(#IMAGE_URI + 1)
+  local data, err = gabc_util.base64_decode(payload)
+  if not (data) then
+    return nil, "unreadable image: " .. tostring(err)
+  end
+  local size, size_err = gabc_util.png_size(data)
+  if not (size) then
+    return nil, "unreadable image: " .. tostring(size_err)
+  end
+  local path = directory .. "/image-" .. gabc_sha1(data) .. ".png"
+  if not (file_exists(path)) then
+    local written, write_err = atomic_write(path, data)
+    if not (written) then
+      return nil, "cannot write image '" .. path .. "': " .. tostring(write_err)
+    end
+  end
+  op.image_path = path
+  op.image_width = size.width
+  op.image_height = size.height
+  return true
+end
 local direct_slice
 direct_slice = function(svg, directory, key)
   local document, reason = prepare_slice(key, svg, directory)
@@ -810,7 +902,10 @@ direct_slice = function(svg, directory, key)
   for _index_0 = 1, #ops do
     local op = ops[_index_0]
     if op.kind == "image" then
-      return nil, "image"
+      local prepared, err = prepare_image(op, directory)
+      if not (prepared) then
+        return nil, err
+      end
     end
   end
   for _index_0 = 1, #ops do
@@ -847,7 +942,8 @@ read_svg_header = function(handle)
   return data
 end
 local insert_direct_system
-insert_direct_system = function(path, width, lyric_scale)
+insert_direct_system = function(path, width, lyric_scale, left)
+  left = left or 0
   local handle = io.open(path, "rb")
   if not (handle) then
     return false
@@ -866,7 +962,7 @@ insert_direct_system = function(path, width, lyric_scale)
   local directory = (path:match("^(.*)/[^/]*$")) or "."
   local parsed, err = direct_slice(svg, directory, key)
   if not (parsed) then
-    if err and err ~= "image" then
+    if err then
       SU.warn("gabc: renderer=direct: " .. tostring(err) .. "; falling back to the external renderer")
     end
     return false
@@ -879,7 +975,7 @@ insert_direct_system = function(path, width, lyric_scale)
     outputYourself = function(node, typesetter, _)
       local cursor_x = typesetter.frame.state.cursorX:tonumber()
       local cursor_y = typesetter.frame.state.cursorY:tonumber()
-      draw_direct(parsed, cursor_x, cursor_y - height, lyric_scale)
+      draw_direct(parsed, cursor_x - left, cursor_y - height, lyric_scale)
       return typesetter.frame:advanceWritingDirection(node.width)
     end
   })
@@ -888,4 +984,7 @@ end
 M.insert_system = insert_direct_system
 M.SLICE_CACHE_SIZE = SLICE_CACHE_SIZE
 M.bounded_cache = bounded_cache
+M.prepare_image = prepare_image
+M.image_box = image_box
+M.draw_image = draw_image
 return M
