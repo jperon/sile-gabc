@@ -119,6 +119,95 @@ trim_tm = (line) ->
 -- Horizontal text scaling: Tz takes a percentage (96 = 96 %).
 scale_text = (scale) -> format_number(scale * 100) .. " Tz"
 
+-- Split a content stream into lines, the last one without a newline.
+split_lines = (content) ->
+   lines = {}
+   position = 1
+   while true
+      newline = content\find "\n", position, true
+      if newline
+         lines[#lines + 1] = content\sub position, newline - 1
+         position = newline + 1
+      else
+         lines[#lines + 1] = content\sub position
+         break
+   lines
+
+-- A colour line: the sentinel fill becomes black, scaled in its scope; any
+-- other colour ends the sentinel run.
+condense_color_line = (state, lines, index, line, rgb, scale, target) ->
+   unless is_target rgb, target
+      state.sentinel = false
+      return
+   replacement = "0 0 0 rg"
+   scope = state.scopes[#state.scopes]
+   if scope
+      -- The colour is set inside a q/Q scope: scale it there, Q restores the
+      -- state. The whole scope is a lyric line, colour changes inside it
+      -- included.
+      replacement = replacement .. " " .. scale_text(scale)
+      scope.lyric = true
+      scope.scaled = true
+   else
+      -- Outside a scope: the next q gets the scale.
+      state.pending = true
+   state.sentinel = true
+   state.delta = state.delta + #replacement - #line
+   lines[index] = replacement
+   state.color_line = state.color_line or index
+   state.changed = true
+
+-- A q: push a scope; a pending scale is written right after it.
+condense_open_scope = (state, lines, index, line, scale) ->
+   outer = state.scopes[#state.scopes]
+   lyric = state.pending or state.sentinel or (outer and outer.lyric) or false
+   scope = { sentinel: state.sentinel, lyric: lyric, scaled: false }
+   state.scopes[#state.scopes + 1] = scope
+   if state.pending
+      insertion = " " .. scale_text(scale)
+      lines[index] = line .. insertion
+      state.delta = state.delta + #insertion
+      scope.scaled = true
+      state.pending = false
+
+-- A Q: pop the scope and restore the sentinel run it was opened in.
+condense_close_scope = (state) ->
+   scope = table.remove state.scopes
+   state.sentinel = scope.sentinel if scope
+
+-- A text matrix outside a scaled scope: scale it when its run is a lyric one.
+condense_text_matrix = (state, lines, index, line, scale) ->
+   values = parse_tm line
+   scaled_scope = false
+   for scope in *state.scopes
+      scaled_scope = true if scope.scaled
+   top = state.scopes[#state.scopes]
+   if values and not scaled_scope and (state.pending or state.sentinel or (top and top.lyric))
+      replacement = scale_tm values, scale
+      state.delta = state.delta + #replacement - #line
+      lines[index] = replacement
+      state.tm_lines[#state.tm_lines + 1] = index
+      state.changed = true
+
+-- Restore the stream length: drop matrix fraction digits for an excess, pad
+-- the colour line for a shortfall. Returns whether the length is preserved.
+fix_stream_length = (state, lines) ->
+   if state.delta > 0
+      for index = #state.tm_lines, 1, -1
+         break if state.delta == 0
+         position = state.tm_lines[index]
+         while state.delta > 0
+            trimmed, removed = trim_tm lines[position]
+            break unless trimmed
+            lines[position] = trimmed
+            state.delta = state.delta - removed
+   if state.delta < 0 and state.color_line
+      lines[state.color_line] = lines[state.color_line] .. string.rep " ", -state.delta
+      state.delta = 0
+   -- No room left to keep the stream at its length: keep it untouched
+   -- rather than shift the xref of the PDF.
+   state.delta == 0
+
 -- Rewrite one content stream: replace the sentinel fill by black and scale
 -- the text drawn under it. A q/Q scope opened under the sentinel gets a Tz
 -- operator, so every glyph and advance inside is scaled while the text
@@ -131,90 +220,30 @@ scale_text = (scale) -> format_number(scale * 100) .. " Tz"
 -- replacement is longer. Returns the new content and whether it was changed;
 -- unchanged content is returned as is.
 condense_stream = (content, scale, target) ->
-   lines = {}
-   position = 1
-   while true
-      newline = content\find "\n", position, true
-      if newline
-         lines[#lines + 1] = content\sub position, newline - 1
-         position = newline + 1
-      else
-         lines[#lines + 1] = content\sub position
-         break
-   sentinel = false
-   pending = false
-   scopes = {}
-   delta = 0
-   color_line = nil
-   tm_lines = {}
-   changed = false
+   lines = split_lines content
+   state = {
+      sentinel: false
+      pending: false
+      scopes: {}
+      delta: 0
+      color_line: nil
+      tm_lines: {}
+      changed: false
+   }
    for index, line in ipairs lines
       rgb = parse_rgb line
       if rgb
-         if is_target rgb, target
-            replacement = "0 0 0 rg"
-            scope = scopes[#scopes]
-            if scope
-               -- The colour is set inside a q/Q scope: scale it there, Q
-               -- restores the state. The whole scope is a lyric line,
-               -- colour changes inside it included.
-               replacement = replacement .. " " .. scale_text(scale)
-               scope.lyric = true
-               scope.scaled = true
-            else
-               -- Outside a scope: the next q gets the scale.
-               pending = true
-            sentinel = true
-            delta = delta + #replacement - #line
-            lines[index] = replacement
-            color_line = color_line or index
-            changed = true
-         else
-            sentinel = false
+         condense_color_line state, lines, index, line, rgb, scale, target
          continue
       trimmed = line\match "^%s*(.-)%s*$"
       if trimmed == "q"
-         outer = scopes[#scopes]
-         lyric = pending or sentinel or (outer and outer.lyric) or false
-         scope = { sentinel: sentinel, lyric: lyric, scaled: false }
-         scopes[#scopes + 1] = scope
-         if pending
-            insertion = " " .. scale_text(scale)
-            lines[index] = line .. insertion
-            delta = delta + #insertion
-            scope.scaled = true
-            pending = false
+         condense_open_scope state, lines, index, line, scale
       elseif trimmed == "Q"
-         scope = table.remove scopes
-         sentinel = scope.sentinel if scope
+         condense_close_scope state
       else
-         values = parse_tm line
-         scaled_scope = false
-         for scope in *scopes
-            scaled_scope = true if scope.scaled
-         if values and not scaled_scope and
-             (pending or sentinel or (scopes[#scopes] and scopes[#scopes].lyric))
-            replacement = scale_tm values, scale
-            delta = delta + #replacement - #line
-            lines[index] = replacement
-            tm_lines[#tm_lines + 1] = index
-            changed = true
-   return content, false unless changed
-   if delta > 0
-      for index = #tm_lines, 1, -1
-         break if delta == 0
-         position = tm_lines[index]
-         while delta > 0
-            trimmed, removed = trim_tm lines[position]
-            break unless trimmed
-            lines[position] = trimmed
-            delta = delta - removed
-   if delta < 0 and color_line
-      lines[color_line] = lines[color_line] .. string.rep " ", -delta
-      delta = 0
-   -- No room left to keep the stream at its length: keep it untouched
-   -- rather than shift the xref of the PDF.
-   return content, false unless delta == 0
+         condense_text_matrix state, lines, index, line, scale
+   return content, false unless state.changed
+   return content, false unless fix_stream_length state, lines
    table.concat(lines, "\n"), true
 
 -- Condense the marked lyric runs of every content stream of `pdf`.

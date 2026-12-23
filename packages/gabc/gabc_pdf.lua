@@ -151,8 +151,8 @@ local scale_text
 scale_text = function(scale)
   return format_number(scale * 100) .. " Tz"
 end
-local condense_stream
-condense_stream = function(content, scale, target)
+local split_lines
+split_lines = function(content)
   local lines = { }
   local position = 1
   while true do
@@ -165,77 +165,126 @@ condense_stream = function(content, scale, target)
       break
     end
   end
-  local sentinel = false
-  local pending = false
-  local scopes = { }
-  local delta = 0
-  local color_line = nil
-  local tm_lines = { }
-  local changed = false
+  return lines
+end
+local condense_color_line
+condense_color_line = function(state, lines, index, line, rgb, scale, target)
+  if not (is_target(rgb, target)) then
+    state.sentinel = false
+    return 
+  end
+  local replacement = "0 0 0 rg"
+  local scope = state.scopes[#state.scopes]
+  if scope then
+    replacement = replacement .. " " .. scale_text(scale)
+    scope.lyric = true
+    scope.scaled = true
+  else
+    state.pending = true
+  end
+  state.sentinel = true
+  state.delta = state.delta + #replacement - #line
+  lines[index] = replacement
+  state.color_line = state.color_line or index
+  state.changed = true
+end
+local condense_open_scope
+condense_open_scope = function(state, lines, index, line, scale)
+  local outer = state.scopes[#state.scopes]
+  local lyric = state.pending or state.sentinel or (outer and outer.lyric) or false
+  local scope = {
+    sentinel = state.sentinel,
+    lyric = lyric,
+    scaled = false
+  }
+  state.scopes[#state.scopes + 1] = scope
+  if state.pending then
+    local insertion = " " .. scale_text(scale)
+    lines[index] = line .. insertion
+    state.delta = state.delta + #insertion
+    scope.scaled = true
+    state.pending = false
+  end
+end
+local condense_close_scope
+condense_close_scope = function(state)
+  local scope = table.remove(state.scopes)
+  if scope then
+    state.sentinel = scope.sentinel
+  end
+end
+local condense_text_matrix
+condense_text_matrix = function(state, lines, index, line, scale)
+  local values = parse_tm(line)
+  local scaled_scope = false
+  local _list_0 = state.scopes
+  for _index_0 = 1, #_list_0 do
+    local scope = _list_0[_index_0]
+    if scope.scaled then
+      scaled_scope = true
+    end
+  end
+  local top = state.scopes[#state.scopes]
+  if values and not scaled_scope and (state.pending or state.sentinel or (top and top.lyric)) then
+    local replacement = scale_tm(values, scale)
+    state.delta = state.delta + #replacement - #line
+    lines[index] = replacement
+    state.tm_lines[#state.tm_lines + 1] = index
+    state.changed = true
+  end
+end
+local fix_stream_length
+fix_stream_length = function(state, lines)
+  if state.delta > 0 then
+    for index = #state.tm_lines, 1, -1 do
+      if state.delta == 0 then
+        break
+      end
+      local position = state.tm_lines[index]
+      while state.delta > 0 do
+        local trimmed, removed = trim_tm(lines[position])
+        if not (trimmed) then
+          break
+        end
+        lines[position] = trimmed
+        state.delta = state.delta - removed
+      end
+    end
+  end
+  if state.delta < 0 and state.color_line then
+    lines[state.color_line] = lines[state.color_line] .. string.rep(" ", -state.delta)
+    state.delta = 0
+  end
+  return state.delta == 0
+end
+local condense_stream
+condense_stream = function(content, scale, target)
+  local lines = split_lines(content)
+  local state = {
+    sentinel = false,
+    pending = false,
+    scopes = { },
+    delta = 0,
+    color_line = nil,
+    tm_lines = { },
+    changed = false
+  }
   for index, line in ipairs(lines) do
     local _continue_0 = false
     repeat
       local rgb = parse_rgb(line)
       if rgb then
-        if is_target(rgb, target) then
-          local replacement = "0 0 0 rg"
-          local scope = scopes[#scopes]
-          if scope then
-            replacement = replacement .. " " .. scale_text(scale)
-            scope.lyric = true
-            scope.scaled = true
-          else
-            pending = true
-          end
-          sentinel = true
-          delta = delta + #replacement - #line
-          lines[index] = replacement
-          color_line = color_line or index
-          changed = true
-        else
-          sentinel = false
-        end
+        condense_color_line(state, lines, index, line, rgb, scale, target)
         _continue_0 = true
         break
       end
       local trimmed = line:match("^%s*(.-)%s*$")
       if trimmed == "q" then
-        local outer = scopes[#scopes]
-        local lyric = pending or sentinel or (outer and outer.lyric) or false
-        local scope = {
-          sentinel = sentinel,
-          lyric = lyric,
-          scaled = false
-        }
-        scopes[#scopes + 1] = scope
-        if pending then
-          local insertion = " " .. scale_text(scale)
-          lines[index] = line .. insertion
-          delta = delta + #insertion
-          scope.scaled = true
-          pending = false
-        end
+        condense_open_scope(state, lines, index, line, scale)
       elseif trimmed == "Q" then
-        local scope = table.remove(scopes)
-        if scope then
-          sentinel = scope.sentinel
-        end
+        condense_close_scope(state)
       else
-        local values = parse_tm(line)
-        local scaled_scope = false
-        for _index_0 = 1, #scopes do
-          local scope = scopes[_index_0]
-          if scope.scaled then
-            scaled_scope = true
-          end
-        end
-        if values and not scaled_scope and (pending or sentinel or (scopes[#scopes] and scopes[#scopes].lyric)) then
-          local replacement = scale_tm(values, scale)
-          delta = delta + #replacement - #line
-          lines[index] = replacement
-          tm_lines[#tm_lines + 1] = index
-          changed = true
-        end
+        condense_text_matrix(state, lines, index, line, scale)
       end
       _continue_0 = true
     until true
@@ -243,30 +292,10 @@ condense_stream = function(content, scale, target)
       break
     end
   end
-  if not (changed) then
+  if not (state.changed) then
     return content, false
   end
-  if delta > 0 then
-    for index = #tm_lines, 1, -1 do
-      if delta == 0 then
-        break
-      end
-      position = tm_lines[index]
-      while delta > 0 do
-        local trimmed, removed = trim_tm(lines[position])
-        if not (trimmed) then
-          break
-        end
-        lines[position] = trimmed
-        delta = delta - removed
-      end
-    end
-  end
-  if delta < 0 and color_line then
-    lines[color_line] = lines[color_line] .. string.rep(" ", -delta)
-    delta = 0
-  end
-  if not (delta == 0) then
+  if not (fix_stream_length(state, lines)) then
     return content, false
   end
   return table.concat(lines, "\n"), true
