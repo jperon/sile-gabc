@@ -956,6 +956,24 @@ local walk_line
 walk_line = function(context, node, here)
   local x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
   local x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
+  local stroke_width = tonumber(node.attrs["stroke-width"]) or 1
+  local half = stroke_width / 2
+  local box = M.bounds_of_points({
+    {
+      x1,
+      y1
+    },
+    {
+      x2,
+      y2
+    }
+  })
+  box = {
+    x0 = box.x0 - half,
+    y0 = box.y0 - half,
+    x1 = box.x1 + half,
+    y1 = box.y1 + half
+  }
   return add_operation(context, {
     kind = "line",
     x1 = x1,
@@ -963,18 +981,9 @@ walk_line = function(context, node, here)
     x2 = x2,
     y2 = y2,
     stroke = node.attrs.stroke or "black",
-    stroke_width = tonumber(node.attrs["stroke-width"]) or 1,
+    stroke_width = stroke_width,
     ctm = here,
-    bounds = M.transform_bounds(here, M.bounds_of_points({
-      {
-        x1,
-        y1
-      },
-      {
-        x2,
-        y2
-      }
-    }))
+    bounds = M.transform_bounds(here, box)
   })
 end
 local walk_image
@@ -1147,15 +1156,38 @@ M.viewbox = function(source)
     height = height or 0
   }
 end
+local EDGE_TOLERANCE = 0.05
+local horizontal_intersect
+horizontal_intersect = function(bounds, left, right)
+  return bounds.x1 >= left and bounds.x0 <= right
+end
+local vertical_penetrates
+vertical_penetrates = function(bounds, top, bottom)
+  if bounds.y0 == bounds.y1 then
+    return bounds.y0 >= top and bounds.y0 <= bottom
+  else
+    return math.min(bounds.y1, bottom) - math.max(bounds.y0, top) > EDGE_TOLERANCE
+  end
+end
 M.select = function(document, minx, miny, width, height, margin)
   margin = margin or 8
-  local left, top = minx - margin, miny - margin
-  local right, bottom = minx + width + margin, miny + height + margin
+  local left, right = minx - margin, minx + width + margin
+  local top, bottom = miny, miny + height
+  if height <= 0 then
+    top, bottom = miny - margin, miny + margin
+  end
   local selected = { }
   local _list_1 = document.ops
   for _index_0 = 1, #_list_1 do
     local op = _list_1[_index_0]
-    if not op.bounds or M.bounds_intersect(op.bounds, left, top, right, bottom) then
+    local bounds = op.bounds
+    if not bounds then
+      selected[#selected + 1] = op
+    elseif op.kind == "text" then
+      if M.bounds_intersect(bounds, left, miny - margin, right, miny + height + margin) then
+        selected[#selected + 1] = op
+      end
+    elseif horizontal_intersect(bounds, left, right) and vertical_penetrates(bounds, top, bottom) then
       selected[#selected + 1] = op
     end
   end

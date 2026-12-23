@@ -216,6 +216,37 @@ describe "gabc_svg.select", ->
       parsed = assert read_slice source
       assert.are.equal 1, #parsed.ops
 
+   it "leaves a note touching the window bottom to the next slice", ->
+      -- the glyph spans y 10..20: its top only touches the end of the first slice
+      glyph = '<defs><g id="N"><path d="M1 10 L5 10 L5 20 L1 20 Z"/></g></defs>' ..
+         '<use xlink:href="#N"/>'
+      first = assert read_slice '<svg width="100" height="10" viewBox="0 0 100 10">' .. glyph .. '</svg>'
+      assert.are.equal 0, #first.ops
+      second = assert read_slice '<svg width="100" height="10" viewBox="0 10 100 10">' .. glyph .. '</svg>'
+      assert.are.equal 1, #second.ops
+      assert.are.equal "use", second.ops[1].kind
+
+   it "leaves a rect touching the window top to the previous slice", ->
+      source = '<svg width="100" height="10" viewBox="0 0 100 10">' ..
+         '<rect x="1" y="-5" width="5" height="5"/></svg>'
+      parsed = assert read_slice source
+      assert.are.equal 0, #parsed.ops
+
+   it "keeps a line whose stroke width reaches into the window", ->
+      -- the segment sits at y=10.4, outside; half of its 1-wide stroke enters
+      source = '<svg width="100" height="10" viewBox="0 0 100 10">' ..
+         '<line x1="1" y1="10.4" x2="50" y2="10.4" stroke-width="1"/></svg>'
+      parsed = assert read_slice source
+      assert.are.equal 1, #parsed.ops
+      assert.are.equal "line", parsed.ops[1].kind
+
+   it "keeps an element straddling a window edge in both slices", ->
+      rect = '<rect x="1" y="5" width="5" height="10"/>'
+      first = assert read_slice '<svg width="100" height="10" viewBox="0 0 100 10">' .. rect .. '</svg>'
+      second = assert read_slice '<svg width="100" height="10" viewBox="0 4 100 10">' .. rect .. '</svg>'
+      assert.are.equal 1, #first.ops
+      assert.are.equal 1, #second.ops
+
    it "reads the viewBox window", ->
       window = svg.viewbox '<svg width="400" height="65" viewBox="0 120 400 65">'
       assert.are.equal 0, window.minx

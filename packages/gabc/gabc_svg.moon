@@ -656,16 +656,22 @@ walk_rect = (context, node, here) ->
       bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
    }
 
--- <line>: one stroked segment.
+-- <line>: one stroked segment. Its box includes half the stroke width, in the
+-- element's own units and then scaled by the ctm, so that a staff line whose
+-- ink only reaches into a slice is not lost.
 walk_line = (context, node, here) ->
    x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
    x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
+   stroke_width = tonumber(node.attrs["stroke-width"]) or 1
+   half = stroke_width / 2
+   box = M.bounds_of_points { { x1, y1 }, { x2, y2 } }
+   box = { x0: box.x0 - half, y0: box.y0 - half, x1: box.x1 + half, y1: box.y1 + half }
    add_operation context, {
       kind: "line", x1: x1, y1: y1, x2: x2, y2: y2
       stroke: node.attrs.stroke or "black"
-      stroke_width: tonumber(node.attrs["stroke-width"]) or 1
+      stroke_width: stroke_width
       ctm: here
-      bounds: M.transform_bounds here, M.bounds_of_points { { x1, y1 }, { x2, y2 } }
+      bounds: M.transform_bounds here, box
    }
 
 -- <image>: only a PNG data URI can be drawn directly.
@@ -807,16 +813,47 @@ M.viewbox = (source) ->
    height = height or tonumber(head\match 'height="([%d%.]+)"')
    { minx: minx, miny: miny, width: width or 0, height: height or 0 }
 
+-- A box that only touches a slice edge, up to this tolerance (SVG units),
+-- belongs to the neighbouring slice. The engine writes the whole score into
+-- every slice and clips by viewBox, and the boundary is exactly the top of the
+-- next system's highest note: drawn by both slices, it can leave a one-pixel
+-- sliver at the page edge in some PDF viewers.
+EDGE_TOLERANCE = 0.05
+
+-- Whether a box reaches the [left, right] span horizontally.
+horizontal_intersect = (bounds, left, right) ->
+   bounds.x1 >= left and bounds.x0 <= right
+
+-- Whether a box enters [top, bottom] vertically by more than EDGE_TOLERANCE.
+-- A flat box inside the window has no penetration but is kept.
+vertical_penetrates = (bounds, top, bottom) ->
+   if bounds.y0 == bounds.y1
+      bounds.y0 >= top and bounds.y0 <= bottom
+   else
+      math.min(bounds.y1, bottom) - math.max(bounds.y0, top) > EDGE_TOLERANCE
+
 -- The operations touching a window, in document order. An element whose box
 -- does not reach the window (with a margin for what straddles it) is left
--- out: the engine's slices all hold the whole score.
+-- out: the engine's slices all hold the whole score. Exact boxes (glyphs,
+-- paths, rects, lines, images) must penetrate the window vertically beyond
+-- EDGE_TOLERANCE; text keeps the wider margin because its box is approximate.
 M.select = (document, minx, miny, width, height, margin) ->
    margin = margin or 8
-   left, top = minx - margin, miny - margin
-   right, bottom = minx + width + margin, miny + height + margin
+   left, right = minx - margin, minx + width + margin
+   -- A window without height (an SVG with no viewBox or dimensions) draws no
+   -- slice boundary: keep the margin rule there.
+   top, bottom = miny, miny + height
+   if height <= 0
+      top, bottom = miny - margin, miny + margin
    selected = {}
    for op in *document.ops
-      if not op.bounds or M.bounds_intersect(op.bounds, left, top, right, bottom)
+      bounds = op.bounds
+      if not bounds
+         selected[#selected + 1] = op
+      elseif op.kind == "text"
+         if M.bounds_intersect bounds, left, miny - margin, right, miny + height + margin
+            selected[#selected + 1] = op
+      elseif horizontal_intersect(bounds, left, right) and vertical_penetrates(bounds, top, bottom)
          selected[#selected + 1] = op
    selected
 
