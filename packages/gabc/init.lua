@@ -941,10 +941,8 @@ prepare_engine = function(source, width, options, base_dir, dimensions)
   local pad = width_svg - engrave_svg
   return source, render_options, engrave_svg, pad, image
 end
-local engrave
-engrave = function(source, width, options, base_dir, dimensions, renderer)
-  local render_options, engrave_svg, pad, image
-  source, render_options, engrave_svg, pad, image = prepare_engine(source, width, options, base_dir, dimensions)
+local engrave_targets
+engrave_targets = function(source, engrave_svg, render_options, options)
   local svg, lines, err = nil, nil, nil
   local target = tostring(option(options, "targetlines") or "")
   local lo = number_option(options, "targetlinesminscale", TARGETLINES_MIN_SCALE)
@@ -980,6 +978,54 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
       svg, lines, err = gabc_engine.render(source, engrave_svg, render_options)
     end
   end
+  return svg, lines, err
+end
+local engrave_geometry
+engrave_geometry = function(svg, lines, source, options, dropcap_svg)
+  local _, height = gabc_engine.parse_size(svg)
+  local bounds = gabc_engine.system_bounds(lines, height)
+  local bars = gabc_bars.ending_bars(svg)
+  local words = gabc_util.ending_words(svg)
+  local extent = gabc_util.dropcap_extent(svg, dropcap_svg)
+  local lettrine_systems = gabc_util.dropcap_systemes(bounds, extent, (drop_cap_lines(options, source)))
+  local merge = math.min(lettrine_systems, #bounds)
+  return bounds, bars, words, lettrine_systems, merge
+end
+local cut_system
+cut_system = function(svg, bounds, index, merge, pad)
+  local last = index == 1 and merge or index
+  local slice = pad_svg_right(gabc_engine.svg_for_page(svg, bounds[index][1], bounds[last][2]), pad)
+  return last, slice
+end
+local place_first_slice
+place_first_slice = function(slice, renderer, width, left_overflow, dropcap_svg)
+  local image_page = nil
+  if renderer == "sile" then
+    local image_svg = nil
+    slice, image_svg = extract_dropcap_image(slice, dropcap_svg)
+    local head = slice:match("<svg[^>]*>")
+    local view_width = head and tonumber(head:match('width="([%d%.]+)"'))
+    local view_height = head and tonumber(head:match('height="([%d%.]+)"'))
+    if image_svg and view_width and view_width > 0 and view_height then
+      local scale = width / view_width
+      image_page = {
+        x = image_svg.x * scale,
+        y = image_svg.y * scale,
+        width = image_svg.width * scale,
+        height = image_svg.height * scale,
+        system_height = view_height * scale
+      }
+    end
+  else
+    slice = pad_svg_left(slice, left_overflow)
+  end
+  return slice, image_page
+end
+local engrave
+engrave = function(source, width, options, base_dir, dimensions, renderer)
+  local render_options, engrave_svg, pad, image
+  source, render_options, engrave_svg, pad, image = prepare_engine(source, width, options, base_dir, dimensions)
+  local svg, lines, err = engrave_targets(source, engrave_svg, render_options, options)
   local lyric_scale_used = gabc_engine.lyric_width_scale
   local left_overflow = gabc_engine.left_overflow
   local dropcap_svg = gabc_engine.dropcap_geometry
@@ -989,41 +1035,16 @@ engrave = function(source, width, options, base_dir, dimensions, renderer)
   if renderer == "sile" then
     left_overflow = 0
   end
-  local _, height = gabc_engine.parse_size(svg)
-  local bounds = gabc_engine.system_bounds(lines, height)
-  local bars = gabc_bars.ending_bars(svg)
-  local words = gabc_util.ending_words(svg)
-  local extent = gabc_util.dropcap_extent(svg, dropcap_svg)
-  local lettrine_systems = gabc_util.dropcap_systemes(bounds, extent, (drop_cap_lines(options, source)))
-  local merge = math.min(lettrine_systems, #bounds)
+  local bounds, bars, words, lettrine_systems, merge = engrave_geometry(svg, lines, source, options, dropcap_svg)
   local slices = { }
   local slice_bars = { }
   local slice_words = { }
   local image_page = nil
   local index = 1
   while index <= #bounds do
-    local last = index == 1 and merge or index
-    local slice = pad_svg_right(gabc_engine.svg_for_page(svg, bounds[index][1], bounds[last][2]), pad)
+    local last, slice = cut_system(svg, bounds, index, merge, pad)
     if index == 1 then
-      if renderer == "sile" then
-        local image_svg = nil
-        slice, image_svg = extract_dropcap_image(slice, dropcap_svg)
-        local head = slice:match("<svg[^>]*>")
-        local view_width = head and tonumber(head:match('width="([%d%.]+)"'))
-        local view_height = head and tonumber(head:match('height="([%d%.]+)"'))
-        if image_svg and view_width and view_width > 0 and view_height then
-          local scale = width / view_width
-          image_page = {
-            x = image_svg.x * scale,
-            y = image_svg.y * scale,
-            width = image_svg.width * scale,
-            height = image_svg.height * scale,
-            system_height = view_height * scale
-          }
-        end
-      else
-        slice = pad_svg_left(slice, left_overflow)
-      end
+      slice, image_page = place_first_slice(slice, renderer, width, left_overflow, dropcap_svg)
     end
     slices[#slices + 1] = slice
     slice_bars[#slice_bars + 1] = bars[last] or ""
@@ -1457,87 +1478,114 @@ cache_key = function(options, source, width, dimensions, base_dir)
   local key = gabc_sha1(table.concat(parts, "\0"))
   return key
 end
-local read_manifest
-read_manifest = function(manifest, directory, key, extension)
+local manifest_fields
+manifest_fields = function(manifest)
+  if not (manifest and file_exists(manifest)) then
+    return nil
+  end
+  local handle = io.open(manifest, "r")
+  local content = handle and handle:read("*a" or "")
+  if handle then
+    handle:close()
+  end
+  local fields = { }
+  for field in content:gmatch("%S+") do
+    fields[#fields + 1] = field
+  end
+  return fields
+end
+local manifest_systems
+manifest_systems = function(count, directory, key, extension)
   local systems = { }
-  local left_offsets = { }
-  local image_pages = { }
-  local bars = { }
-  local words = { }
-  local lyric_scale_used = nil
-  local targetlines_achieved_used = false
-  local lettrine_systems_used = nil
-  local lettrine_merge_used = nil
-  if manifest and file_exists(manifest) then
-    local handle = io.open(manifest, "r")
-    local content = handle and handle:read("*a" or "")
-    if handle then
-      handle:close()
+  for index = 1, count do
+    local path = directory .. "/" .. key .. "-" .. index .. extension
+    if not (file_exists(path)) then
+      return nil
     end
-    local fields = { }
-    for field in content:gmatch("%S+") do
-      fields[#fields + 1] = field
-    end
-    local cursor = 0
-    local next_field
-    next_field = function()
-      cursor = cursor + 1
-      return fields[cursor]
-    end
-    local count = tonumber(next_field())
-    local left = tonumber(next_field()) or 0
-    local complete = count and count > 0
-    for index = 1, count or 0 do
-      local path = directory .. "/" .. key .. "-" .. index .. extension
-      if not file_exists(path) then
-        complete = false
-        break
-      end
-      systems[index] = path
-    end
-    if complete then
-      left_offsets[1] = left
-      local image_height = tonumber(fields[cursor + 1])
-      if image_height then
-        cursor = cursor + 1
-        image_pages[1] = {
-          system_height = image_height,
-          x = tonumber(next_field()) or 0,
-          y = tonumber(next_field()) or 0,
-          width = tonumber(next_field()) or 0,
-          height = tonumber(next_field()) or 0
-        }
-      end
-      for index = 1, count do
-        local name = next_field()
-        if name and name ~= "-" then
-          bars[index] = name
-        end
-      end
-      lyric_scale_used = tonumber(next_field())
-      targetlines_achieved_used = tonumber(next_field()) == 1
-      for index = 1, count do
-        local flag = next_field()
-        if flag then
-          words[index] = flag == "1"
-        end
-      end
-      lettrine_systems_used = tonumber(next_field())
-      lettrine_merge_used = tonumber(next_field())
-    else
-      systems = { }
+    systems[index] = path
+  end
+  return systems
+end
+local manifest_metadata
+manifest_metadata = function(fields, cursor, count)
+  local metadata = {
+    image_pages = { },
+    bars = { },
+    words = { }
+  }
+  local next_field
+  next_field = function()
+    cursor = cursor + 1
+    return fields[cursor]
+  end
+  local image_height = tonumber(fields[cursor + 1])
+  if image_height then
+    cursor = cursor + 1
+    metadata.image_pages[1] = {
+      system_height = image_height,
+      x = tonumber(next_field()) or 0,
+      y = tonumber(next_field()) or 0,
+      width = tonumber(next_field()) or 0,
+      height = tonumber(next_field()) or 0
+    }
+  end
+  for index = 1, count do
+    local name = next_field()
+    if name and name ~= "-" then
+      metadata.bars[index] = name
     end
   end
+  metadata.lyric_scale = tonumber(next_field())
+  metadata.targetlines_achieved = tonumber(next_field()) == 1
+  for index = 1, count do
+    local flag = next_field()
+    if flag then
+      metadata.words[index] = flag == "1"
+    end
+  end
+  metadata.lettrine_systems = tonumber(next_field())
+  metadata.lettrine_merge = tonumber(next_field())
+  return metadata
+end
+local empty_manifest
+empty_manifest = function()
+  return {
+    systems = { },
+    left_offsets = { },
+    image_pages = { },
+    bars = { },
+    words = { },
+    lyric_scale = nil,
+    targetlines_achieved = false,
+    lettrine_systems = nil,
+    lettrine_merge = nil
+  }
+end
+local read_manifest
+read_manifest = function(manifest, directory, key, extension)
+  local fields = manifest_fields(manifest)
+  if not (fields) then
+    return empty_manifest()
+  end
+  local count = tonumber(fields[1])
+  local left = tonumber(fields[2]) or 0
+  local systems = count and count > 0 and manifest_systems(count, directory, key, extension)
+  if not (systems) then
+    return empty_manifest()
+  end
+  local metadata = manifest_metadata(fields, 2, count)
   return {
     systems = systems,
-    left_offsets = left_offsets,
-    image_pages = image_pages,
-    bars = bars,
-    words = words,
-    lyric_scale = lyric_scale_used,
-    targetlines_achieved = targetlines_achieved_used,
-    lettrine_systems = lettrine_systems_used,
-    lettrine_merge = lettrine_merge_used
+    left_offsets = {
+      left
+    },
+    image_pages = metadata.image_pages,
+    bars = metadata.bars,
+    words = metadata.words,
+    lyric_scale = metadata.lyric_scale,
+    targetlines_achieved = metadata.targetlines_achieved,
+    lettrine_systems = metadata.lettrine_systems,
+    lettrine_merge = metadata.lettrine_merge
   }
 end
 local rewrite_slice
