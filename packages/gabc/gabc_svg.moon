@@ -382,6 +382,77 @@ parse_color = (text) ->
 M.parse_color = parse_color
 M.BLACK = BLACK
 
+-- Position after a comment or a declaration ("<?" ... "?>") starting at
+-- `lt`, nil when the markup is neither, or nil and an error message when it
+-- is unterminated.
+skip_markup = (source, lt, second) ->
+   if second == 33 and source\byte(lt + 2) == 45 and source\byte(lt + 3) == 45
+      -- "<!--"
+      closing = source\find "-->", lt + 4, true
+      return nil, "unterminated comment" unless closing
+      return closing + 3
+   if second == 63
+      -- "<?"
+      closing = source\find "?>", lt + 2, true
+      return nil, "unterminated declaration" unless closing
+      return closing + 2
+   nil
+
+-- End of the tag starting at `lt`, hopping from one delimiter to the next and
+-- skipping quoted values (their '>' is not the end of the tag). nil and an
+-- error message when the tag is unterminated.
+tag_end = (source, lt) ->
+   gt = nil
+   scan = lt + 1
+   while not gt
+      found = source\find "[\"'>]", scan
+      return nil, "unterminated tag" unless found
+      char = source\sub found, found
+      if char == ">"
+         gt = found
+      else
+         closing = source\find char, found + 1, true
+         return nil, "unterminated tag" unless closing
+         scan = closing + 1
+   gt
+
+-- Attributes of a tag body into node.attrs. Double-quoted values first; a
+-- single-quoted attribute needs an apostrophe: without one the second
+-- pattern could only fail, one attempt per byte of the tag.
+parse_attrs = (node, rest) ->
+   for name, value in rest\gmatch '([%w:_%-]+)%s*=%s*"([^"]*)"'
+      node.attrs[name] = M.decode_entities value
+   if rest\find "'", 1, true
+      for name, value in rest\gmatch "([%w:_%-]+)%s*=%s*'([^']*)'"
+         node.attrs[name] = M.decode_entities value
+
+-- One opening tag ("name attr=...") into a node, and whether it self-closes.
+parse_tag = (raw) ->
+   self_closing = raw\sub(-1) == "/"
+   raw = raw\sub(1, -2) if self_closing
+   tag, rest = raw\match "^%s*([^%s]+)(.*)$"
+   node = { tag: tag, attrs: {}, children: {}, text: "" }
+   parse_attrs node, rest
+   node, self_closing
+
+-- Append a text piece to the element being read.
+append_text = (node, piece) ->
+   return if piece == ""
+   if node.text == ""
+      node.text = piece
+   else
+      node.text = node.text .. piece
+
+-- Close the element named by a closing tag: the new current node and depth,
+-- or nil and the error when it does not match the open element.
+close_element = (stack, depth, current, raw) ->
+   name = raw\match "^/%s*([^%s]+)"
+   unless current and current.tag == name
+      return nil, nil, "mismatched closing tag " .. raw
+   stack[depth] = nil
+   depth -= 1
+   stack[depth], depth
+
 M.parse_xml = (source) ->
    root = nil
    stack = {}
@@ -389,66 +460,28 @@ M.parse_xml = (source) ->
    current = nil
    position = 1
    length = #source
-   append_text = (piece) ->
-      return if piece == ""
-      if current.text == ""
-         current.text = piece
-      else
-         current.text = current.text .. piece
    while position <= length
       lt = source\find "<", position, true
       if not lt
          if current
-            append_text M.decode_entities(source\sub(position))
+            append_text current, M.decode_entities(source\sub(position))
          break
       if lt > position and current
-         append_text M.decode_entities(source\sub(position, lt - 1))
+         append_text current, M.decode_entities(source\sub(position, lt - 1))
       second = source\byte lt + 1
-      if second == 33 and source\byte(lt + 2) == 45 and source\byte(lt + 3) == 45
-         -- "<!--"
-         closing = source\find "-->", lt + 4, true
-         return nil, "unterminated comment" unless closing
-         position = closing + 3
+      skipped, skip_err = skip_markup source, lt, second
+      return nil, skip_err if skip_err
+      if skipped
+         position = skipped
          continue
-      if second == 63
-         -- "<?"
-         closing = source\find "?>", lt + 2, true
-         return nil, "unterminated declaration" unless closing
-         position = closing + 2
-         continue
-      -- Find the closing '>', hopping from one delimiter to the next and
-      -- skipping quoted values (their '>' is not the end of the tag).
-      gt = nil
-      scan = lt + 1
-      while not gt
-         found = source\find "[\"'>]", scan
-         return nil, "unterminated tag" unless found
-         char = source\sub found, found
-         if char == ">"
-            gt = found
-         else
-            closing = source\find char, found + 1, true
-            return nil, "unterminated tag" unless closing
-            scan = closing + 1
+      gt, tag_err = tag_end source, lt
+      return nil, tag_err unless gt
       raw = source\sub lt + 1, gt - 1
       if raw\sub(1, 1) == "/"
-         unless current and current.tag == raw\match "^/%s*([^%s]+)"
-            return nil, "mismatched closing tag " .. raw
-         stack[depth] = nil
-         depth -= 1
-         current = stack[depth]
+         current, depth, close_err = close_element stack, depth, current, raw
+         return nil, close_err if close_err
       else
-         self_closing = raw\sub(-1) == "/"
-         raw = raw\sub(1, -2) if self_closing
-         tag, rest = raw\match "^%s*([^%s]+)(.*)$"
-         node = { tag: tag, attrs: {}, children: {}, text: "" }
-         for name, value in rest\gmatch '([%w:_%-]+)%s*=%s*"([^"]*)"'
-            node.attrs[name] = M.decode_entities value
-         -- A single-quoted attribute needs an apostrophe: without one the
-         -- second pattern could only fail, one attempt per byte of the tag.
-         if rest\find "'", 1, true
-            for name, value in rest\gmatch "([%w:_%-]+)%s*=%s*'([^']*)'"
-               node.attrs[name] = M.decode_entities value
+         node, self_closing = parse_tag raw
          if current
             current.children[#current.children + 1] = node
          elseif not root

@@ -541,6 +541,94 @@ parse_color = function(text)
 end
 M.parse_color = parse_color
 M.BLACK = BLACK
+local skip_markup
+skip_markup = function(source, lt, second)
+  if second == 33 and source:byte(lt + 2) == 45 and source:byte(lt + 3) == 45 then
+    local closing = source:find("-->", lt + 4, true)
+    if not (closing) then
+      return nil, "unterminated comment"
+    end
+    return closing + 3
+  end
+  if second == 63 then
+    local closing = source:find("?>", lt + 2, true)
+    if not (closing) then
+      return nil, "unterminated declaration"
+    end
+    return closing + 2
+  end
+  return nil
+end
+local tag_end
+tag_end = function(source, lt)
+  local gt = nil
+  local scan = lt + 1
+  while not gt do
+    local found = source:find("[\"'>]", scan)
+    if not (found) then
+      return nil, "unterminated tag"
+    end
+    local char = source:sub(found, found)
+    if char == ">" then
+      gt = found
+    else
+      local closing = source:find(char, found + 1, true)
+      if not (closing) then
+        return nil, "unterminated tag"
+      end
+      scan = closing + 1
+    end
+  end
+  return gt
+end
+local parse_attrs
+parse_attrs = function(node, rest)
+  for name, value in rest:gmatch('([%w:_%-]+)%s*=%s*"([^"]*)"') do
+    node.attrs[name] = M.decode_entities(value)
+  end
+  if rest:find("'", 1, true) then
+    for name, value in rest:gmatch("([%w:_%-]+)%s*=%s*'([^']*)'") do
+      node.attrs[name] = M.decode_entities(value)
+    end
+  end
+end
+local parse_tag
+parse_tag = function(raw)
+  local self_closing = raw:sub(-1) == "/"
+  if self_closing then
+    raw = raw:sub(1, -2)
+  end
+  local tag, rest = raw:match("^%s*([^%s]+)(.*)$")
+  local node = {
+    tag = tag,
+    attrs = { },
+    children = { },
+    text = ""
+  }
+  parse_attrs(node, rest)
+  return node, self_closing
+end
+local append_text
+append_text = function(node, piece)
+  if piece == "" then
+    return 
+  end
+  if node.text == "" then
+    node.text = piece
+  else
+    node.text = node.text .. piece
+  end
+end
+local close_element
+close_element = function(stack, depth, current, raw)
+  local name = raw:match("^/%s*([^%s]+)")
+  if not (current and current.tag == name) then
+    return nil, nil, "mismatched closing tag " .. raw
+  end
+  stack[depth] = nil
+  depth = depth - 1
+  return stack[depth], depth
+end
 M.parse_xml = function(source)
   local root = nil
   local stack = { }
@@ -548,95 +636,42 @@ M.parse_xml = function(source)
   local current = nil
   local position = 1
   local length = #source
-  local append_text
-  append_text = function(piece)
-    if piece == "" then
-      return 
-    end
-    if current.text == "" then
-      current.text = piece
-    else
-      current.text = current.text .. piece
-    end
-  end
   while position <= length do
     local _continue_0 = false
     repeat
       local lt = source:find("<", position, true)
       if not lt then
         if current then
-          append_text(M.decode_entities(source:sub(position)))
+          append_text(current, M.decode_entities(source:sub(position)))
         end
         break
       end
       if lt > position and current then
-        append_text(M.decode_entities(source:sub(position, lt - 1)))
+        append_text(current, M.decode_entities(source:sub(position, lt - 1)))
       end
       local second = source:byte(lt + 1)
-      if second == 33 and source:byte(lt + 2) == 45 and source:byte(lt + 3) == 45 then
-        local closing = source:find("-->", lt + 4, true)
-        if not (closing) then
-          return nil, "unterminated comment"
-        end
-        position = closing + 3
+      local skipped, skip_err = skip_markup(source, lt, second)
+      if skip_err then
+        return nil, skip_err
+      end
+      if skipped then
+        position = skipped
         _continue_0 = true
         break
       end
-      if second == 63 then
-        local closing = source:find("?>", lt + 2, true)
-        if not (closing) then
-          return nil, "unterminated declaration"
-        end
-        position = closing + 2
-        _continue_0 = true
-        break
-      end
-      local gt = nil
-      local scan = lt + 1
-      while not gt do
-        local found = source:find("[\"'>]", scan)
-        if not (found) then
-          return nil, "unterminated tag"
-        end
-        local char = source:sub(found, found)
-        if char == ">" then
-          gt = found
-        else
-          local closing = source:find(char, found + 1, true)
-          if not (closing) then
-            return nil, "unterminated tag"
-          end
-          scan = closing + 1
-        end
+      local gt, tag_err = tag_end(source, lt)
+      if not (gt) then
+        return nil, tag_err
       end
       local raw = source:sub(lt + 1, gt - 1)
       if raw:sub(1, 1) == "/" then
-        if not (current and current.tag == raw:match("^/%s*([^%s]+)")) then
-          return nil, "mismatched closing tag " .. raw
+        local close_err
+        current, depth, close_err = close_element(stack, depth, current, raw)
+        if close_err then
+          return nil, close_err
         end
-        stack[depth] = nil
-        depth = depth - 1
-        current = stack[depth]
       else
-        local self_closing = raw:sub(-1) == "/"
-        if self_closing then
-          raw = raw:sub(1, -2)
-        end
-        local tag, rest = raw:match("^%s*([^%s]+)(.*)$")
-        local node = {
-          tag = tag,
-          attrs = { },
-          children = { },
-          text = ""
-        }
-        for name, value in rest:gmatch('([%w:_%-]+)%s*=%s*"([^"]*)"') do
-          node.attrs[name] = M.decode_entities(value)
-        end
-        if rest:find("'", 1, true) then
-          for name, value in rest:gmatch("([%w:_%-]+)%s*=%s*'([^']*)'") do
-            node.attrs[name] = M.decode_entities(value)
-          end
-        end
+        local node, self_closing = parse_tag(raw)
         if current then
           current.children[#current.children + 1] = node
         elseif not root then
