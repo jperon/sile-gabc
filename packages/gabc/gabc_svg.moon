@@ -552,6 +552,192 @@ def_bounds = (document, id) ->
    document.def_bounds[id] = bounds or false
    bounds
 
+-- Context of one document walk: the operations being built and the first
+-- unsupported construct, which stops the walk.
+document_context = (document) -> { document: document, unsupported: nil }
+
+-- Add one drawing operation to the document.
+add_operation = (context, operation) ->
+   ops = context.document.ops
+   ops[#ops + 1] = operation
+
+-- Subpaths of one `d` attribute, cached per document: the engine inlines the
+-- same glyph outlines in every system, so each distinct `d` is parsed once.
+-- Returns nil and the parse error on failure.
+document_path = (context, data) ->
+   paths = context.document.paths
+   subpaths = paths[data]
+   return subpaths if subpaths
+   subpaths, err = M.parse_path data
+   return nil, err unless subpaths
+   paths[data] = subpaths
+   subpaths
+
+-- <defs>: every identified child is a glyph definition.
+walk_defs = (context, node) ->
+   for child in *node.children
+      if child.attrs.id
+         context.document.defs[child.attrs.id] = child
+
+-- <use>: a reference to a definition, with its box when it has one.
+walk_use = (context, node, here) ->
+   use_matrix = M.parse_transform node.attrs.transform
+   unless use_matrix
+      return "use transform '" .. tostring(node.attrs.transform) .. "'"
+   href = (node.attrs["xlink:href"] or node.attrs.href or "")\gsub "^#", ""
+   x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+   bounds, bounds_err = def_bounds context.document, href
+   return bounds_err if bounds_err
+   if bounds
+      bounds = M.transform_bounds here, {
+         x0: bounds.x0 + x, y0: bounds.y0 + y
+         x1: bounds.x1 + x, y1: bounds.y1 + y
+      }
+   add_operation context, {
+      kind: "use", id: href, x: x, y: y
+      ctm: M.multiply here, use_matrix
+      bounds: bounds
+   }
+
+-- <path>: one outline, its subpaths shared between the systems.
+walk_path = (context, node, here) ->
+   subpaths, err = document_path context, node.attrs.d or ""
+   return err unless subpaths
+   add_operation context, {
+      kind: "path"
+      fill: node.attrs.fill or "black"
+      fill_rule: node.attrs["fill-rule"]
+      ctm: here
+      subpaths: subpaths
+      bounds: M.transform_bounds(here, M.subpath_bounds(subpaths))
+   }
+
+-- <rect>: one filled rectangle.
+walk_rect = (context, node, here) ->
+   x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+   width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+   add_operation context, {
+      kind: "rect", x: x, y: y, width: width, height: height
+      fill: node.attrs.fill or "black"
+      ctm: here
+      bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
+   }
+
+-- <line>: one stroked segment.
+walk_line = (context, node, here) ->
+   x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
+   x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
+   add_operation context, {
+      kind: "line", x1: x1, y1: y1, x2: x2, y2: y2
+      stroke: node.attrs.stroke or "black"
+      stroke_width: tonumber(node.attrs["stroke-width"]) or 1
+      ctm: here
+      bounds: M.transform_bounds here, M.bounds_of_points { { x1, y1 }, { x2, y2 } }
+   }
+
+-- <image>: only a PNG data URI can be drawn directly.
+walk_image = (context, node, here) ->
+   href = node.attrs["xlink:href"] or node.attrs.href
+   unless href and href\match "^data:image/png;base64,"
+      return "image without a PNG data URI"
+   x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+   width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+   add_operation context, {
+      kind: "image", href: href, x: x, y: y, width: width, height: height
+      ctm: here
+      bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
+   }
+
+-- Text runs of a <text> element, in document order. Only the span's own
+-- style: the direct renderer applies the inheritance itself (a relative size
+-- or an em would otherwise be resolved twice).
+collect_spans = (spans, element, inherited_space) ->
+   for child in *element.children
+      if child.tag == "tspan"
+         space = child.attrs["xml:space"] or inherited_space
+         spans[#spans + 1] = {
+            text: child.text
+            style: child.attrs.style or ""
+            x: tonumber child.attrs.x
+            dy: child.attrs.dy
+            class: child.attrs.class or ""
+            xml_space: space
+         }
+         collect_spans spans, child, space
+      elseif child.tag == "text" or child.tag == "g"
+         collect_spans spans, child, inherited_space
+
+-- <text>: one text operation with a conservative glyph box.
+walk_text = (context, node, here) ->
+   unless M.is_translation here
+      return "text under a scaling transform"
+   spans = {}
+   collect_spans spans, node, node.attrs["xml:space"]
+   text_x = tonumber(node.attrs.x) or 0
+   text_y = tonumber(node.attrs.y) or 0
+   origin_x = here.a * text_x + here.c * text_y + here.e
+   origin_y = here.b * text_x + here.d * text_y + here.f
+   -- The engine emits 2^53-1 as "no position" for a repeated directive:
+   -- rsvg clips it far off the page, and drawing it would overflow
+   -- libtexpdf's fixed point coordinates.
+   return if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6
+   size = tonumber(node.attrs["font-size"]) or 12
+   length = 0
+   for span in *spans
+      length += #span.text
+   add_operation context, {
+      kind: "text"
+      x: text_x
+      y: text_y
+      anchor: node.attrs["text-anchor"] or "start"
+      family: node.attrs["font-family"] or ""
+      size: size
+      style: node.attrs.style or ""
+      class: node.attrs.class or ""
+      letter_spacing: tonumber(node.attrs["letter-spacing"]) or 0
+      spans: spans
+      ctm: here
+      -- Conservative: full glyph box, the whole text to the right
+      -- (anchor start), one em of margin for accents and jambages.
+      bounds: {
+         x0: origin_x - size
+         y0: origin_y - 1.5 * size
+         x1: origin_x + (length + 1) * size
+         y1: origin_y + 0.8 * size
+      }
+   }
+
+-- Walk one element: check it, recurse into groups, hand its tag to its handler.
+-- The first error lands in context.unsupported and stops the walk.
+walk_node = (context, node, ctm) ->
+   return if context.unsupported
+   unless supported_tags[node.tag]
+      context.unsupported = "element <" .. tostring(node.tag) .. ">"
+      return
+   local_matrix = M.parse_transform node.attrs.transform
+   unless local_matrix
+      context.unsupported = "transform '" .. tostring(node.attrs.transform) .. "'"
+      return
+   here = M.multiply ctm, local_matrix
+   if node.tag == "defs"
+      walk_defs context, node
+      return
+   if node.tag == "g" or node.tag == "svg"
+      for child in *node.children
+         walk_node context, child, here
+   elseif node.tag == "use"
+      context.unsupported = walk_use context, node, here
+   elseif node.tag == "path"
+      context.unsupported = walk_path context, node, here
+   elseif node.tag == "rect"
+      walk_rect context, node, here
+   elseif node.tag == "line"
+      walk_line context, node, here
+   elseif node.tag == "image"
+      context.unsupported = walk_image context, node, here
+   elseif node.tag == "text"
+      context.unsupported = walk_text context, node, here
+
 -- Read the whole SVG once into the drawing operations of the score, with
 -- their boxes in the file's own coordinates. Every slice of a piece holds
 -- the same operations and differs only by its viewBox, so this is the part
@@ -567,157 +753,9 @@ M.parse_document = (source) ->
       paths: {}
       ops: {}
    }
-   unsupported = nil
-   walk = nil
-   walk = (node, ctm) ->
-      return if unsupported
-      unless supported_tags[node.tag]
-         unsupported = "element <" .. tostring(node.tag) .. ">"
-         return
-      local_matrix = M.parse_transform node.attrs.transform
-      unless local_matrix
-         unsupported = "transform '" .. tostring(node.attrs.transform) .. "'"
-         return
-      here = M.multiply ctm, local_matrix
-      if node.tag == "defs"
-         for child in *node.children
-            if child.attrs.id
-               document.defs[child.attrs.id] = child
-         return
-      if node.tag == "g" or node.tag == "svg"
-         for child in *node.children
-            walk child, here
-      elseif node.tag == "use"
-         use_matrix = M.parse_transform node.attrs.transform
-         unless use_matrix
-            unsupported = "use transform '" .. tostring(node.attrs.transform) .. "'"
-            return
-         href = (node.attrs["xlink:href"] or node.attrs.href or "")\gsub "^#", ""
-         x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-         bounds, bounds_err = def_bounds document, href
-         if bounds_err
-            unsupported = bounds_err
-            return
-         if bounds
-            bounds = M.transform_bounds here, {
-               x0: bounds.x0 + x, y0: bounds.y0 + y
-               x1: bounds.x1 + x, y1: bounds.y1 + y
-            }
-         document.ops[#document.ops + 1] = {
-            kind: "use", id: href, x: x, y: y
-            ctm: M.multiply here, use_matrix
-            bounds: bounds
-         }
-      elseif node.tag == "path"
-         -- The engine inlines the same glyph outlines in every system: parse
-         -- each distinct `d` once per document.
-         path_data = node.attrs.d or ""
-         subpaths = document.paths[path_data]
-         unless subpaths
-            subpaths, path_err = M.parse_path path_data
-            unless subpaths
-               unsupported = path_err
-               return
-            document.paths[path_data] = subpaths
-         document.ops[#document.ops + 1] = {
-            kind: "path"
-            fill: node.attrs.fill or "black"
-            fill_rule: node.attrs["fill-rule"]
-            ctm: here
-            subpaths: subpaths
-            bounds: M.transform_bounds(here, M.subpath_bounds(subpaths))
-         }
-      elseif node.tag == "rect"
-         x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-         width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
-         document.ops[#document.ops + 1] = {
-            kind: "rect", x: x, y: y, width: width, height: height
-            fill: node.attrs.fill or "black"
-            ctm: here
-            bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
-         }
-      elseif node.tag == "line"
-         x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
-         x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
-         document.ops[#document.ops + 1] = {
-            kind: "line", x1: x1, y1: y1, x2: x2, y2: y2
-            stroke: node.attrs.stroke or "black"
-            stroke_width: tonumber(node.attrs["stroke-width"]) or 1
-            ctm: here
-            bounds: M.transform_bounds here, M.bounds_of_points { { x1, y1 }, { x2, y2 } }
-         }
-      elseif node.tag == "image"
-         href = node.attrs["xlink:href"] or node.attrs.href
-         unless href and href\match "^data:image/png;base64,"
-            unsupported = "image without a PNG data URI"
-            return
-         x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-         width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
-         document.ops[#document.ops + 1] = {
-            kind: "image", href: href, x: x, y: y, width: width, height: height
-            ctm: here
-            bounds: M.transform_bounds here, { x0: x, y0: y, x1: x + width, y1: y + height }
-         }
-      elseif node.tag == "text"
-         unless M.is_translation here
-            unsupported = "text under a scaling transform"
-            return
-         spans = {}
-         collect = nil
-         collect = (element, inherited_space) ->
-            for child in *element.children
-               if child.tag == "tspan"
-                  -- Only the span's own style: the direct renderer applies
-                  -- the inheritance itself (a relative size or an em would
-                  -- otherwise be resolved twice).
-                  space = child.attrs["xml:space"] or inherited_space
-                  spans[#spans + 1] = {
-                     text: child.text
-                     style: child.attrs.style or ""
-                     x: tonumber child.attrs.x
-                     dy: child.attrs.dy
-                     class: child.attrs.class or ""
-                     xml_space: space
-                  }
-                  collect child, space
-               elseif child.tag == "text" or child.tag == "g"
-                  collect child, inherited_space
-         collect node, node.attrs["xml:space"]
-         text_x = tonumber(node.attrs.x) or 0
-         text_y = tonumber(node.attrs.y) or 0
-         origin_x = here.a * text_x + here.c * text_y + here.e
-         origin_y = here.b * text_x + here.d * text_y + here.f
-         -- The engine emits 2^53-1 as "no position" for a repeated directive:
-         -- rsvg clips it far off the page, and drawing it would overflow
-         -- libtexpdf's fixed point coordinates.
-         return if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6
-         size = tonumber(node.attrs["font-size"]) or 12
-         length = 0
-         for span in *spans
-            length += #span.text
-         document.ops[#document.ops + 1] = {
-            kind: "text"
-            x: text_x
-            y: text_y
-            anchor: node.attrs["text-anchor"] or "start"
-            family: node.attrs["font-family"] or ""
-            size: size
-            style: node.attrs.style or ""
-            class: node.attrs.class or ""
-            letter_spacing: tonumber(node.attrs["letter-spacing"]) or 0
-            spans: spans
-            ctm: here
-            -- Conservative: full glyph box, the whole text to the right
-            -- (anchor start), one em of margin for accents and jambages.
-            bounds: {
-               x0: origin_x - size
-               y0: origin_y - 1.5 * size
-               x1: origin_x + (length + 1) * size
-               y1: origin_y + 0.8 * size
-            }
-         }
-   walk root, M.identity()
-   return nil, unsupported if unsupported
+   context = document_context document
+   walk_node context, root, M.identity()
+   return nil, context.unsupported if context.unsupported
    document
 
 -- The slice's viewBox window { minx, miny, width, height } (the file's own

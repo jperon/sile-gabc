@@ -816,6 +816,256 @@ def_bounds = function(document, id)
   document.def_bounds[id] = bounds or false
   return bounds
 end
+local document_context
+document_context = function(document)
+  return {
+    document = document,
+    unsupported = nil
+  }
+end
+local add_operation
+add_operation = function(context, operation)
+  local ops = context.document.ops
+  ops[#ops + 1] = operation
+end
+local document_path
+document_path = function(context, data)
+  local paths = context.document.paths
+  local subpaths = paths[data]
+  if subpaths then
+    return subpaths
+  end
+  local err
+  subpaths, err = M.parse_path(data)
+  if not (subpaths) then
+    return nil, err
+  end
+  paths[data] = subpaths
+  return subpaths
+end
+local walk_defs
+walk_defs = function(context, node)
+  local _list_1 = node.children
+  for _index_0 = 1, #_list_1 do
+    local child = _list_1[_index_0]
+    if child.attrs.id then
+      context.document.defs[child.attrs.id] = child
+    end
+  end
+end
+local walk_use
+walk_use = function(context, node, here)
+  local use_matrix = M.parse_transform(node.attrs.transform)
+  if not (use_matrix) then
+    return "use transform '" .. tostring(node.attrs.transform) .. "'"
+  end
+  local href = (node.attrs["xlink:href"] or node.attrs.href or ""):gsub("^#", "")
+  local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+  local bounds, bounds_err = def_bounds(context.document, href)
+  if bounds_err then
+    return bounds_err
+  end
+  if bounds then
+    bounds = M.transform_bounds(here, {
+      x0 = bounds.x0 + x,
+      y0 = bounds.y0 + y,
+      x1 = bounds.x1 + x,
+      y1 = bounds.y1 + y
+    })
+  end
+  return add_operation(context, {
+    kind = "use",
+    id = href,
+    x = x,
+    y = y,
+    ctm = M.multiply(here, use_matrix),
+    bounds = bounds
+  })
+end
+local walk_path
+walk_path = function(context, node, here)
+  local subpaths, err = document_path(context, node.attrs.d or "")
+  if not (subpaths) then
+    return err
+  end
+  return add_operation(context, {
+    kind = "path",
+    fill = node.attrs.fill or "black",
+    fill_rule = node.attrs["fill-rule"],
+    ctm = here,
+    subpaths = subpaths,
+    bounds = M.transform_bounds(here, M.subpath_bounds(subpaths))
+  })
+end
+local walk_rect
+walk_rect = function(context, node, here)
+  local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+  local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+  return add_operation(context, {
+    kind = "rect",
+    x = x,
+    y = y,
+    width = width,
+    height = height,
+    fill = node.attrs.fill or "black",
+    ctm = here,
+    bounds = M.transform_bounds(here, {
+      x0 = x,
+      y0 = y,
+      x1 = x + width,
+      y1 = y + height
+    })
+  })
+end
+local walk_line
+walk_line = function(context, node, here)
+  local x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
+  local x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
+  return add_operation(context, {
+    kind = "line",
+    x1 = x1,
+    y1 = y1,
+    x2 = x2,
+    y2 = y2,
+    stroke = node.attrs.stroke or "black",
+    stroke_width = tonumber(node.attrs["stroke-width"]) or 1,
+    ctm = here,
+    bounds = M.transform_bounds(here, M.bounds_of_points({
+      {
+        x1,
+        y1
+      },
+      {
+        x2,
+        y2
+      }
+    }))
+  })
+end
+local walk_image
+walk_image = function(context, node, here)
+  local href = node.attrs["xlink:href"] or node.attrs.href
+  if not (href and href:match("^data:image/png;base64,")) then
+    return "image without a PNG data URI"
+  end
+  local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
+  local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
+  return add_operation(context, {
+    kind = "image",
+    href = href,
+    x = x,
+    y = y,
+    width = width,
+    height = height,
+    ctm = here,
+    bounds = M.transform_bounds(here, {
+      x0 = x,
+      y0 = y,
+      x1 = x + width,
+      y1 = y + height
+    })
+  })
+end
+local collect_spans
+collect_spans = function(spans, element, inherited_space)
+  local _list_1 = element.children
+  for _index_0 = 1, #_list_1 do
+    local child = _list_1[_index_0]
+    if child.tag == "tspan" then
+      local space = child.attrs["xml:space"] or inherited_space
+      spans[#spans + 1] = {
+        text = child.text,
+        style = child.attrs.style or "",
+        x = tonumber(child.attrs.x),
+        dy = child.attrs.dy,
+        class = child.attrs.class or "",
+        xml_space = space
+      }
+      collect_spans(spans, child, space)
+    elseif child.tag == "text" or child.tag == "g" then
+      collect_spans(spans, child, inherited_space)
+    end
+  end
+end
+local walk_text
+walk_text = function(context, node, here)
+  if not (M.is_translation(here)) then
+    return "text under a scaling transform"
+  end
+  local spans = { }
+  collect_spans(spans, node, node.attrs["xml:space"])
+  local text_x = tonumber(node.attrs.x) or 0
+  local text_y = tonumber(node.attrs.y) or 0
+  local origin_x = here.a * text_x + here.c * text_y + here.e
+  local origin_y = here.b * text_x + here.d * text_y + here.f
+  if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6 then
+    return 
+  end
+  local size = tonumber(node.attrs["font-size"]) or 12
+  local length = 0
+  for _index_0 = 1, #spans do
+    local span = spans[_index_0]
+    length = length + #span.text
+  end
+  return add_operation(context, {
+    kind = "text",
+    x = text_x,
+    y = text_y,
+    anchor = node.attrs["text-anchor"] or "start",
+    family = node.attrs["font-family"] or "",
+    size = size,
+    style = node.attrs.style or "",
+    class = node.attrs.class or "",
+    letter_spacing = tonumber(node.attrs["letter-spacing"]) or 0,
+    spans = spans,
+    ctm = here,
+    bounds = {
+      x0 = origin_x - size,
+      y0 = origin_y - 1.5 * size,
+      x1 = origin_x + (length + 1) * size,
+      y1 = origin_y + 0.8 * size
+    }
+  })
+end
+local walk_node
+walk_node = function(context, node, ctm)
+  if context.unsupported then
+    return 
+  end
+  if not (supported_tags[node.tag]) then
+    context.unsupported = "element <" .. tostring(node.tag) .. ">"
+    return 
+  end
+  local local_matrix = M.parse_transform(node.attrs.transform)
+  if not (local_matrix) then
+    context.unsupported = "transform '" .. tostring(node.attrs.transform) .. "'"
+    return 
+  end
+  local here = M.multiply(ctm, local_matrix)
+  if node.tag == "defs" then
+    walk_defs(context, node)
+    return 
+  end
+  if node.tag == "g" or node.tag == "svg" then
+    local _list_1 = node.children
+    for _index_0 = 1, #_list_1 do
+      local child = _list_1[_index_0]
+      walk_node(context, child, here)
+    end
+  elseif node.tag == "use" then
+    context.unsupported = walk_use(context, node, here)
+  elseif node.tag == "path" then
+    context.unsupported = walk_path(context, node, here)
+  elseif node.tag == "rect" then
+    return walk_rect(context, node, here)
+  elseif node.tag == "line" then
+    return walk_line(context, node, here)
+  elseif node.tag == "image" then
+    context.unsupported = walk_image(context, node, here)
+  elseif node.tag == "text" then
+    context.unsupported = walk_text(context, node, here)
+  end
+end
 M.parse_document = function(source)
   local root, err = M.parse_xml(source)
   if not (root) then
@@ -829,216 +1079,10 @@ M.parse_document = function(source)
     paths = { },
     ops = { }
   }
-  local unsupported = nil
-  local walk = nil
-  walk = function(node, ctm)
-    if unsupported then
-      return 
-    end
-    if not (supported_tags[node.tag]) then
-      unsupported = "element <" .. tostring(node.tag) .. ">"
-      return 
-    end
-    local local_matrix = M.parse_transform(node.attrs.transform)
-    if not (local_matrix) then
-      unsupported = "transform '" .. tostring(node.attrs.transform) .. "'"
-      return 
-    end
-    local here = M.multiply(ctm, local_matrix)
-    if node.tag == "defs" then
-      local _list_1 = node.children
-      for _index_0 = 1, #_list_1 do
-        local child = _list_1[_index_0]
-        if child.attrs.id then
-          document.defs[child.attrs.id] = child
-        end
-      end
-      return 
-    end
-    if node.tag == "g" or node.tag == "svg" then
-      local _list_1 = node.children
-      for _index_0 = 1, #_list_1 do
-        local child = _list_1[_index_0]
-        walk(child, here)
-      end
-    elseif node.tag == "use" then
-      local use_matrix = M.parse_transform(node.attrs.transform)
-      if not (use_matrix) then
-        unsupported = "use transform '" .. tostring(node.attrs.transform) .. "'"
-        return 
-      end
-      local href = (node.attrs["xlink:href"] or node.attrs.href or ""):gsub("^#", "")
-      local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-      local bounds, bounds_err = def_bounds(document, href)
-      if bounds_err then
-        unsupported = bounds_err
-        return 
-      end
-      if bounds then
-        bounds = M.transform_bounds(here, {
-          x0 = bounds.x0 + x,
-          y0 = bounds.y0 + y,
-          x1 = bounds.x1 + x,
-          y1 = bounds.y1 + y
-        })
-      end
-      document.ops[#document.ops + 1] = {
-        kind = "use",
-        id = href,
-        x = x,
-        y = y,
-        ctm = M.multiply(here, use_matrix),
-        bounds = bounds
-      }
-    elseif node.tag == "path" then
-      local path_data = node.attrs.d or ""
-      local subpaths = document.paths[path_data]
-      if not (subpaths) then
-        local path_err
-        subpaths, path_err = M.parse_path(path_data)
-        if not (subpaths) then
-          unsupported = path_err
-          return 
-        end
-        document.paths[path_data] = subpaths
-      end
-      document.ops[#document.ops + 1] = {
-        kind = "path",
-        fill = node.attrs.fill or "black",
-        fill_rule = node.attrs["fill-rule"],
-        ctm = here,
-        subpaths = subpaths,
-        bounds = M.transform_bounds(here, M.subpath_bounds(subpaths))
-      }
-    elseif node.tag == "rect" then
-      local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-      local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
-      document.ops[#document.ops + 1] = {
-        kind = "rect",
-        x = x,
-        y = y,
-        width = width,
-        height = height,
-        fill = node.attrs.fill or "black",
-        ctm = here,
-        bounds = M.transform_bounds(here, {
-          x0 = x,
-          y0 = y,
-          x1 = x + width,
-          y1 = y + height
-        })
-      }
-    elseif node.tag == "line" then
-      local x1, y1 = tonumber(node.attrs.x1) or 0, tonumber(node.attrs.y1) or 0
-      local x2, y2 = tonumber(node.attrs.x2) or 0, tonumber(node.attrs.y2) or 0
-      document.ops[#document.ops + 1] = {
-        kind = "line",
-        x1 = x1,
-        y1 = y1,
-        x2 = x2,
-        y2 = y2,
-        stroke = node.attrs.stroke or "black",
-        stroke_width = tonumber(node.attrs["stroke-width"]) or 1,
-        ctm = here,
-        bounds = M.transform_bounds(here, M.bounds_of_points({
-          {
-            x1,
-            y1
-          },
-          {
-            x2,
-            y2
-          }
-        }))
-      }
-    elseif node.tag == "image" then
-      local href = node.attrs["xlink:href"] or node.attrs.href
-      if not (href and href:match("^data:image/png;base64,")) then
-        unsupported = "image without a PNG data URI"
-        return 
-      end
-      local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
-      local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
-      document.ops[#document.ops + 1] = {
-        kind = "image",
-        href = href,
-        x = x,
-        y = y,
-        width = width,
-        height = height,
-        ctm = here,
-        bounds = M.transform_bounds(here, {
-          x0 = x,
-          y0 = y,
-          x1 = x + width,
-          y1 = y + height
-        })
-      }
-    elseif node.tag == "text" then
-      if not (M.is_translation(here)) then
-        unsupported = "text under a scaling transform"
-        return 
-      end
-      local spans = { }
-      local collect = nil
-      collect = function(element, inherited_space)
-        local _list_1 = element.children
-        for _index_0 = 1, #_list_1 do
-          local child = _list_1[_index_0]
-          if child.tag == "tspan" then
-            local space = child.attrs["xml:space"] or inherited_space
-            spans[#spans + 1] = {
-              text = child.text,
-              style = child.attrs.style or "",
-              x = tonumber(child.attrs.x),
-              dy = child.attrs.dy,
-              class = child.attrs.class or "",
-              xml_space = space
-            }
-            collect(child, space)
-          elseif child.tag == "text" or child.tag == "g" then
-            collect(child, inherited_space)
-          end
-        end
-      end
-      collect(node, node.attrs["xml:space"])
-      local text_x = tonumber(node.attrs.x) or 0
-      local text_y = tonumber(node.attrs.y) or 0
-      local origin_x = here.a * text_x + here.c * text_y + here.e
-      local origin_y = here.b * text_x + here.d * text_y + here.f
-      if math.abs(origin_x) > 1e6 or math.abs(origin_y) > 1e6 then
-        return 
-      end
-      local size = tonumber(node.attrs["font-size"]) or 12
-      local length = 0
-      for _index_0 = 1, #spans do
-        local span = spans[_index_0]
-        length = length + #span.text
-      end
-      document.ops[#document.ops + 1] = {
-        kind = "text",
-        x = text_x,
-        y = text_y,
-        anchor = node.attrs["text-anchor"] or "start",
-        family = node.attrs["font-family"] or "",
-        size = size,
-        style = node.attrs.style or "",
-        class = node.attrs.class or "",
-        letter_spacing = tonumber(node.attrs["letter-spacing"]) or 0,
-        spans = spans,
-        ctm = here,
-        bounds = {
-          x0 = origin_x - size,
-          y0 = origin_y - 1.5 * size,
-          x1 = origin_x + (length + 1) * size,
-          y1 = origin_y + 0.8 * size
-        }
-      }
-    end
-  end
-  walk(root, M.identity())
-  if unsupported then
-    return nil, unsupported
+  local context = document_context(document)
+  walk_node(context, root, M.identity())
+  if context.unsupported then
+    return nil, context.unsupported
   end
   return document
 end
