@@ -222,202 +222,220 @@ arc_to_cubics = function(out, x0, y0, rx, ry, rotation_deg, large, sweep, x, y)
     t = t2
   end
 end
+local path_state
+path_state = function(tokens)
+  return {
+    tokens = tokens,
+    index = 1,
+    command = nil,
+    subpaths = { },
+    current = nil,
+    x = 0,
+    y = 0,
+    start_x = 0,
+    start_y = 0,
+    last_cmd = nil,
+    last_cx = nil,
+    last_cy = nil
+  }
+end
+local path_value
+path_value = function(state, offset)
+  return tonumber(state.tokens[state.index + offset - 1])
+end
+local begin_subpath
+begin_subpath = function(state)
+  if not (state.current) then
+    state.current = {
+      {
+        cmd = "M",
+        x = state.x,
+        y = state.y
+      }
+    }
+  end
+  return state.current
+end
+local path_move
+path_move = function(state, relative)
+  local nx, ny = path_value(state, 1), path_value(state, 2)
+  if relative then
+    nx, ny = state.x + nx, state.y + ny
+  end
+  state.x, state.y = nx, ny
+  state.start_x, state.start_y = nx, ny
+  state.current = {
+    {
+      cmd = "M",
+      x = nx,
+      y = ny
+    }
+  }
+  state.subpaths[#state.subpaths + 1] = state.current
+  state.index = state.index + 2
+  state.command = relative and "l" or "L"
+  state.last_cmd = "M"
+end
+local path_line
+path_line = function(state, upper, relative)
+  local nx, ny = nil, nil
+  if upper == "L" then
+    nx, ny = path_value(state, 1), path_value(state, 2)
+    if relative then
+      nx, ny = state.x + nx, state.y + ny
+    end
+    state.index = state.index + 2
+  elseif upper == "H" then
+    nx = path_value(state, 1)
+    if relative then
+      nx = state.x + nx
+    end
+    ny = state.y
+    state.index = state.index + 1
+  else
+    ny = path_value(state, 1)
+    if relative then
+      ny = state.y + ny
+    end
+    nx = state.x
+    state.index = state.index + 1
+  end
+  begin_subpath(state)
+  state.current[#state.current + 1] = {
+    cmd = "L",
+    x = nx,
+    y = ny
+  }
+  state.x, state.y = nx, ny
+  state.last_cmd = upper
+end
+local path_curve
+path_curve = function(state, upper, relative)
+  local x1, y1, x2, y2, nx, ny = nil, nil, nil, nil, nil, nil
+  if upper == "C" then
+    x1, y1 = path_value(state, 1), path_value(state, 2)
+    x2, y2 = path_value(state, 3), path_value(state, 4)
+    nx, ny = path_value(state, 5), path_value(state, 6)
+    if relative then
+      x1, y1, x2, y2 = state.x + x1, state.y + y1, state.x + x2, state.y + y2
+      nx, ny = state.x + nx, state.y + ny
+    end
+    state.index = state.index + 6
+  else
+    x2, y2 = path_value(state, 1), path_value(state, 2)
+    nx, ny = path_value(state, 3), path_value(state, 4)
+    if relative then
+      x2, y2, nx, ny = state.x + x2, state.y + y2, state.x + nx, state.y + ny
+    end
+    if state.last_cmd == "C" or state.last_cmd == "S" then
+      x1, y1 = 2 * state.x - state.last_cx, 2 * state.y - state.last_cy
+    else
+      x1, y1 = state.x, state.y
+    end
+    state.index = state.index + 4
+  end
+  state.last_cx, state.last_cy = x2, y2
+  begin_subpath(state)
+  state.current[#state.current + 1] = {
+    cmd = "C",
+    x1 = x1,
+    y1 = y1,
+    x2 = x2,
+    y2 = y2,
+    x = nx,
+    y = ny
+  }
+  state.x, state.y = nx, ny
+  state.last_cmd = "C"
+end
+local path_quad
+path_quad = function(state, upper, relative)
+  local x1, y1, nx, ny = nil, nil, nil, nil
+  if upper == "Q" then
+    x1, y1 = path_value(state, 1), path_value(state, 2)
+    nx, ny = path_value(state, 3), path_value(state, 4)
+    if relative then
+      x1, y1, nx, ny = state.x + x1, state.y + y1, state.x + nx, state.y + ny
+    end
+    state.index = state.index + 4
+  else
+    nx, ny = path_value(state, 1), path_value(state, 2)
+    if relative then
+      nx, ny = state.x + nx, state.y + ny
+    end
+    if state.last_cmd == "Q" or state.last_cmd == "T" then
+      x1, y1 = 2 * state.x - state.last_cx, 2 * state.y - state.last_cy
+    else
+      x1, y1 = state.x, state.y
+    end
+    state.index = state.index + 2
+  end
+  state.last_cx, state.last_cy = x1, y1
+  begin_subpath(state)
+  state.current[#state.current + 1] = {
+    cmd = "Q",
+    x1 = x1,
+    y1 = y1,
+    x = nx,
+    y = ny
+  }
+  state.x, state.y = nx, ny
+  state.last_cmd = "Q"
+end
+local path_arc
+path_arc = function(state, relative)
+  local rx, ry, rotation = path_value(state, 1), path_value(state, 2), path_value(state, 3)
+  local large, sweep = path_value(state, 4), path_value(state, 5)
+  local nx, ny = path_value(state, 6), path_value(state, 7)
+  if relative then
+    nx, ny = state.x + nx, state.y + ny
+  end
+  begin_subpath(state)
+  arc_to_cubics(state.current, state.x, state.y, rx, ry, rotation, large ~= 0, sweep ~= 0, nx, ny)
+  state.x, state.y = nx, ny
+  state.index = state.index + 7
+  state.last_cmd = "A"
+end
 M.parse_path = function(d)
   local tokens, err = tokenize_path(d or "")
   if not (tokens) then
     return nil, err
   end
-  local subpaths = { }
-  local current = nil
-  local x, y = 0, 0
-  local start_x, start_y = 0, 0
-  local last_cmd = nil
-  local last_cx, last_cy = nil, nil
-  local nx, ny, x1, y1, x2, y2 = nil, nil, nil, nil, nil, nil
-  local command = nil
-  local index = 1
-  while index <= #tokens do
+  local state = path_state(tokens)
+  while state.index <= #tokens do
     local _continue_0 = false
     repeat
-      local token = tokens[index]
+      local token = tokens[state.index]
       if type(token) == "string" then
-        command = token
-        index = index + 1
-        if command == "Z" or command == "z" then
-          if current then
-            current[#current + 1] = {
+        state.command = token
+        state.index = state.index + 1
+        if state.command == "Z" or state.command == "z" then
+          if state.current then
+            state.current[#state.current + 1] = {
               cmd = "Z"
             }
-            current = nil
+            state.current = nil
           end
-          x, y = start_x, start_y
-          last_cmd = "Z"
+          state.x, state.y = state.start_x, state.start_y
+          state.last_cmd = "Z"
         end
         _continue_0 = true
         break
       end
-      local relative = command:match("[a-z]") ~= nil
-      local upper = command:upper()
-      local value
-      value = function(n)
-        return tonumber(tokens[index + n - 1])
-      end
+      local relative = state.command:match("[a-z]") ~= nil
+      local upper = state.command:upper()
       if upper == "M" then
-        nx, ny = value(1), value(2)
-        if relative then
-          nx, ny = x + nx, y + ny
-        end
-        x, y = nx, ny
-        start_x, start_y = x, y
-        current = {
-          {
-            cmd = "M",
-            x = x,
-            y = y
-          }
-        }
-        subpaths[#subpaths + 1] = current
-        index = index + 2
-        command = relative and "l" or "L"
-        last_cmd = "M"
+        path_move(state, relative)
       elseif upper == "L" or upper == "H" or upper == "V" then
-        if upper == "L" then
-          nx, ny = value(1), value(2)
-          if relative then
-            nx, ny = x + nx, y + ny
-          end
-          index = index + 2
-        elseif upper == "H" then
-          nx = value(1)
-          if relative then
-            nx = x + nx
-          end
-          ny = y
-          index = index + 1
-        else
-          ny = value(1)
-          if relative then
-            ny = y + ny
-          end
-          nx = x
-          index = index + 1
-        end
-        if not (current) then
-          current = {
-            {
-              cmd = "M",
-              x = x,
-              y = y
-            }
-          }
-        end
-        current[#current + 1] = {
-          cmd = "L",
-          x = nx,
-          y = ny
-        }
-        x, y = nx, ny
-        last_cmd = upper
+        path_line(state, upper, relative)
       elseif upper == "C" or upper == "S" then
-        if upper == "C" then
-          x1, y1, x2, y2, nx, ny = value(1), value(2), value(3), value(4), value(5), value(6)
-          if relative then
-            x1, y1, x2, y2, nx, ny = x + x1, y + y1, x + x2, y + y2, x + nx, y + ny
-          end
-          index = index + 6
-        else
-          x2, y2, nx, ny = value(1), value(2), value(3), value(4)
-          if relative then
-            x2, y2, nx, ny = x + x2, y + y2, x + nx, y + ny
-          end
-          if last_cmd == "C" or last_cmd == "S" then
-            x1, y1 = 2 * x - last_cx, 2 * y - last_cy
-          else
-            x1, y1 = x, y
-          end
-          index = index + 4
-        end
-        last_cx, last_cy = x2, y2
-        if not (current) then
-          current = {
-            {
-              cmd = "M",
-              x = x,
-              y = y
-            }
-          }
-        end
-        current[#current + 1] = {
-          cmd = "C",
-          x1 = x1,
-          y1 = y1,
-          x2 = x2,
-          y2 = y2,
-          x = nx,
-          y = ny
-        }
-        x, y = nx, ny
-        last_cmd = "C"
+        path_curve(state, upper, relative)
       elseif upper == "Q" or upper == "T" then
-        if upper == "Q" then
-          x1, y1, nx, ny = value(1), value(2), value(3), value(4)
-          if relative then
-            x1, y1, nx, ny = x + x1, y + y1, x + nx, y + ny
-          end
-          index = index + 4
-        else
-          nx, ny = value(1), value(2)
-          if relative then
-            nx, ny = x + nx, y + ny
-          end
-          if last_cmd == "Q" or last_cmd == "T" then
-            x1, y1 = 2 * x - last_cx, 2 * y - last_cy
-          else
-            x1, y1 = x, y
-          end
-          index = index + 2
-        end
-        last_cx, last_cy = x1, y1
-        if not (current) then
-          current = {
-            {
-              cmd = "M",
-              x = x,
-              y = y
-            }
-          }
-        end
-        current[#current + 1] = {
-          cmd = "Q",
-          x1 = x1,
-          y1 = y1,
-          x = nx,
-          y = ny
-        }
-        x, y = nx, ny
-        last_cmd = "Q"
+        path_quad(state, upper, relative)
       elseif upper == "A" then
-        local rx, ry, rotation = value(1), value(2), value(3)
-        local large, sweep
-        large, sweep, nx, ny = value(4), value(5), value(6), value(7)
-        if relative then
-          nx, ny = x + nx, y + ny
-        end
-        if not (current) then
-          current = {
-            {
-              cmd = "M",
-              x = x,
-              y = y
-            }
-          }
-        end
-        arc_to_cubics(current, x, y, rx, ry, rotation, large ~= 0, sweep ~= 0, nx, ny)
-        x, y = nx, ny
-        index = index + 7
-        last_cmd = "A"
+        path_arc(state, relative)
       else
-        return nil, "unsupported path command '" .. tostring(command) .. "'"
+        return nil, "unsupported path command '" .. tostring(state.command) .. "'"
       end
       _continue_0 = true
     until true
@@ -425,7 +443,7 @@ M.parse_path = function(d)
       break
     end
   end
-  return subpaths
+  return state.subpaths
 end
 local utf8_char
 utf8_char = function(code)

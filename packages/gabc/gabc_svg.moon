@@ -157,119 +157,165 @@ arc_to_cubics = (out, x0, y0, rx, ry, rotation_deg, large, sweep, x, y) ->
       }
       t = t2
 
+-- Pen state of one M.parse_path call, shared by the command handlers below:
+-- the token list and position, the open subpath, the current and subpath
+-- start points, and what the last command left for S/T reflection.
+path_state = (tokens) ->
+   {
+      tokens: tokens
+      index: 1
+      command: nil
+      subpaths: {}
+      current: nil
+      x: 0, y: 0
+      start_x: 0, start_y: 0
+      last_cmd: nil
+      last_cx: nil, last_cy: nil
+   }
+
+path_value = (state, offset) -> tonumber state.tokens[state.index + offset - 1]
+
+-- Open the implicit subpath of a drawing command that comes before any M.
+begin_subpath = (state) ->
+   unless state.current
+      state.current = { { cmd: "M", x: state.x, y: state.y } }
+   state.current
+
+-- M/m: start a subpath at the point; the following pairs repeat as L/l.
+path_move = (state, relative) ->
+   nx, ny = path_value(state, 1), path_value(state, 2)
+   if relative then nx, ny = state.x + nx, state.y + ny
+   state.x, state.y = nx, ny
+   state.start_x, state.start_y = nx, ny
+   state.current = { { cmd: "M", x: nx, y: ny } }
+   state.subpaths[#state.subpaths + 1] = state.current
+   state.index += 2
+   state.command = relative and "l" or "L"
+   state.last_cmd = "M"
+
+-- L/l, H/h, V/v: straight line to the point.
+path_line = (state, upper, relative) ->
+   -- Segment coordinates declared once per handler: a `local` inside a branch
+   -- would not reach the code after it.
+   nx, ny = nil, nil
+   if upper == "L"
+      nx, ny = path_value(state, 1), path_value(state, 2)
+      if relative then nx, ny = state.x + nx, state.y + ny
+      state.index += 2
+   elseif upper == "H"
+      nx = path_value state, 1
+      nx = state.x + nx if relative
+      ny = state.y
+      state.index += 1
+   else
+      ny = path_value state, 1
+      ny = state.y + ny if relative
+      nx = state.x
+      state.index += 1
+   begin_subpath state
+   state.current[#state.current + 1] = { cmd: "L", x: nx, y: ny }
+   state.x, state.y = nx, ny
+   state.last_cmd = upper
+
+-- C/c, S/s: cubic curve; S reflects the previous C/S control point. The
+-- command stays "C" after S, so the next S reflects it too.
+path_curve = (state, upper, relative) ->
+   x1, y1, x2, y2, nx, ny = nil, nil, nil, nil, nil, nil
+   if upper == "C"
+      x1, y1 = path_value(state, 1), path_value(state, 2)
+      x2, y2 = path_value(state, 3), path_value(state, 4)
+      nx, ny = path_value(state, 5), path_value(state, 6)
+      if relative
+         x1, y1, x2, y2 = state.x + x1, state.y + y1, state.x + x2, state.y + y2
+         nx, ny = state.x + nx, state.y + ny
+      state.index += 6
+   else
+      x2, y2 = path_value(state, 1), path_value(state, 2)
+      nx, ny = path_value(state, 3), path_value(state, 4)
+      if relative
+         x2, y2, nx, ny = state.x + x2, state.y + y2, state.x + nx, state.y + ny
+      if state.last_cmd == "C" or state.last_cmd == "S"
+         x1, y1 = 2 * state.x - state.last_cx, 2 * state.y - state.last_cy
+      else
+         x1, y1 = state.x, state.y
+      state.index += 4
+   state.last_cx, state.last_cy = x2, y2
+   begin_subpath state
+   state.current[#state.current + 1] = { cmd: "C", x1: x1, y1: y1, x2: x2, y2: y2, x: nx, y: ny }
+   state.x, state.y = nx, ny
+   state.last_cmd = "C"
+
+-- Q/q, T/t: quadratic curve; T reflects the previous Q/T control point and
+-- leaves "Q" as the last command.
+path_quad = (state, upper, relative) ->
+   x1, y1, nx, ny = nil, nil, nil, nil
+   if upper == "Q"
+      x1, y1 = path_value(state, 1), path_value(state, 2)
+      nx, ny = path_value(state, 3), path_value(state, 4)
+      if relative
+         x1, y1, nx, ny = state.x + x1, state.y + y1, state.x + nx, state.y + ny
+      state.index += 4
+   else
+      nx, ny = path_value(state, 1), path_value(state, 2)
+      if relative then nx, ny = state.x + nx, state.y + ny
+      if state.last_cmd == "Q" or state.last_cmd == "T"
+         x1, y1 = 2 * state.x - state.last_cx, 2 * state.y - state.last_cy
+      else
+         x1, y1 = state.x, state.y
+      state.index += 2
+   state.last_cx, state.last_cy = x1, y1
+   begin_subpath state
+   state.current[#state.current + 1] = { cmd: "Q", x1: x1, y1: y1, x: nx, y: ny }
+   state.x, state.y = nx, ny
+   state.last_cmd = "Q"
+
+-- A/a: elliptical arc, expanded into cubic segments of the subpath.
+path_arc = (state, relative) ->
+   rx, ry, rotation = path_value(state, 1), path_value(state, 2), path_value(state, 3)
+   large, sweep = path_value(state, 4), path_value(state, 5)
+   nx, ny = path_value(state, 6), path_value(state, 7)
+   if relative then nx, ny = state.x + nx, state.y + ny
+   begin_subpath state
+   arc_to_cubics state.current, state.x, state.y, rx, ry, rotation, large != 0, sweep != 0, nx, ny
+   state.x, state.y = nx, ny
+   state.index += 7
+   state.last_cmd = "A"
+
 -- Parse a `d` attribute into subpaths: each starts with { cmd: "M" } and holds
 -- L, C, Q segments (absolute coordinates; arcs become C, H/V become L,
 -- S/T reflect the previous control point).
 M.parse_path = (d) ->
    tokens, err = tokenize_path d or ""
    return nil, err unless tokens
-   subpaths = {}
-   current = nil
-   x, y = 0, 0
-   start_x, start_y = 0, 0
-   last_cmd = nil
-   last_cx, last_cy = nil, nil
-   -- One shared set of segment coordinates: a `local` inside a branch would
-   -- shadow the others and leave the next command reading nils.
-   nx, ny, x1, y1, x2, y2 = nil, nil, nil, nil, nil, nil
-   command = nil
-   index = 1
-   while index <= #tokens
-      token = tokens[index]
+   state = path_state tokens
+   while state.index <= #tokens
+      token = tokens[state.index]
       if type(token) == "string"
-         command = token
-         index += 1
-         if command == "Z" or command == "z"
-            if current
-               current[#current + 1] = { cmd: "Z" }
-               current = nil
-            x, y = start_x, start_y
-            last_cmd = "Z"
+         state.command = token
+         state.index += 1
+         if state.command == "Z" or state.command == "z"
+            if state.current
+               state.current[#state.current + 1] = { cmd: "Z" }
+               state.current = nil
+            state.x, state.y = state.start_x, state.start_y
+            state.last_cmd = "Z"
          continue
       -- implicit repeat: after M/m the next pairs are L/l
-      relative = command\match("[a-z]") != nil
-      upper = command\upper!
-      value = (n) -> tonumber tokens[index + n - 1]
+      relative = state.command\match("[a-z]") != nil
+      upper = state.command\upper!
       if upper == "M"
-         nx, ny = value(1), value(2)
-         if relative then nx, ny = x + nx, y + ny
-         x, y = nx, ny
-         start_x, start_y = x, y
-         current = { { cmd: "M", x: x, y: y } }
-         subpaths[#subpaths + 1] = current
-         index += 2
-         command = relative and "l" or "L"
-         last_cmd = "M"
+         path_move state, relative
       elseif upper == "L" or upper == "H" or upper == "V"
-         if upper == "L"
-            nx, ny = value(1), value(2)
-            if relative then nx, ny = x + nx, y + ny
-            index += 2
-         elseif upper == "H"
-            nx = value(1)
-            nx = x + nx if relative
-            ny = y
-            index += 1
-         else
-            ny = value(1)
-            ny = y + ny if relative
-            nx = x
-            index += 1
-         current = { { cmd: "M", x: x, y: y } } unless current
-         current[#current + 1] = { cmd: "L", x: nx, y: ny }
-         x, y = nx, ny
-         last_cmd = upper
+         path_line state, upper, relative
       elseif upper == "C" or upper == "S"
-         if upper == "C"
-            x1, y1, x2, y2, nx, ny = value(1), value(2), value(3), value(4), value(5), value(6)
-            if relative
-               x1, y1, x2, y2, nx, ny = x + x1, y + y1, x + x2, y + y2, x + nx, y + ny
-            index += 6
-         else
-            x2, y2, nx, ny = value(1), value(2), value(3), value(4)
-            if relative
-               x2, y2, nx, ny = x + x2, y + y2, x + nx, y + ny
-            if last_cmd == "C" or last_cmd == "S"
-               x1, y1 = 2 * x - last_cx, 2 * y - last_cy
-            else
-               x1, y1 = x, y
-            index += 4
-         last_cx, last_cy = x2, y2
-         current = { { cmd: "M", x: x, y: y } } unless current
-         current[#current + 1] = { cmd: "C", x1: x1, y1: y1, x2: x2, y2: y2, x: nx, y: ny }
-         x, y = nx, ny
-         last_cmd = "C"
+         path_curve state, upper, relative
       elseif upper == "Q" or upper == "T"
-         if upper == "Q"
-            x1, y1, nx, ny = value(1), value(2), value(3), value(4)
-            if relative
-               x1, y1, nx, ny = x + x1, y + y1, x + nx, y + ny
-            index += 4
-         else
-            nx, ny = value(1), value(2)
-            if relative then nx, ny = x + nx, y + ny
-            if last_cmd == "Q" or last_cmd == "T"
-               x1, y1 = 2 * x - last_cx, 2 * y - last_cy
-            else
-               x1, y1 = x, y
-            index += 2
-         last_cx, last_cy = x1, y1
-         current = { { cmd: "M", x: x, y: y } } unless current
-         current[#current + 1] = { cmd: "Q", x1: x1, y1: y1, x: nx, y: ny }
-         x, y = nx, ny
-         last_cmd = "Q"
+         path_quad state, upper, relative
       elseif upper == "A"
-         rx, ry, rotation = value(1), value(2), value(3)
-         large, sweep, nx, ny = value(4), value(5), value(6), value(7)
-         if relative then nx, ny = x + nx, y + ny
-         current = { { cmd: "M", x: x, y: y } } unless current
-         arc_to_cubics current, x, y, rx, ry, rotation, large != 0, sweep != 0, nx, ny
-         x, y = nx, ny
-         index += 7
-         last_cmd = "A"
+         path_arc state, relative
       else
-         return nil, "unsupported path command '" .. tostring(command) .. "'"
-   subpaths
+         return nil, "unsupported path command '" .. tostring(state.command) .. "'"
+   state.subpaths
 
 -- ---------------------------------------------------------------------------
 -- XML
