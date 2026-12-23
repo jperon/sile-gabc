@@ -321,10 +321,6 @@ open_mask = (rows, width, height, radius) ->
    eroded = sliding_filter rows, width, height, radius, false
    sliding_filter eroded, width, height, radius, true
 
--- Decode a PNG into a binary ink mask: alpha when the image has one, else
--- 255 - luminance (white = no ink). mask_options tune the mask: `threshold`
--- (0-255, default 128) is the coverage level of ink, and `opening` (a
--- fraction of the image height) removes details thinner than that.
 -- Channel count per PNG colour type (0 grey, 2 RGB, 3 palette, 4 grey+alpha,
 -- 6 RGBA).
 PNG_CHANNELS = { [0]: 1, [2]: 3, [3]: 1, [4]: 2, [6]: 4 }
