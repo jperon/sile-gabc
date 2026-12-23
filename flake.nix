@@ -78,7 +78,12 @@
     {
       packages = forAllSystems (system: pkgs:
         let
-          sile-gabc = pkgs.stdenv.mkDerivation {
+          # One derivation, two wrappers. The default rendering converts each
+          # SVG system with rsvg-convert (librsvg) and rewrites it with
+          # Ghostscript; the `direct` rendering draws it with SILE's outputter
+          # and needs neither. `svgTools` only decides what the `sile`
+          # wrapper adds to PATH.
+          mkSileGabc = { svgTools }: pkgs.stdenv.mkDerivation {
             pname = "sile-gabc";
             version = sileGabcVersion;
             src = filteredSrc ./.;
@@ -100,8 +105,9 @@
                 vendor/gabc/README.md $out/share/sile/vendor/gabc/
               makeWrapper ${pkgs.sile}/bin/sile $out/bin/sile \
                 --set SILE_PATH $out/share/sile \
-                --set FONTCONFIG_FILE ${fontconfig pkgs} \
-                --prefix PATH : ${lib.makeBinPath [ pkgs.librsvg pkgs.ghostscript ]}
+                --set FONTCONFIG_FILE ${fontconfig pkgs}${
+                  lib.optionalString svgTools
+                    " --prefix PATH : ${lib.makeBinPath [ pkgs.librsvg pkgs.ghostscript ]}"}
             '';
             meta = {
               description = "Gregorian chant from GABC for SILE, without TeX";
@@ -112,10 +118,12 @@
               sourceProvenance = [ lib.sourceTypes.fromSource ];
             };
           };
+          sile-gabc = mkSileGabc { svgTools = true; };
         in
         {
           default = sile-gabc;
           sile-gabc = sile-gabc;
+          sile-gabc-direct = mkSileGabc { svgTools = false; };
         });
 
       apps = forAllSystems (system: _pkgs: {

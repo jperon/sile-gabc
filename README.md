@@ -41,6 +41,12 @@ dans le `PATH`, et fixe `FONTCONFIG_FILE` vers une configuration épinglée
 contenant FreeSerif (jamais la fontconfig de l'hôte). `nix build` puis
 `./result/bin/sile examples/demo.sil` suffit donc, hors devShell.
 
+Le paquet `sile-gabc-direct` est produit par la même fonction, mais son
+wrapper n'ajoute ni librsvg ni Ghostscript : il suffit au rendu `direct`
+(`renderer=direct`), qui dessine notes, paroles et lettrines PNG lui-même.
+Hors de ce sous-ensemble, la gravure s'arrête avec « rsvg-convert not
+found ».
+
 Sans Nix, le paquet se trouve par la variable d'environnement `SILE_PATH`,
 qui doit désigner la racine de ce dépôt (le dossier contenant `packages/`) :
 
