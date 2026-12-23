@@ -325,6 +325,19 @@ open_mask = (rows, width, height, radius) ->
 -- 6 RGBA).
 PNG_CHANNELS = { [0]: 1, [2]: 3, [3]: 1, [4]: 2, [6]: 4 }
 
+-- Intrinsic size of a PNG, read from its IHDR without touching the pixels:
+-- { width, height }, or nil and an error message.
+png_size = (data) ->
+   chunks, err = png_chunks data
+   return nil, err unless chunks
+   header = chunks.IHDR and chunks.IHDR[1]
+   if not header or #header < 13
+      return nil, "missing PNG header"
+   width, height = u32(header, 1), u32(header, 5)
+   if not width or width == 0 or not height or height == 0
+      return nil, "empty PNG"
+   { width: width, height: height }
+
 -- Header fields of a PNG: { width, height, depth, color }, or nil and an
 -- error message.
 png_mask_header = (chunks) ->
@@ -448,6 +461,34 @@ base64 = (data) ->
       out[#out + 1] = BASE64\sub(c1 + 1, c1 + 1) .. BASE64\sub(c2 + 1, c2 + 1)
       out[#out + 1] = (b and BASE64\sub(c3 + 1, c3 + 1) or "=") ..
          (c and BASE64\sub(c4 + 1, c4 + 1) or "=")
+   table.concat out
+
+-- Decode a base64 string (whitespace ignored, padding optional) into its
+-- bytes. Pure arithmetic, so it runs under LuaJIT and Lua 5.4 alike. Returns
+-- nil and an error message on a bad character, a truncated group or non-zero
+-- padding bits.
+BASE64_VALUES = {}
+for index = 1, #BASE64
+   BASE64_VALUES[BASE64\sub index, index] = index - 1
+
+base64_decode = (text) ->
+   data = tostring(text or "")\gsub "%s", ""
+   data = data\gsub "=+$", ""
+   out = {}
+   buffer, bits = 0, 0
+   for index = 1, #data
+      value = BASE64_VALUES[data\sub index, index]
+      return nil, "invalid base64 character" unless value
+      buffer = buffer * 64 + value
+      bits += 6
+      if bits >= 8
+         bits -= 8
+         out[#out + 1] = string.char math.floor(buffer / 2 ^ bits) % 256
+         buffer = buffer % 2 ^ bits
+   if bits >= 6
+      return nil, "truncated base64"
+   if bits > 0 and buffer != 0
+      return nil, "non-zero base64 padding"
    table.concat out
 
 -- ---------------------------------------------------------------------------
@@ -618,12 +659,14 @@ M.png_chunks = png_chunks
 M.paeth = paeth
 M.unfilter_png = unfilter_png
 M.png_sample = png_sample
+M.png_size = png_size
 M.scaled_sample = scaled_sample
 M.luminance = luminance
 M.sliding_filter = sliding_filter
 M.open_mask = open_mask
 M.decode_png_mask = decode_png_mask
 M.base64 = base64
+M.base64_decode = base64_decode
 M.pad_svg_right = pad_svg_right
 M.pad_svg_left = pad_svg_left
 M.for_each_system = for_each_system

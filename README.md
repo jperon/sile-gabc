@@ -446,13 +446,15 @@ est réutilisée telle quelle (aucune regravure par le moteur) ; `direct` tient
 son propre manifeste `<clé>.direct.manifest` et ne touche pas au manifeste
 du rendu par défaut. Une tranche qui sort du sous-ensemble SVG connu (élément
 inconnu, texte sous une transformation d'échelle, glyphes NABC) est rendue
-par la voie externe avec un avertissement, système par système ; une tranche
-qui contient une image (lettrine) reprend silencieusement l'ancien rendu, qui
-garde la compression d'origine du PNG.
+par la voie externe avec un avertissement, système par système. Une tranche
+qui contient une image (lettrine) est dessinée elle aussi : le PNG est décodé
+une fois dans le cache, sous un nom tiré de son contenu, puis embarqué par
+libtexpdf sans perte avec son masque de transparence (la voie externe, elle,
+le recomprime en JPEG avec perte).
 
-Limites : NABC et les images de lettrine sont laissés à la voie externe ; le
-rendu direct demande un SVG bien formé du moteur (c'est sa sortie) et la même
-police de texte que librsvg pour les paroles.
+Limites : NABC est laissé à la voie externe ; le rendu direct demande un SVG
+bien formé du moteur (c'est sa sortie) et la même police de texte que librsvg
+pour les paroles.
 
 La mise à l'échelle des paroles (`lyricwidthscale`) demande une étape de
 plus : librsvg ignore `textLength`/`lengthAdjust`, que le moteur pose sur les
