@@ -699,15 +699,55 @@ draw_direct = function(parsed, x0, y0, lyric_scale)
   end
   return SILE.outputter:drawRaw("Q")
 end
-local slice_cache = {
-  key = nil,
-  document = nil,
-  reason = nil
-}
+local SLICE_CACHE_SIZE = 8
+local bounded_cache
+bounded_cache = function(capacity)
+  local entries = { }
+  local order = { }
+  local touch
+  touch = function(key)
+    for index = 1, #order do
+      if order[index] == key then
+        table.remove(order, index)
+        break
+      end
+    end
+    order[#order + 1] = key
+  end
+  local get
+  get = function(key)
+    if not (key) then
+      return nil
+    end
+    local value = entries[key]
+    if not (value) then
+      return nil
+    end
+    touch(key)
+    return value
+  end
+  local put
+  put = function(key, value)
+    if not (key) then
+      return 
+    end
+    entries[key] = value
+    touch(key)
+    while #order > capacity do
+      entries[table.remove(order, 1)] = nil
+    end
+  end
+  return {
+    get = get,
+    put = put
+  }
+end
+local slice_cache = bounded_cache(SLICE_CACHE_SIZE)
 local prepare_slice
 prepare_slice = function(key, svg, directory)
-  if key and slice_cache.key == key then
-    return slice_cache.document, slice_cache.reason
+  local cached = slice_cache.get(key)
+  if cached then
+    return cached.document, cached.reason
   end
   local document, err = gabc_svg.parse_document(svg)
   local reason = err
@@ -750,11 +790,10 @@ prepare_slice = function(key, svg, directory)
       end
     end
   end
-  slice_cache = {
-    key = key,
+  slice_cache.put(key, {
     document = document,
     reason = reason
-  }
+  })
   return document, reason
 end
 local direct_slice
@@ -815,7 +854,7 @@ insert_direct_system = function(path, width, lyric_scale)
   end
   local key = path:gsub("%-%d+%.svg$", "")
   local svg
-  if key and slice_cache.key == key then
+  if slice_cache.get(key) then
     svg = read_svg_header(handle)
   else
     svg = handle:read("*a")
@@ -847,4 +886,6 @@ insert_direct_system = function(path, width, lyric_scale)
   return true
 end
 M.insert_system = insert_direct_system
+M.SLICE_CACHE_SIZE = SLICE_CACHE_SIZE
+M.bounded_cache = bounded_cache
 return M
