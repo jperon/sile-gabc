@@ -1253,10 +1253,11 @@ cache_key = (options, source, width, dimensions, base_dir) ->
       PDF_COMPATIBILITY
    }
    -- Survey bar variants change the series themselves, not just its
-   -- presentation: they enter the key only when asked for, so the default
-   -- survey key (and every engraving key) stays exactly what it was.
+   -- presentation: they enter the key only for a survey that asks for them,
+   -- so the default survey key and every engraving key stay exactly what they
+   -- were (an ordinary engraving ignores the option).
    variants, samples = survey_variant_options options
-   if variants > 0
+   if boolean_option(options, "survey") == true and variants > 0
       parts[#parts + 1] = tostring variants
       parts[#parts + 1] = tostring samples
    key = gabc_sha1 table.concat parts, "\0"

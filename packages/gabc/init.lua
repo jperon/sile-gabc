@@ -1452,7 +1452,7 @@ cache_key = function(options, source, width, dimensions, base_dir)
     PDF_COMPATIBILITY
   }
   local variants, samples = survey_variant_options(options)
-  if variants > 0 then
+  if boolean_option(options, "survey") == true and variants > 0 then
     parts[#parts + 1] = tostring(variants)
     parts[#parts + 1] = tostring(samples)
   end
