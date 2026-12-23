@@ -328,12 +328,15 @@ open_mask = function(rows, width, height, radius)
   local eroded = sliding_filter(rows, width, height, radius, false)
   return sliding_filter(eroded, width, height, radius, true)
 end
-local decode_png_mask
-decode_png_mask = function(data, mask_options)
-  local chunks, err = png_chunks(data)
-  if not chunks then
-    return nil, err
-  end
+local PNG_CHANNELS = {
+  [0] = 1,
+  [2] = 3,
+  [3] = 1,
+  [4] = 2,
+  [6] = 4
+}
+local png_mask_header
+png_mask_header = function(chunks)
   local header = chunks.IHDR and chunks.IHDR[1]
   if not header or #header < 13 then
     return nil, "missing PNG header"
@@ -350,19 +353,15 @@ decode_png_mask = function(data, mask_options)
   if interlace ~= 0 then
     return nil, "interlaced PNG unsupported"
   end
-  local channels = ({
-    [0] = 1,
-    [2] = 3,
-    [3] = 1,
-    [4] = 2,
-    [6] = 4
-  })[color]
-  if not channels then
-    return nil, "unsupported PNG colour type " .. tostring(color)
-  end
-  if depth ~= 8 and depth ~= 16 and not (color == 0 or color == 3) then
-    return nil, "unsupported PNG bit depth " .. tostring(depth)
-  end
+  return {
+    width = width,
+    height = height,
+    depth = depth,
+    color = color
+  }
+end
+local png_mask_rows
+png_mask_rows = function(chunks, width, height, channels, depth)
   local compressed = table.concat(chunks.IDAT or { })
   if #compressed == 0 then
     return nil, "missing PNG image data"
@@ -380,9 +379,13 @@ decode_png_mask = function(data, mask_options)
   local stride = math.floor((width * bits + 7) / 8)
   local bpp = math.max(1, math.floor((bits + 7) / 8))
   local rows, unfilter_err = unfilter_png(raw, height, stride, bpp)
-  if not rows then
+  if not (rows) then
     return nil, unfilter_err
   end
+  return rows
+end
+local png_palette
+png_palette = function(chunks)
   local palette = { }
   local plte = chunks.PLTE and chunks.PLTE[1]
   if plte then
@@ -393,40 +396,74 @@ decode_png_mask = function(data, mask_options)
     end
   end
   local transparency = chunks.tRNS and chunks.tRNS[1] or ""
+  return palette, transparency
+end
+local png_pixel_value
+png_pixel_value = function(row, x, color, depth, palette, transparency)
+  if color == 6 then
+    return png_sample(row, (x - 1) * 4 + 3, depth)
+  end
+  if color == 4 then
+    return png_sample(row, (x - 1) * 2 + 1, depth)
+  end
+  if color == 3 then
+    local index = png_sample(row, x - 1, depth) + 1
+    if #transparency > 0 then
+      return transparency:byte(index) or 255
+    end
+    local rgb = palette[index] or {
+      255,
+      255,
+      255
+    }
+    return 255 - luminance(rgb[1], rgb[2], rgb[3])
+  end
+  if color == 2 then
+    local r = scaled_sample(row, (x - 1) * 3, depth)
+    local g = scaled_sample(row, (x - 1) * 3 + 1, depth)
+    local b = scaled_sample(row, (x - 1) * 3 + 2, depth)
+    return 255 - luminance(r, g, b)
+  end
+  return 255 - scaled_sample(row, x - 1, depth)
+end
+local png_coverage
+png_coverage = function(rows, width, height, color, depth, palette, transparency)
   local coverage = { }
   for y = 1, height do
     local row = rows[y]
     local line = { }
     for x = 1, width do
-      local value = nil
-      if color == 6 then
-        value = png_sample(row, (x - 1) * 4 + 3, depth)
-      elseif color == 4 then
-        value = png_sample(row, (x - 1) * 2 + 1, depth)
-      elseif color == 3 then
-        local index = png_sample(row, x - 1, depth) + 1
-        if #transparency > 0 then
-          value = transparency:byte(index) or 255
-        else
-          local rgb = palette[index] or {
-            255,
-            255,
-            255
-          }
-          value = 255 - luminance(rgb[1], rgb[2], rgb[3])
-        end
-      elseif color == 2 then
-        local r = scaled_sample(row, (x - 1) * 3, depth)
-        local g = scaled_sample(row, (x - 1) * 3 + 1, depth)
-        local b = scaled_sample(row, (x - 1) * 3 + 2, depth)
-        value = 255 - luminance(r, g, b)
-      else
-        value = 255 - scaled_sample(row, x - 1, depth)
-      end
-      line[x] = value
+      line[x] = png_pixel_value(row, x, color, depth, palette, transparency)
     end
     coverage[y] = line
   end
+  return coverage
+end
+local decode_png_mask
+decode_png_mask = function(data, mask_options)
+  local chunks, err = png_chunks(data)
+  if not (chunks) then
+    return nil, err
+  end
+  local header, header_err = png_mask_header(chunks)
+  if not (header) then
+    return nil, header_err
+  end
+  local width, height = header.width, header.height
+  local depth, color = header.depth, header.color
+  local channels = PNG_CHANNELS[color]
+  if not channels then
+    return nil, "unsupported PNG colour type " .. tostring(color)
+  end
+  if depth ~= 8 and depth ~= 16 and not (color == 0 or color == 3) then
+    return nil, "unsupported PNG bit depth " .. tostring(depth)
+  end
+  local rows, rows_err = png_mask_rows(chunks, width, height, channels, depth)
+  if not (rows) then
+    return nil, rows_err
+  end
+  local palette, transparency = png_palette(chunks)
+  local coverage = png_coverage(rows, width, height, color, depth, palette, transparency)
   local mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height, mask_options and mask_options.threshold or 128)
   local opening = mask_options and mask_options.opening or 0
   local rows_mask = mask.rows
