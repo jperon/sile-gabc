@@ -158,6 +158,45 @@ write_file = function(path, data)
   handle:write(data)
   return handle:close()
 end
+local dropcap_path_in_node = nil
+dropcap_path_in_node = function(node)
+  if not (node) then
+    return nil
+  end
+  if node.outputYourself then
+    local i = 1
+    while true do
+      local name, value = debug.getupvalue(node.outputYourself, i)
+      if not (name) then
+        break
+      end
+      if name == "dropcap" and type(value) == "table" and value.path then
+        return value.path
+      end
+      i = i + 1
+    end
+  end
+  if type(node.nodes) == "table" then
+    for index = #node.nodes, 1, -1 do
+      local found = dropcap_path_in_node(node.nodes[index])
+      if found then
+        return found
+      end
+    end
+  end
+  return nil
+end
+local dropcap_path_in_queue
+dropcap_path_in_queue = function()
+  local queue = SILE.typesetter.state.outputQueue
+  for index = #queue, 1, -1 do
+    local found = dropcap_path_in_node(queue[index])
+    if found then
+      return found
+    end
+  end
+  return nil
+end
 local break_glue_in_queue
 break_glue_in_queue = function()
   local queue = SILE.typesetter.state.outputQueue
@@ -536,6 +575,60 @@ scenario("renderer-sile-image", function()
   end
   assert_equal(13, #fields, "image manifest fields")
   return render_with_engine(options, "(c4) V(a) (::)\n")
+end)
+scenario("initialprint", function()
+  local directory = "tmp/spec-sile/cache-initialprint"
+  os.execute("rm -rf " .. directory)
+  local print_path = "tmp/spec-sile/lettrine-print.png"
+  write_file(print_path, tiny_image_data())
+  local options = {
+    renderer = "sile",
+    cache = directory,
+    width = "200pt",
+    initial = "2",
+    initialimage = tiny_image_path(),
+    initialprint = print_path
+  }
+  render_with_engine(options, "(c4) V(a) (::)\n")
+  assert_equal(print_path, dropcap_path_in_queue(), "initialprint cold")
+  local other_print = "tmp/spec-sile/lettrine-print2.png"
+  write_file(other_print, tiny_image_data())
+  options.initialprint = other_print
+  render_with_engine(options, "(c4) V(a) (::)\n")
+  assert_equal(other_print, dropcap_path_in_queue(), "initialprint warm")
+  only_manifest(directory)
+  local warnings = { }
+  local real_warn = SU.warn
+  SU.warn = function(message)
+    warnings[#warnings + 1] = tostring(message)
+  end
+  local ok, failure = pcall(function()
+    options.initialprint = "tmp/spec-sile/absent.pdf"
+    return render_with_engine(options, "(c4) V(a) (::)\n")
+  end)
+  SU.warn = real_warn
+  if not (ok) then
+    error(failure)
+  end
+  assert_match("lettrine d'impression introuvable", warnings[1] or "", "missing print warning")
+  assert_match("%-dropcap%.png$", dropcap_path_in_queue() or "", "fallback to initialimage")
+  assert_match("lettrine%-print%.png$", I.resolve_initialprint({
+    initialprint = print_path
+  }, ".") or "", "resolve initialprint")
+  warnings = { }
+  SU.warn = function(message)
+    warnings[#warnings + 1] = tostring(message)
+  end
+  ok, failure = pcall(function()
+    return assert_equal(nil, I.resolve_initialprint({
+      initialprint = tiny_image_data()
+    }, "."), "raw data refused")
+  end)
+  SU.warn = real_warn
+  if not (ok) then
+    error(failure)
+  end
+  return assert_match("introuvable", warnings[1] or "", "raw data warning")
 end)
 scenario("renderer-direct", function()
   local directory = "tmp/spec-sile/cache-direct"
@@ -1346,6 +1439,7 @@ scenario("async-provisional", function()
     renderer = "sile",
     cache = directory,
     async = true,
+    initialprint = "lettrine.pdf",
     asyncvariants = "0.95:1.05 0.92:1.08:7"
   }, "(c4) As(y)nc(::)\n")
   os.execute = real_execute
@@ -1356,6 +1450,7 @@ scenario("async-provisional", function()
   assert_match("^%x+$", queued[1].key, "task key")
   assert_equal(false, queued[1].options.async, "worker stays synchronous")
   assert_equal("sile", queued[1].options.renderer, "options transmitted")
+  assert_equal("lettrine.pdf", queued[1].options.initialprint, "initialprint transmitted")
   assert_equal("FreeSerif", queued[1].font.family, "font family transmitted")
   assert_equal(2, #queued[1].variants, "variants transmitted")
   assert_equal(0.95, queued[1].variants[1].min, "variant min")

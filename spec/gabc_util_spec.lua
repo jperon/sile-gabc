@@ -120,10 +120,15 @@ describe("gabc_util.normalize_options", function()
     }, u.normalize_options({
       ["initial-style"] = 3
     }))
-    return assert.are.same({
+    assert.are.same({
       initialimage = "x.png"
     }, u.normalize_options({
       ["initial-image"] = "x.png"
+    }))
+    return assert.are.same({
+      initialprint = "x.pdf"
+    }, u.normalize_options({
+      ["initial-print"] = "x.pdf"
     }))
   end)
   it("keeps a canonical value over its alias and drops the alias", function()

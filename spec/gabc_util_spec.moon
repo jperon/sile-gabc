@@ -85,6 +85,8 @@ describe "gabc_util.normalize_options", ->
       assert.are.same { initial: 3 }, u.normalize_options { ["initial-style"]: 3 }
       assert.are.same { initialimage: "x.png" },
          u.normalize_options { ["initial-image"]: "x.png" }
+      assert.are.same { initialprint: "x.pdf" },
+         u.normalize_options { ["initial-print"]: "x.pdf" }
 
    it "keeps a canonical value over its alias and drops the alias", ->
       assert.are.same { initial: 2 },

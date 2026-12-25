@@ -164,7 +164,7 @@ describe("gabc_direct.image_box", function()
   end)
 end)
 describe("gabc_direct.draw_image", function()
-  return it("dessine l'image à l'échelle et au décalage de la tranche", function()
+  it("dessine l'image à l'échelle et au décalage de la tranche", function()
     local calls = { }
     local real = _G.SILE
     _G.SILE = {
@@ -205,6 +205,48 @@ describe("gabc_direct.draw_image", function()
     assert.near(4.5, width, 1e-9)
     return assert.near(4.5, height, 1e-9)
   end)
+  return it("dessine initialprint dans le même rectangle que l'image de contour", function()
+    local calls = { }
+    local real = _G.SILE
+    _G.SILE = {
+      outputter = {
+        drawImage = function(_, ...)
+          calls[#calls + 1] = {
+            ...
+          }
+        end
+      }
+    }
+    local op = {
+      kind = "image",
+      image_path = "img.png",
+      image_width = 10,
+      image_height = 10,
+      x = 2,
+      y = 3,
+      width = 10,
+      height = 6,
+      ctm = {
+        a = 1,
+        b = 0,
+        c = 0,
+        d = 1,
+        e = 5,
+        f = 7
+      }
+    }
+    direct.draw_image(op, 100, 200, "lettrine.pdf")
+    _G.SILE = real
+    assert.are.equal(1, #calls)
+    local source, x, y, width, height, page = unpack(calls[1])
+    assert.are.equal("lettrine.pdf", source)
+    assert.are.equal(1, page)
+    assert.near(106.75, x, 1e-9)
+    assert.near(207.5, y, 1e-9)
+    assert.near(4.5, width, 1e-9)
+    assert.near(4.5, height, 1e-9)
+    return assert.are.equal("img.png", op.image_path)
+  end)
 end)
 return describe("gabc_direct.insert_system", function()
   local state = { }
@@ -215,8 +257,10 @@ return describe("gabc_direct.insert_system", function()
     handle:close()
     state.real_sile = _G.SILE
     state.raws = { }
+    state.images = { }
     state.box, state.advanced = nil, nil
     local raws = state.raws
+    local images = state.images
     _G.SILE = {
       types = {
         length = function(value)
@@ -252,6 +296,12 @@ return describe("gabc_direct.insert_system", function()
       outputter = {
         drawRaw = function(_, raw)
           raws[#raws + 1] = raw
+        end,
+        drawImage = function(_, source, ...)
+          images[#images + 1] = {
+            source = source,
+            ...
+          }
         end
       }
     }
@@ -260,11 +310,26 @@ return describe("gabc_direct.insert_system", function()
     _G.SILE = state.real_sile
     return os.execute("rm -rf tmp/spec-direct-slice")
   end)
-  return it("décale le dessin du débord gauche sans élargir la boîte", function()
+  it("décale le dessin du débord gauche sans élargir la boîte", function()
     assert.is_true(direct.insert_system("tmp/spec-direct-slice/slice-1.svg", 200, 1, 10))
     assert.are.equal(200, state.box.width:tonumber())
     state.box.outputYourself(state.box, _G.SILE.typesetter, nil)
     assert.is_truthy(state.raws[1]:match("^q 90%.000 "))
     return assert.are.equal(state.box.width, state.advanced)
+  end)
+  return it("substitue initialprint au dessin sans le ranger dans la pièce en cache", function()
+    local svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="100" viewBox="0 0 200 100">' .. '<g class="chantLine" transform="translate(10,20)">' .. '<image x="0" y="0" width="10" height="10" xlink:href="data:image/png;base64,' .. u.base64(png_data) .. '"></image></g></svg>'
+    local handle = assert(io.open("tmp/spec-direct-slice/piece-image-1.svg", "wb"))
+    handle:write(svg)
+    handle:close()
+    local path = "tmp/spec-direct-slice/piece-image-1.svg"
+    assert.is_true(direct.insert_system(path, 200, 1, 0, "lettrine.pdf"))
+    state.box.outputYourself(state.box, _G.SILE.typesetter, nil)
+    assert.are.equal("lettrine.pdf", state.images[1].source)
+    assert.is_true(direct.insert_system(path, 200, 1, 0))
+    state.box.outputYourself(state.box, _G.SILE.typesetter, nil)
+    assert.are.equal(2, #state.images)
+    assert.is_truthy(state.images[2].source:match("%.png$"))
+    return assert.are_not.equal("lettrine.pdf", state.images[2].source)
   end)
 end)

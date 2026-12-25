@@ -148,6 +148,35 @@ write_file = (path, data) ->
    handle\write data
    handle\close!
 
+-- Chemin de la lettrine du dernier nœud de file qui en dessine une : le
+-- renderer=sile place la sienne dans une boîte de largeur nulle dont la
+-- fermeture capture `dropcap` (chemin substitué ou PNG du cache).
+-- Cherche la boîte de la lettrine dans les nœuds de la file, y compris dans
+-- les boîtes verticales (SILE range ceux d'une ligne dans `nodes`).
+dropcap_path_in_node = nil
+dropcap_path_in_node = (node) ->
+   return nil unless node
+   if node.outputYourself
+      i = 1
+      while true
+         name, value = debug.getupvalue node.outputYourself, i
+         break unless name
+         if name == "dropcap" and type(value) == "table" and value.path
+            return value.path
+         i += 1
+   if type(node.nodes) == "table"
+      for index = #node.nodes, 1, -1
+         found = dropcap_path_in_node node.nodes[index]
+         return found if found
+   nil
+
+dropcap_path_in_queue = ->
+   queue = SILE.typesetter.state.outputQueue
+   for index = #queue, 1, -1
+      found = dropcap_path_in_node queue[index]
+      return found if found
+   nil
+
 -- The vglue the package inserts right after a system.
 break_glue_in_queue = ->
    queue = SILE.typesetter.state.outputQueue
@@ -462,6 +491,54 @@ scenario "renderer-sile-image", ->
    assert_equal 13, #fields, "image manifest fields"
    -- Second run: manifest with image geometry (cache hit).
    render_with_engine options, "(c4) V(a) (::)\n"
+
+scenario "initialprint", ->
+   directory = "tmp/spec-sile/cache-initialprint"
+   os.execute "rm -rf " .. directory
+   print_path = "tmp/spec-sile/lettrine-print.png"
+   write_file print_path, tiny_image_data!
+   options = {
+      renderer: "sile"
+      cache: directory
+      width: "200pt"
+      initial: "2"
+      initialimage: tiny_image_path()
+      initialprint: print_path
+   }
+   -- Cache froid : le fichier d'impression est dessiné.
+   render_with_engine options, "(c4) V(a) (::)\n"
+   assert_equal print_path, dropcap_path_in_queue(), "initialprint cold"
+   -- Cache chaud relu : il l'est encore, et changer initialprint ne change
+   -- pas la clé du cache (un seul manifeste).
+   other_print = "tmp/spec-sile/lettrine-print2.png"
+   write_file other_print, tiny_image_data!
+   options.initialprint = other_print
+   render_with_engine options, "(c4) V(a) (::)\n"
+   assert_equal other_print, dropcap_path_in_queue(), "initialprint warm"
+   only_manifest directory
+   -- Fichier introuvable : avertissement, puis repli sur initialimage.
+   warnings = {}
+   real_warn = SU.warn
+   SU.warn = (message) -> warnings[#warnings + 1] = tostring message
+   ok, failure = pcall ->
+      options.initialprint = "tmp/spec-sile/absent.pdf"
+      render_with_engine options, "(c4) V(a) (::)\n"
+   SU.warn = real_warn
+   error failure unless ok
+   assert_match "lettrine d'impression introuvable", warnings[1] or "", "missing print warning"
+   assert_match "%-dropcap%.png$", dropcap_path_in_queue() or "", "fallback to initialimage"
+   -- Résolution à côté du GABC et données brutes refusées avec avertissement.
+   assert_match "lettrine%-print%.png$",
+      I.resolve_initialprint({ initialprint: print_path }, ".") or "",
+      "resolve initialprint"
+   warnings = {}
+   SU.warn = (message) -> warnings[#warnings + 1] = tostring message
+   ok, failure = pcall ->
+      assert_equal nil, I.resolve_initialprint({ initialprint: tiny_image_data! }, "."),
+         "raw data refused"
+   SU.warn = real_warn
+   error failure unless ok
+   assert_match "introuvable", warnings[1] or "", "raw data warning"
 
 scenario "renderer-direct", ->
    directory = "tmp/spec-sile/cache-direct"
@@ -1095,7 +1172,7 @@ scenario "async-provisional", ->
    real_execute = os.execute
    os.execute = -> 0
    render_with_stub { renderer: "sile", cache: directory, async: true,
-      asyncvariants: "0.95:1.05 0.92:1.08:7" },
+      initialprint: "lettrine.pdf", asyncvariants: "0.95:1.05 0.92:1.08:7" },
       "(c4) As(y)nc(::)\n"
    os.execute = real_execute
    async.enqueue = real_enqueue
@@ -1106,6 +1183,8 @@ scenario "async-provisional", ->
    assert_match "^%x+$", queued[1].key, "task key"
    assert_equal false, queued[1].options.async, "worker stays synchronous"
    assert_equal "sile", queued[1].options.renderer, "options transmitted"
+   assert_equal "lettrine.pdf", queued[1].options.initialprint,
+      "initialprint transmitted"
    assert_equal "FreeSerif", queued[1].font.family, "font family transmitted"
    assert_equal 2, #queued[1].variants, "variants transmitted"
    assert_equal 0.95, queued[1].variants[1].min, "variant min"
