@@ -37,6 +37,7 @@ split_header = (source) ->
 OPTION_ALIASES = {
    ["initial-style"]: "initial"
    ["initial-image"]: "initialimage"
+   ["initial-print"]: "initialprint"
    ["initial-margin"]: "initialmargin"
    ["initial-height"]: "initialheight"
    ["initial-threshold"]: "initialthreshold"

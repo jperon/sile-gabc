@@ -147,6 +147,12 @@ local setting_declarations = {
     "Drop cap image: PNG path or data"
   },
   {
+    "gabc.initialprint",
+    "string or nil",
+    nil,
+    "Drop cap print image: file drawn instead of initialimage, which keeps contour and size"
+  },
+  {
     "gabc.initialmargin",
     "number or nil",
     nil,
@@ -834,6 +840,19 @@ image_cache_key = function(options, base_dir)
   end
   return tostring(source)
 end
+local resolve_initialprint
+resolve_initialprint = function(options, base_dir)
+  local source = option(options, "initialprint")
+  if not (source and source ~= "") then
+    return nil
+  end
+  local data, path = read_image_source(source, base_dir)
+  if not (data and path) then
+    SU.warn("gabc: lettrine d'impression introuvable : " .. tostring(source))
+    return nil
+  end
+  return path
+end
 local pad_svg_right = gabc_util.pad_svg_right
 local pad_svg_left = gabc_util.pad_svg_left
 local extract_dropcap_image = gabc_util.extract_dropcap_image
@@ -1160,12 +1179,12 @@ push_system_break = function()
   })
 end
 local insert_system
-insert_system = function(path, width, renderer, left, dropcap, word_end, lyric_scale)
+insert_system = function(path, width, renderer, left, dropcap, word_end, lyric_scale, initialprint)
   SILE.typesetter:leaveHmode()
   left = left or 0
   local direct_done = false
   if renderer == "direct" then
-    direct_done = gabc_direct.insert_system(path, width, lyric_scale, left)
+    direct_done = gabc_direct.insert_system(path, width, lyric_scale, left, initialprint)
     if not (direct_done) then
       local fallback = (path:gsub("%.svg$", "")) .. ".fallback.pdf"
       if not (file_exists(fallback)) then
@@ -1742,7 +1761,7 @@ insert_render_systems = function(render)
   SILE.settings:set("document.parindent", SILE.types.node.glue())
   local page_preference = number_option(render.options, "pagebreakpreference", 1)
   for index, path in ipairs(render.systems) do
-    insert_system(path, render.width, render.renderer, render.left_offsets[index] or 0, index == 1 and render.image_pages[1] or nil, render.words[index], render.lyric_scale_used or number_option(render.options, "lyricwidthscale", 1))
+    insert_system(path, render.width, render.renderer, render.left_offsets[index] or 0, index == 1 and render.image_pages[1] or nil, render.words[index], render.lyric_scale_used or number_option(render.options, "lyricwidthscale", 1), render.dropcap_print)
     if index < #render.systems then
       local penalty = gabc_bars.page_penalty(render.bars[index], page_preference)
       if penalty then
@@ -1797,7 +1816,11 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     self:loadPackage("svg")
   end
   render.dropcap_png = nil
+  render.dropcap_print = nil
   local initial_image = option(options, "initialimage")
+  if initial_image and initial_image ~= "" then
+    render.dropcap_print = resolve_initialprint(options, base_dir)
+  end
   if renderer == "sile" and initial_image and initial_image ~= "" then
     local data = read_image_source(initial_image, base_dir)
     if data then
@@ -1816,8 +1839,12 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
     engrave_render(render)
     write_render_manifest(render)
   end
-  if render.dropcap_png and render.image_pages[1] then
-    render.image_pages[1].path = render.dropcap_png
+  if render.image_pages[1] then
+    if render.dropcap_print then
+      render.image_pages[1].path = render.dropcap_print
+    elseif render.dropcap_png then
+      render.image_pages[1].path = render.dropcap_png
+    end
   end
   insert_render_systems(render)
   return publish_render_scratch(render)
@@ -1973,6 +2000,7 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{stafflinecolor},
 \autodoc:parameter{annotationcolor},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
+\autodoc:parameter{initialprint},
 \autodoc:parameter{initialmargin}, \autodoc:parameter{initialheight},
 \autodoc:parameter{initialthreshold}, \autodoc:parameter{initialopening},
 \autodoc:parameter{initialscale}, \autodoc:parameter{initialxoffset},
@@ -1988,6 +2016,13 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
 \autodoc:parameter{interwordspacenotes}, ...; see the README).
+\autodoc:parameter{initialprint} nomme un fichier (par exemple un PDF
+JPEG 2000 avec masque) dessiné à la place de
+\autodoc:parameter{initialimage}, qui ne sert alors qu'au contour et aux
+dimensions : le même rectangle est dessiné par les rendus direct et
+\verb|sile| ; un chemin introuvable avertit et laisse
+\autodoc:parameter{initialimage} dessinée, et le rendu externe (rsvg,
+repli du rendu direct) ne peut pas l'honorer.
 \autodoc:parameter{initialscale} scales the image drop cap independently of
 the lines it covers; \autodoc:parameter{initialxoffset} and
 \autodoc:parameter{initialyoffset} shift it (negative x = left, positive y =

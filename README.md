@@ -128,6 +128,7 @@ name: Kyrie III;
 | `annotationcolor` | | couleur de l'annotation seule (numéro de mode, « Intr. ») ; vide = couleur du moteur (noir, ou celle de `stafflinecolor` si elle est transmise) |
 | `initial` | `auto` | lettrine : `auto` (en-tête `initial-style`), `none`/`0`, ou `N` lignes (tout `N >= 1` ; Gregorio ne définit que 0–2) |
 | `initialimage` | | lettrine en image : chemin d'un PNG (ou données PNG brutes), à la place de la lettre |
+| `initialprint` | | fichier dessiné à la place de `initialimage` (par exemple PDF JPEG 2000 avec masque), qui ne sert alors qu'au contour et aux dimensions ; rendus `direct` et `sile` seulement |
 | `initialmargin` | padding de la lettrine | écart après l'encre de l'image, en interlignes de portée |
 | `initialheight` | `initial` | hauteur de l'image en lignes de chant ; les lignes suivantes reprennent la pleine largeur |
 | `initialthreshold` | `128` | seuil d'encre (0–255) du masque de la lettrine image : niveau alpha, ou `255 - luminance` pour une image sans alpha |
@@ -277,6 +278,20 @@ lignes couvertes (`initialheight` les fixe toujours) :
   `renderer=sile` dessine l'image à part (voir plus bas). En y, une valeur
   positive descend la lettrine.
 
+`initialprint` nomme un fichier dessiné à la place de `initialimage`, qui ne
+sert plus alors qu'au contour (masque d'habillage) et aux dimensions : le
+fichier est dessiné dans exactement le même rectangle, avec les mêmes
+proportions tirées de `initialimage`. Le chemin se résout comme celui de
+`initialimage` (à côté du GABC, puis `SILE.resolveFile`, puis le dossier
+courant) ; un fichier introuvable émet un avertissement et laisse
+`initialimage` dessinée comme auparavant. La substitution se fait au dessin :
+elle n'entre ni dans la clé du cache, ni dans le SVG gravé, et les rendus
+`direct` et `sile` l'honorent y compris sur un cache chaud ou préchauffé en
+asynchrone. Le rendu par défaut (`auto`/`rsvg`, conversion externe par
+librsvg et Ghostscript) et le repli du rendu direct vers ce même moteur
+externe dessinent l'image du SVG et **ne peuvent pas honorer**
+`initialprint`.
+
 `initialheight` règle le nombre de lignes couvertes et `afterinitialshift`
 (dimension du moteur) l'espace autour de la lettrine ; `initialscale` et les
 décalages ne les remplacent pas : ils transforment l'image dessinée.
@@ -339,9 +354,9 @@ La lettrine de la démo, `examples/lettrine-puer-natus.png` (864 × 1151,
 191 Ko), vient de `P.webp` par cette commande.
 
 Les noms d'options du moteur sont acceptés comme alias : `initial-style`
-(pour `initial`), `initial-image`, `initial-margin`, `initial-height`,
-`initial-threshold`, `initial-opening`, `initial-scale`, `initial-x-offset`
-et `initial-y-offset`.
+(pour `initial`), `initial-image`, `initial-print`, `initial-margin`,
+`initial-height`, `initial-threshold`, `initial-opening`, `initial-scale`,
+`initial-x-offset` et `initial-y-offset`.
 
 ### Erreurs
 

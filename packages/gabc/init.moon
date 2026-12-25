@@ -89,6 +89,7 @@ setting_declarations = {
    { "gabc.cache", "string", "tmp-gabc", "Cache directory for engraved systems" }
    { "gabc.initial", "string or nil", nil, "Drop cap height in lines: auto, none or N" }
    { "gabc.initialimage", "string or nil", nil, "Drop cap image: PNG path or data" }
+   { "gabc.initialprint", "string or nil", nil, "Drop cap print image: file drawn instead of initialimage, which keeps contour and size" }
    { "gabc.initialmargin", "number or nil", nil, "Gap after the image ink, in staff intervals" }
    { "gabc.initialheight", "number or nil", nil, "Drop cap image height in lines; default: initial" }
    { "gabc.initialthreshold", "number or nil", nil, "Ink threshold (0-255) for the drop cap image mask" }
@@ -594,6 +595,20 @@ image_cache_key = (options, base_dir) ->
       return value
    tostring source
 
+-- Fichier d'impression dessiné à la place de l'image de lettrine
+-- (initialprint) : résolu comme initialimage, mais doit être un fichier
+-- (SILE dessine un PDF ou une image par son chemin, pas par des données).
+-- Introuvable ou données brutes : avertissement, puis initialimage dessinée
+-- comme avant.
+resolve_initialprint = (options, base_dir) ->
+   source = option options, "initialprint"
+   return nil unless source and source != ""
+   data, path = read_image_source source, base_dir
+   unless data and path
+      SU.warn "gabc: lettrine d'impression introuvable : " .. tostring(source)
+      return nil
+   path
+
 -- ---------------------------------------------------------------------------
 -- Engraving and system insertion
 -- ---------------------------------------------------------------------------
@@ -968,7 +983,7 @@ push_system_break = ->
    SILE.typesetter\pushVglue break_glue
    SILE.call "penalty", { penalty: 0 }
 
-insert_system = (path, width, renderer, left, dropcap, word_end, lyric_scale) ->
+insert_system = (path, width, renderer, left, dropcap, word_end, lyric_scale, initialprint) ->
    SILE.typesetter\leaveHmode!
    left = left or 0
    direct_done = false
@@ -976,7 +991,8 @@ insert_system = (path, width, renderer, left, dropcap, word_end, lyric_scale) ->
       -- left: the slice was widened on the left for a drop cap overflowing
       -- into the margin; the direct renderer shifts its drawing by it but
       -- keeps occupying width only.
-      direct_done = gabc_direct.insert_system path, width, lyric_scale, left
+      direct_done = gabc_direct.insert_system path, width, lyric_scale, left,
+         initialprint
       unless direct_done
          -- The SVG is outside the direct subset: convert it exactly like the
          -- default renderer (lyric condensation included) and embed the PDF.
@@ -1541,7 +1557,8 @@ insert_render_systems = (render) ->
    for index, path in ipairs render.systems
       insert_system path, render.width, render.renderer, render.left_offsets[index] or 0,
          index == 1 and render.image_pages[1] or nil, render.words[index],
-         render.lyric_scale_used or number_option(render.options, "lyricwidthscale", 1)
+         render.lyric_scale_used or number_option(render.options, "lyricwidthscale", 1),
+         render.dropcap_print
       -- A break after an important bar is slightly preferable. The penalty
       -- never forces a break (SILE's inf_bad is 10000).
       if index < #render.systems
@@ -1602,7 +1619,14 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    -- renderer=sile draws the drop cap image with SILE's image outputter, from
    -- the PNG file: keep it next to the cached slices.
    render.dropcap_png = nil
+   -- Fichier dessiné à la place de l'image de lettrine (initialprint), résolu
+   -- à chaque rendu pour que le cache chaud et la relecture du manifeste
+   -- suivent l'option de la pièce. Le SVG et la clé du cache n'en dépendent
+   -- pas : seule la source passée à drawImage change.
+   render.dropcap_print = nil
    initial_image = option options, "initialimage"
+   if initial_image and initial_image != ""
+      render.dropcap_print = resolve_initialprint options, base_dir
    if renderer == "sile" and initial_image and initial_image != ""
       data = read_image_source initial_image, base_dir
       if data
@@ -1622,8 +1646,11 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    if #render.systems == 0
       engrave_render render
       write_render_manifest render
-   if render.dropcap_png and render.image_pages[1]
-      render.image_pages[1].path = render.dropcap_png
+   if render.image_pages[1]
+      if render.dropcap_print
+         render.image_pages[1].path = render.dropcap_print
+      elseif render.dropcap_png
+         render.image_pages[1].path = render.dropcap_png
 
    insert_render_systems render
    publish_render_scratch render
@@ -1768,6 +1795,7 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 \autodoc:parameter{stafflinecolor},
 \autodoc:parameter{annotationcolor},
 \autodoc:parameter{initial}, \autodoc:parameter{initialimage},
+\autodoc:parameter{initialprint},
 \autodoc:parameter{initialmargin}, \autodoc:parameter{initialheight},
 \autodoc:parameter{initialthreshold}, \autodoc:parameter{initialopening},
 \autodoc:parameter{initialscale}, \autodoc:parameter{initialxoffset},
@@ -1783,6 +1811,13 @@ Options: \autodoc:parameter{width}, \autodoc:parameter{notescale},
 The engine's layout dimensions are accepted under their own names
 (\autodoc:parameter{staffsize}, \autodoc:parameter{interglyphspace},
 \autodoc:parameter{interwordspacenotes}, ...; see the README).
+\autodoc:parameter{initialprint} nomme un fichier (par exemple un PDF
+JPEG 2000 avec masque) dessiné à la place de
+\autodoc:parameter{initialimage}, qui ne sert alors qu'au contour et aux
+dimensions : le même rectangle est dessiné par les rendus direct et
+\verb|sile| ; un chemin introuvable avertit et laisse
+\autodoc:parameter{initialimage} dessinée, et le rendu externe (rsvg,
+repli du rendu direct) ne peut pas l'honorer.
 \autodoc:parameter{initialscale} scales the image drop cap independently of
 the lines it covers; \autodoc:parameter{initialxoffset} and
 \autodoc:parameter{initialyoffset} shift it (negative x = left, positive y =

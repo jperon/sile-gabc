@@ -290,7 +290,7 @@ image_box = function(op)
   }
 end
 local draw_image
-draw_image = function(op, x0, y0)
+draw_image = function(op, x0, y0, initialprint)
   local box = image_box(op)
   if not (box) then
     return 
@@ -329,7 +329,7 @@ draw_image = function(op, x0, y0)
     left, right = math.min(left, px), math.max(right, px)
     top, bottom = math.min(top, py), math.max(bottom, py)
   end
-  return SILE.outputter:drawImage(op.image_path, x0 + DIRECT_SCALE * left, y0 + DIRECT_SCALE * top, DIRECT_SCALE * (right - left), DIRECT_SCALE * (bottom - top), 1)
+  return SILE.outputter:drawImage(initialprint or op.image_path, x0 + DIRECT_SCALE * left, y0 + DIRECT_SCALE * top, DIRECT_SCALE * (right - left), DIRECT_SCALE * (bottom - top), 1)
 end
 local parse_css_length
 parse_css_length = function(text, em)
@@ -707,7 +707,7 @@ draw_text = function(op, x0, y0, lyric_scale)
   return true
 end
 local draw_direct
-draw_direct = function(parsed, x0, y0, lyric_scale)
+draw_direct = function(parsed, x0, y0, lyric_scale, initialprint)
   local width = parsed.width * DIRECT_SCALE
   local height = parsed.height * DIRECT_SCALE
   local ox = x0 - DIRECT_SCALE * parsed.minx
@@ -735,7 +735,7 @@ draw_direct = function(parsed, x0, y0, lyric_scale)
       elseif "text" == _exp_0 then
         draw_text(op, ox, oy, lyric_scale)
       elseif "image" == _exp_0 then
-        draw_image(op, ox, oy)
+        draw_image(op, ox, oy, initialprint)
       elseif "use" == _exp_0 then
         local info = parsed.glyphs[op.id]
         if info.empty then
@@ -942,7 +942,7 @@ read_svg_header = function(handle)
   return data
 end
 local insert_direct_system
-insert_direct_system = function(path, width, lyric_scale, left)
+insert_direct_system = function(path, width, lyric_scale, left, initialprint)
   left = left or 0
   local handle = io.open(path, "rb")
   if not (handle) then
@@ -975,7 +975,7 @@ insert_direct_system = function(path, width, lyric_scale, left)
     outputYourself = function(node, typesetter, _)
       local cursor_x = typesetter.frame.state.cursorX:tonumber()
       local cursor_y = typesetter.frame.state.cursorY:tonumber()
-      draw_direct(parsed, cursor_x - left, cursor_y - height, lyric_scale)
+      draw_direct(parsed, cursor_x - left, cursor_y - height, lyric_scale, initialprint)
       return typesetter.frame:advanceWritingDirection(node.width)
     end
   })

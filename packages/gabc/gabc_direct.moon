@@ -230,8 +230,11 @@ image_box = (op) ->
 
 -- Draw one <image>: the PNG file prepared in the cache, at the slice's scale
 -- and offset. y is the top of the image in SILE's page frame (y down), as
--- drawImage expects it.
-draw_image = (op, x0, y0) ->
+-- drawImage expects it. `initialprint` (option gabc.initialprint) remplace
+-- la source dessinée sans toucher au rectangle, tiré des dimensions de
+-- l'image de contour (initialimage) ni à l'opération gardée au cache de la
+-- pièce : le chemin substitué n'est jamais rangé dans l'op.
+draw_image = (op, x0, y0, initialprint) ->
    box = image_box op
    return unless box
    cx = (x, y) -> op.ctm.a * x + op.ctm.c * y + op.ctm.e
@@ -250,7 +253,7 @@ draw_image = (op, x0, y0) ->
       top, bottom = math.min(top, py), math.max(bottom, py)
    -- Page 1, like the other drawImage calls of the package: only a PDF image
    -- uses it to pick a page, a PNG has just one.
-   SILE.outputter\drawImage op.image_path,
+   SILE.outputter\drawImage initialprint or op.image_path,
       x0 + DIRECT_SCALE * left,
       y0 + DIRECT_SCALE * top,
       DIRECT_SCALE * (right - left),
@@ -534,7 +537,7 @@ draw_text = (op, x0, y0, lyric_scale) ->
 -- Draw one parsed slice at (x0, y0), its top-left corner in points. The
 -- drawing is clipped to the slice, like the inserted image of the default
 -- renderer (a slice keeps the next system's content outside its viewBox).
-draw_direct = (parsed, x0, y0, lyric_scale) ->
+draw_direct = (parsed, x0, y0, lyric_scale, initialprint) ->
    width = parsed.width * DIRECT_SCALE
    height = parsed.height * DIRECT_SCALE
    -- The slice's operations are in the file's coordinates; its viewBox
@@ -556,7 +559,7 @@ draw_direct = (parsed, x0, y0, lyric_scale) ->
          when "text"
             draw_text op, ox, oy, lyric_scale
          when "image"
-            draw_image op, ox, oy
+            draw_image op, ox, oy, initialprint
          when "use"
             info = parsed.glyphs[op.id]
             continue if info.empty
@@ -718,7 +721,7 @@ read_svg_header = (handle) ->
 -- `left` is the slice's left overflow (a drop cap drawn in the margin): the
 -- slice is that much wider than the space it occupies, so its drawing starts
 -- at cursor minus left while the box keeps the width.
-insert_direct_system = (path, width, lyric_scale, left) ->
+insert_direct_system = (path, width, lyric_scale, left, initialprint) ->
    left = left or 0
    handle = io.open path, "rb"
    return false unless handle
@@ -747,7 +750,8 @@ insert_direct_system = (path, width, lyric_scale, left) ->
       outputYourself: (node, typesetter, _) ->
          cursor_x = typesetter.frame.state.cursorX\tonumber!
          cursor_y = typesetter.frame.state.cursorY\tonumber!
-         draw_direct parsed, cursor_x - left, cursor_y - height, lyric_scale
+         draw_direct parsed, cursor_x - left, cursor_y - height, lyric_scale,
+            initialprint
          typesetter.frame\advanceWritingDirection node.width
    }
    true
