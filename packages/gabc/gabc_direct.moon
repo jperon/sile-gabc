@@ -522,6 +522,7 @@ draw_text = (op, x0, y0, lyric_scale) ->
    -- and drawing it would overflow libtexpdf's fixed point coordinates.
    pen_x, pen_y = op.x + shift + op.ctm.e, op.y + op.ctm.f
    if scale != 1
+      SILE.outputter\pushColor SILE.types.color { r: 0, g: 0, b: 0 }
       SILE.outputter\drawRaw "q " .. fmt(scale) .. " 0 0 1 0 0 cm"
    for event in *events
       if event.kind == "run"
@@ -531,7 +532,10 @@ draw_text = (op, x0, y0, lyric_scale) ->
          pen_x = event.value + op.ctm.e
       elseif event.kind == "dy"
          pen_y += event.value
-   SILE.outputter\drawRaw "Q" if scale != 1
+   if scale != 1
+      SILE.outputter\setColor SILE.types.color { r: 0, g: 0, b: 0 }
+      SILE.outputter\drawRaw "Q"
+      SILE.outputter\popColor!
    true
 
 -- Draw one parsed slice at (x0, y0), its top-left corner in points. The
@@ -544,6 +548,8 @@ draw_direct = (parsed, x0, y0, lyric_scale, initialprint) ->
    -- window starts at (minx, miny).
    ox = x0 - DIRECT_SCALE * parsed.minx
    oy = y0 - DIRECT_SCALE * parsed.miny
+   -- Isole les setColor de la tranche : Q restaure le PDF, pas la pile de libtexpdf.
+   SILE.outputter\pushColor SILE.types.color { r: 0, g: 0, b: 0 }
    SILE.outputter\drawRaw table.concat {
       "q", fmt(x0), fmt(-(y0 + height)), fmt(width), fmt(height), "re W n"
    }, " "
@@ -582,7 +588,9 @@ draw_direct = (parsed, x0, y0, lyric_scale, initialprint) ->
             SILE.outputter\drawRaw "/Span <</ActualText ()>> BDC"
             SILE.outputter\drawHbox { glyphString: { info.code } }, 0
             SILE.outputter\drawRaw "EMC"
+   SILE.outputter\setColor SILE.types.color { r: 0, g: 0, b: 0 }
    SILE.outputter\drawRaw "Q"
+   SILE.outputter\popColor!
 
 -- Taille du cache des pièces préparées : un livre alterne entre les pièces
 -- d'une page, les huit dernières suffisent.

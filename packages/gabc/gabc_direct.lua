@@ -688,6 +688,11 @@ draw_text = function(op, x0, y0, lyric_scale)
   end
   local pen_x, pen_y = op.x + shift + op.ctm.e, op.y + op.ctm.f
   if scale ~= 1 then
+    SILE.outputter:pushColor(SILE.types.color({
+      r = 0,
+      g = 0,
+      b = 0
+    }))
     SILE.outputter:drawRaw("q " .. fmt(scale) .. " 0 0 1 0 0 cm")
   end
   for _index_0 = 1, #events do
@@ -702,7 +707,13 @@ draw_text = function(op, x0, y0, lyric_scale)
     end
   end
   if scale ~= 1 then
+    SILE.outputter:setColor(SILE.types.color({
+      r = 0,
+      g = 0,
+      b = 0
+    }))
     SILE.outputter:drawRaw("Q")
+    SILE.outputter:popColor()
   end
   return true
 end
@@ -712,6 +723,11 @@ draw_direct = function(parsed, x0, y0, lyric_scale, initialprint)
   local height = parsed.height * DIRECT_SCALE
   local ox = x0 - DIRECT_SCALE * parsed.minx
   local oy = y0 - DIRECT_SCALE * parsed.miny
+  SILE.outputter:pushColor(SILE.types.color({
+    r = 0,
+    g = 0,
+    b = 0
+  }))
   SILE.outputter:drawRaw(table.concat({
     "q",
     fmt(x0),
@@ -763,7 +779,13 @@ draw_direct = function(parsed, x0, y0, lyric_scale, initialprint)
       break
     end
   end
-  return SILE.outputter:drawRaw("Q")
+  SILE.outputter:setColor(SILE.types.color({
+    r = 0,
+    g = 0,
+    b = 0
+  }))
+  SILE.outputter:drawRaw("Q")
+  return SILE.outputter:popColor()
 end
 local SLICE_CACHE_SIZE = 8
 local bounded_cache

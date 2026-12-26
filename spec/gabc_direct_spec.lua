@@ -258,9 +258,11 @@ return describe("gabc_direct.insert_system", function()
     state.real_sile = _G.SILE
     state.raws = { }
     state.images = { }
+    state.events = { }
     state.box, state.advanced = nil, nil
     local raws = state.raws
     local images = state.images
+    local events = state.events
     _G.SILE = {
       types = {
         length = function(value)
@@ -269,6 +271,9 @@ return describe("gabc_direct.insert_system", function()
               return value
             end
           }
+        end,
+        color = function(c)
+          return c
         end
       },
       typesetter = {
@@ -296,6 +301,27 @@ return describe("gabc_direct.insert_system", function()
       outputter = {
         drawRaw = function(_, raw)
           raws[#raws + 1] = raw
+          events[#events + 1] = {
+            kind = "drawRaw",
+            value = raw
+          }
+        end,
+        setColor = function(_, color)
+          events[#events + 1] = {
+            kind = "setColor",
+            color = color
+          }
+        end,
+        pushColor = function(_, color)
+          events[#events + 1] = {
+            kind = "pushColor",
+            color = color
+          }
+        end,
+        popColor = function(_)
+          events[#events + 1] = {
+            kind = "popColor"
+          }
         end,
         drawImage = function(_, source, ...)
           images[#images + 1] = {
@@ -309,6 +335,57 @@ return describe("gabc_direct.insert_system", function()
   after_each(function()
     _G.SILE = state.real_sile
     return os.execute("rm -rf tmp/spec-direct-slice")
+  end)
+  it("isole la pile de couleurs de libtexpdf autour du q/Q de tranche", function()
+    assert.is_true(direct.insert_system("tmp/spec-direct-slice/slice-1.svg", 200, 1, 10))
+    state.box.outputYourself(state.box, _G.SILE.typesetter, nil)
+    local events = state.events
+    local is_black
+    is_black = function(color)
+      return color and color.r == 0 and color.g == 0 and color.b == 0
+    end
+    local push_index = nil
+    for i, event in ipairs(events) do
+      if event.kind == "pushColor" and is_black(event.color) then
+        push_index = i
+        break
+      end
+    end
+    assert.is_truthy(push_index, "pushColor noir attendu")
+    local q_index = nil
+    for i = push_index + 1, #events do
+      local event = events[i]
+      if event.kind == "drawRaw" and event.value:match("^q ") then
+        q_index = i
+        break
+      end
+    end
+    assert.is_truthy(q_index, "drawRaw q attendu après pushColor")
+    local final_q = nil
+    for i = #events, 1, -1 do
+      local event = events[i]
+      if event.kind == "drawRaw" and event.value == "Q" then
+        final_q = i
+        break
+      end
+    end
+    assert.is_truthy(final_q, "drawRaw Q final attendu")
+    local last_set = nil
+    for i = 1, final_q - 1 do
+      if events[i].kind == "setColor" then
+        last_set = i
+      end
+    end
+    assert.is_truthy(last_set, "setColor avant Q attendu")
+    assert.is_true(is_black(events[last_set].color), "le dernier setColor avant Q doit être noir")
+    local pop_index = nil
+    for i = final_q + 1, #events do
+      if events[i].kind == "popColor" then
+        pop_index = i
+        break
+      end
+    end
+    return assert.is_truthy(pop_index, "popColor attendu après Q")
   end)
   it("décale le dessin du débord gauche sans élargir la boîte", function()
     assert.is_true(direct.insert_system("tmp/spec-direct-slice/slice-1.svg", 200, 1, 10))
