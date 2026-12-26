@@ -200,11 +200,16 @@ describe "gabc_direct.insert_system", ->
       state.real_sile = _G.SILE
       state.raws = {}
       state.images = {}
+      state.events = {}
       state.box, state.advanced = nil, nil
       raws = state.raws
       images = state.images
+      events = state.events
       _G.SILE = {
-         types: { length: (value) -> { tonumber: -> value } }
+         types: {
+            length: (value) -> { tonumber: -> value }
+            color: (c) -> c
+         }
          typesetter: {
             pushHbox: (_, box) -> state.box = box
             frame: {
@@ -216,7 +221,15 @@ describe "gabc_direct.insert_system", ->
             }
          }
          outputter: {
-            drawRaw: (_, raw) -> raws[#raws + 1] = raw
+            drawRaw: (_, raw) ->
+               raws[#raws + 1] = raw
+               events[#events + 1] = { kind: "drawRaw", value: raw }
+            setColor: (_, color) ->
+               events[#events + 1] = { kind: "setColor", color: color }
+            pushColor: (_, color) ->
+               events[#events + 1] = { kind: "pushColor", color: color }
+            popColor: (_) ->
+               events[#events + 1] = { kind: "popColor" }
             drawImage: (_, source, ...) ->
                images[#images + 1] = { :source, ... }
          }
@@ -225,6 +238,44 @@ describe "gabc_direct.insert_system", ->
    after_each ->
       _G.SILE = state.real_sile
       os.execute "rm -rf tmp/spec-direct-slice"
+
+   it "isole la pile de couleurs de libtexpdf autour du q/Q de tranche", ->
+      assert.is_true direct.insert_system "tmp/spec-direct-slice/slice-1.svg", 200, 1, 10
+      state.box.outputYourself state.box, _G.SILE.typesetter, nil
+      events = state.events
+      is_black = (color) -> color and color.r == 0 and color.g == 0 and color.b == 0
+      push_index = nil
+      for i, event in ipairs events
+         if event.kind == "pushColor" and is_black event.color
+            push_index = i
+            break
+      assert.is_truthy push_index, "pushColor noir attendu"
+      q_index = nil
+      for i = push_index + 1, #events
+         event = events[i]
+         if event.kind == "drawRaw" and event.value\match "^q "
+            q_index = i
+            break
+      assert.is_truthy q_index, "drawRaw q attendu après pushColor"
+      final_q = nil
+      for i = #events, 1, -1
+         event = events[i]
+         if event.kind == "drawRaw" and event.value == "Q"
+            final_q = i
+            break
+      assert.is_truthy final_q, "drawRaw Q final attendu"
+      last_set = nil
+      for i = 1, final_q - 1
+         if events[i].kind == "setColor"
+            last_set = i
+      assert.is_truthy last_set, "setColor avant Q attendu"
+      assert.is_true is_black(events[last_set].color), "le dernier setColor avant Q doit être noir"
+      pop_index = nil
+      for i = final_q + 1, #events
+         if events[i].kind == "popColor"
+            pop_index = i
+            break
+      assert.is_truthy pop_index, "popColor attendu après Q"
 
    it "décale le dessin du débord gauche sans élargir la boîte", ->
       assert.is_true direct.insert_system "tmp/spec-direct-slice/slice-1.svg", 200, 1, 10
