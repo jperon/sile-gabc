@@ -445,6 +445,33 @@ scenario "image-real", ->
    assert_equal SILE.scratch.gabc.lettrine_systemes, SILE.scratch.gabc.lettrine_fusion,
       "drop cap span merged"
 
+scenario "pdf-lettrine-renderers", ->
+   lfs = require "lfs"
+   for renderer in *{ "direct", "sile" }
+      directory = "tmp/spec-sile/cache-pdf-" .. renderer
+      os.execute "rm -rf " .. directory
+      options = {
+         renderer: renderer
+         cache: directory
+         width: "200pt"
+         initial: "2"
+         initialopening: 0
+         initialthreshold: 128
+         initialimage: "spec/fixtures/lettrine-jpx-smask.pdf"
+      }
+      engrave options, "(c4) P(t)uer(f) (::)"
+      -- A warm cache must keep the complete PDF as the drawing source too.
+      engrave options, "(c4) P(t)uer(f) (::)"
+      only_manifest directory
+      found_pdf = false
+      found_png = false
+      for entry in lfs.dir directory
+         if entry\match("image%-%x+%.pdf$") or entry\match("%-dropcap%.pdf$")
+            found_pdf = true
+         found_png = true if entry\match "image%-%x+%.png$"
+      assert_truthy found_pdf, "PDF lettrine cached for " .. renderer
+      assert_equal false, found_png, "no temporary PNG for " .. renderer
+
 scenario "dropcap-merge", ->
    -- Without a drawn image geometry (stub engine), the declared lines span
    -- the systems, and they are merged in one slice.
@@ -1323,6 +1350,18 @@ scenario "helpers-image-loader", ->
    escaped_path = source_path\gsub "%p", "%%%0"
    assert_match "^" .. escaped_path .. ":", key, "image key"
    assert_equal "nope.png", I.image_cache_key({ initialimage: "nope.png" }, "."), "missing image key"
+
+scenario "helpers-pdf-image-loader", ->
+   path = "spec/fixtures/lettrine-jpx-smask.pdf"
+   loader = I.image_loader "", {}
+   image = loader path
+   assert_truthy image, "decoded PDF lettrine"
+   assert_equal 713, image.width, "PDF width"
+   assert_equal 1033, image.height, "PDF height"
+   assert_match "^data:application/pdf;base64,", image.href, "PDF href"
+   raw_image = loader read_file path
+   assert_truthy raw_image, "raw PDF data"
+   assert_equal image.href, raw_image.href, "raw PDF href"
 
 scenario "special-chars", ->
    directory = "tmp/spec-sile/cache-special"

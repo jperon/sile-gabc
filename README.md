@@ -43,7 +43,7 @@ contenant FreeSerif (jamais la fontconfig de l'hôte). `nix build` puis
 
 Le paquet `sile-gabc-direct` est produit par la même fonction, mais son
 wrapper n'ajoute ni librsvg ni Ghostscript : il suffit au rendu `direct`
-(`renderer=direct`), qui dessine notes, paroles et lettrines PNG lui-même.
+(`renderer=direct`), qui dessine notes, paroles et lettrines PNG ou PDF lui-même.
 Hors de ce sous-ensemble, la gravure s'arrête avec « rsvg-convert not
 found ».
 
@@ -127,7 +127,7 @@ name: Kyrie III;
 | `stafflinecolor` | `#000000` | couleur des lignes de portée (et des accents qui les suivent) ; le noir par défaut n'est pas transmis au moteur, qui garde ses accents de rubrique |
 | `annotationcolor` | | couleur de l'annotation seule (numéro de mode, « Intr. ») ; vide = couleur du moteur (noir, ou celle de `stafflinecolor` si elle est transmise) |
 | `initial` | `auto` | lettrine : `auto` (en-tête `initial-style`), `none`/`0`, ou `N` lignes (tout `N >= 1` ; Gregorio ne définit que 0–2) |
-| `initialimage` | | lettrine en image : chemin d'un PNG (ou données PNG brutes), à la place de la lettre |
+| `initialimage` | | lettrine en image : chemin d'un PNG ou d'un PDF/JP2 avec masque graduale (ou données brutes), à la place de la lettre ; PDF pour `direct` et `sile` seulement |
 | `initialprint` | | fichier dessiné à la place de `initialimage` (par exemple PDF JPEG 2000 avec masque), qui ne sert alors qu'au contour et aux dimensions ; rendus `direct` et `sile` seulement |
 | `initialmargin` | padding de la lettrine | écart après l'encre de l'image, en interlignes de portée |
 | `initialheight` | `initial` | hauteur de l'image en lignes de chant ; les lignes suivantes reprennent la pleine largeur |
@@ -240,10 +240,16 @@ La lettrine (l'initiale ornée) est réglée par `initial` : `auto` lit l'en-tê
 lignes de portée. La valeur peut aussi venir de l'en-tête GABC
 (`initial-style: 3;`) ; les options l'emportent sur l'en-tête.
 
-`initialimage` remplace la lettre par une image : le chemin d'un PNG, ou des
-données PNG brutes. L'image est décodée par le paquet (aucune dépendance
-externe : le zlib fourni avec SILE décompresse les données, le reste est en
-Lua pur) :
+`initialimage` remplace la lettre par une image : le chemin d'un PNG, des
+données PNG brutes, ou le PDF de lettrine produit par `graduale` (JPEG 2000
+RGB avec un SMask gris FlateDecode à prédicteur PNG 15). Le PDF complet est
+dessiné par libtexpdf, sans conversion en PNG temporaire ; son masque fournit
+les dimensions et l'habillage. Seuls les PDF à une page, avec une image JPX
+RGB 8 bits dessinée sur toute la MediaBox et ce SMask sont acceptés : les
+autres structures sont rejetées avec une erreur explicite. Le rendu PDF de
+`initialimage` est réservé à `renderer=direct` et `renderer=sile`.
+L'image est décodée par le paquet (aucune dépendance externe : le zlib
+fourni avec SILE décompresse les données, le reste est en Lua pur) :
 
 - si l'image a un canal alpha (RGBA, gris+alpha, palette avec `tRNS`), le
   masque d'encre suit l'alpha ;
@@ -468,10 +474,10 @@ son propre manifeste `<clé>.direct.manifest` et ne touche pas au manifeste
 du rendu par défaut. Une tranche qui sort du sous-ensemble SVG connu (élément
 inconnu, texte sous une transformation d'échelle, glyphes NABC) est rendue
 par la voie externe avec un avertissement, système par système. Une tranche
-qui contient une image (lettrine) est dessinée elle aussi : le PNG est décodé
-une fois dans le cache, sous un nom tiré de son contenu, puis embarqué par
-libtexpdf sans perte avec son masque de transparence (la voie externe, elle,
-le recomprime en JPEG avec perte).
+qui contient une image (lettrine) est dessinée elle aussi : le PNG ou le PDF
+est décodé une fois dans le cache, sous un nom tiré de son contenu, puis
+embarqué par libtexpdf sans perte avec son masque de transparence (la voie
+externe, elle, recomprime le PNG en JPEG avec perte).
 
 Limites : NABC est laissé à la voie externe ; le rendu direct demande un SVG
 bien formé du moteur (c'est sa sortie) et la même police de texte que librsvg

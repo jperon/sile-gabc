@@ -674,11 +674,12 @@ walk_line = (context, node, here) ->
       bounds: M.transform_bounds here, box
    }
 
--- <image>: only a PNG data URI can be drawn directly.
+-- <image>: only PNG and the deterministic PDF lettrine data URIs can be
+-- drawn directly.
 walk_image = (context, node, here) ->
    href = node.attrs["xlink:href"] or node.attrs.href
-   unless href and href\match "^data:image/png;base64,"
-      return "image without a PNG data URI"
+   unless href and (href\match("^data:image/png;base64,") or href\match("^data:application/pdf;base64,"))
+      return "image without a PNG or PDF data URI"
    x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
    width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
    add_operation context, {

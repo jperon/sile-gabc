@@ -183,7 +183,7 @@ describe "gabc_svg.parse", ->
       assert.is_nil result
       assert.truthy err\match "circle"
 
-   it "reports an image that is not a PNG data URI", ->
+   it "reports an image that is not a PNG or PDF data URI", ->
       result, err = read_slice '<svg><image href="x.png" width="1" height="1"/></svg>'
       assert.is_nil result
       assert.truthy err\match "image"
@@ -195,6 +195,10 @@ describe "gabc_svg.parse", ->
 
    it "accepts a PNG data URI image", ->
       parsed = assert read_slice '<svg><image xlink:href="data:image/png;base64,AAAA" x="1" y="2" width="3" height="4"/></svg>'
+      assert.are.equal "image", parsed.ops[1].kind
+
+   it "accepts the PDF lettrine data URI", ->
+      parsed = assert read_slice '<svg><image xlink:href="data:application/pdf;base64,AAAA" x="1" y="2" width="3" height="4"/></svg>'
       assert.are.equal "image", parsed.ops[1].kind
 
 describe "gabc_svg.select", ->

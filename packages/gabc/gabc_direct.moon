@@ -7,10 +7,10 @@
 -- written once in the whole document), and each musical glyph becomes a glyph
 -- of a music font generated from the slice's <defs> (each glyph program once,
 -- drawn by its code). Staff lines, stems and bars are plain rules. A drop cap
--- PNG is decoded once into the cache, under a name made from its content, and
--- drawn by libtexpdf without loss (the external renderer recompresses it as
--- JPEG). A slice outside the known SVG subset is left to the external
--- renderer, with a warning.
+-- PNG or PDF is decoded once into the cache, under a name made from its
+-- content, and drawn by libtexpdf without loss (the external renderer
+-- recompresses PNG as JPEG). A slice outside the known SVG subset is left
+-- to the external renderer, with a warning.
 --
 -- The engine writes the whole piece in every slice and shows one system
 -- through its viewBox: one document is parsed per piece and each slice draws
@@ -20,6 +20,7 @@ gabc_pdf = require "gabc_pdf"
 gabc_svg = require "gabc_svg"
 gabc_musicfont = require "gabc_musicfont"
 gabc_util = require "gabc_util"
+gabc_pdf_image = require "gabc_pdf_image"
 gabc_sha1 = require "gabc_sha1"
 
 M = {}
@@ -29,8 +30,9 @@ file_exists = gabc_util.file_exists
 
 DIRECT_SCALE = 0.75 -- SVG user units (CSS px) to points: 96/72
 BLACK = gabc_svg.BLACK
--- The only image form the SVG parser lets through (walk_image).
-IMAGE_URI = "data:image/png;base64,"
+-- The image forms the SVG parser lets through (walk_image).
+PNG_URI = "data:image/png;base64,"
+PDF_URI = "data:application/pdf;base64,"
 
 music_store = nil
 music_store_directory = nil
@@ -228,7 +230,7 @@ image_box = (op) ->
       height: height
    }
 
--- Draw one <image>: the PNG file prepared in the cache, at the slice's scale
+-- Draw one <image>: the PNG or PDF file prepared in the cache, at the slice's scale
 -- and offset. y is the top of the image in SILE's page frame (y down), as
 -- drawImage expects it. `initialprint` (option gabc.initialprint) remplace
 -- la source dessinée sans toucher au rectangle, tiré des dimensions de
@@ -661,18 +663,29 @@ prepare_slice = (key, svg, directory) ->
    slice_cache.put key, { :document, :reason }
    document, reason
 
--- Decode the PNG of one <image> operation into the slice cache, once: the
--- file is named after the image content, so the same picture always maps to
--- the same file (libtexpdf then embeds it once), and an already written file
--- is never rewritten. Records the file and intrinsic size on the operation.
+-- Decode the PNG or PDF of one <image> operation into the slice cache, once:
+-- the file is named after the image content, so the same picture always maps
+-- to the same file (libtexpdf then embeds it once), and an already written
+-- file is never rewritten. PDF is kept as PDF, never converted to a temporary
+-- PNG. Records the file and intrinsic size on the operation.
 prepare_image = (op, directory) ->
    return true if op.image_path
-   payload = op.href\sub #IMAGE_URI + 1
+   payload, extension, read_size = nil, nil, nil
+   if op.href\sub(1, #PNG_URI) == PNG_URI
+      payload = op.href\sub #PNG_URI + 1
+      extension = ".png"
+      read_size = gabc_util.png_size
+   elseif op.href\sub(1, #PDF_URI) == PDF_URI
+      payload = op.href\sub #PDF_URI + 1
+      extension = ".pdf"
+      read_size = gabc_pdf_image.size
+   else
+      return nil, "unreadable image: unsupported data URI"
    data, err = gabc_util.base64_decode payload
    return nil, "unreadable image: " .. tostring(err) unless data
-   size, size_err = gabc_util.png_size data
+   size, size_err = read_size data
    return nil, "unreadable image: " .. tostring(size_err) unless size
-   path = directory .. "/image-" .. gabc_sha1(data) .. ".png"
+   path = directory .. "/image-" .. gabc_sha1(data) .. extension
    unless file_exists path
       written, write_err = atomic_write path, data
       unless written

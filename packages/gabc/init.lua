@@ -16,6 +16,7 @@ local gabc_bars = require("gabc_bars")
 local gabc_pdf = require("gabc_pdf")
 local gabc_direct = require("gabc_direct")
 local gabc_util = require("gabc_util")
+local gabc_pdf_image = require("gabc_pdf_image")
 local gabc_options = require("gabc_options")
 local VERSION = "sile-gabc/0.1.9"
 local PDF_COMPATIBILITY = "1.4"
@@ -144,7 +145,7 @@ local setting_declarations = {
     "gabc.initialimage",
     "string or nil",
     nil,
-    "Drop cap image: PNG path or data"
+    "Drop cap image: PNG or graduale PDF/JP2 path or data"
   },
   {
     "gabc.initialprint",
@@ -735,6 +736,7 @@ have_rsvg = function()
   return rsvg_checked
 end
 local PNG_SIGNATURE = gabc_util.PNG_SIGNATURE
+local PDF_SIGNATURE = gabc_pdf_image.SIGNATURE
 local u32 = gabc_util.u32
 local png_chunks = gabc_util.png_chunks
 local paeth = gabc_util.paeth
@@ -744,6 +746,7 @@ local luminance = gabc_util.luminance
 local sliding_filter = gabc_util.sliding_filter
 local open_mask = gabc_util.open_mask
 local decode_png_mask = gabc_util.decode_png_mask
+local decode_pdf_mask = gabc_pdf_image.decode
 local base64 = gabc_util.base64
 local image_mask_cache = nil
 local image_key_cache = nil
@@ -757,7 +760,7 @@ copy_image = function(image)
 end
 local read_image_source
 read_image_source = function(source, base_dir)
-  if source:sub(1, #PNG_SIGNATURE) == PNG_SIGNATURE then
+  if source:sub(1, #PNG_SIGNATURE) == PNG_SIGNATURE or source:sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE then
     return source
   end
   local candidates = { }
@@ -786,7 +789,10 @@ image_loader = function(base_dir, options)
     if type(source) ~= "string" then
       return nil
     end
-    source = source:match("^%s*(.-)%s*$")
+    local is_raw = source:sub(1, #PNG_SIGNATURE) == PNG_SIGNATURE or source:sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE
+    if not (is_raw) then
+      source = source:match("^%s*(.-)%s*$")
+    end
     if source == "" then
       return nil
     end
@@ -801,15 +807,30 @@ image_loader = function(base_dir, options)
     if cached and cached.data == data and cached.threshold == threshold and cached.opening == opening then
       return copy_image(cached.image)
     end
-    local decoded, err = decode_png_mask(data, {
-      threshold = threshold,
-      opening = opening
-    })
+    local is_pdf = data:sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE
+    local decoded, err
+    if is_pdf then
+      decoded, err = decode_pdf_mask(data, {
+        threshold = threshold,
+        opening = opening
+      })
+    else
+      decoded, err = decode_png_mask(data, {
+        threshold = threshold,
+        opening = opening
+      })
+    end
     if not decoded then
       SU.warn("gabc: lettrine image ignorée : " .. tostring(err))
       return nil
     end
-    decoded.href = "data:image/png;base64," .. base64(data)
+    decoded.href = ((function()
+      if is_pdf then
+        return "data:application/pdf;base64,"
+      else
+        return "data:image/png;base64,"
+      end
+    end)()) .. base64(data)
     image_mask_cache = {
       data = data,
       threshold = threshold,
@@ -1786,6 +1807,14 @@ local render_gabc
 render_gabc = function(source, options, self, base_dir, dimensions_override, width_override)
   local width, dimensions, renderer, directory, use_manifest
   source, options, width, dimensions, renderer, directory, use_manifest = prepare_input(source, options, dimensions_override, width_override)
+  local pdf_initial_image = option(options, "initialimage")
+  if pdf_initial_image and pdf_initial_image ~= "" and renderer ~= "direct" and renderer ~= "sile" then
+    local pdf_data = read_image_source(pdf_initial_image, base_dir)
+    if pdf_data and pdf_data:sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE then
+      SU.error("gabc: PDF lettrine avec initialimage nécessite renderer=direct ou renderer=sile")
+      return nil
+    end
+  end
   local font_family = sile_font(option(options, "textfont")).family
   local key = cache_key(options, source, width, dimensions, base_dir)
   local extension = (renderer == "sile" or renderer == "direct") and ".svg" or ".pdf"
@@ -1815,7 +1844,7 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   if renderer == "sile" then
     self:loadPackage("svg")
   end
-  render.dropcap_png = nil
+  render.dropcap_file = nil
   render.dropcap_print = nil
   local initial_image = option(options, "initialimage")
   if initial_image and initial_image ~= "" then
@@ -1824,8 +1853,13 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   if renderer == "sile" and initial_image and initial_image ~= "" then
     local data = read_image_source(initial_image, base_dir)
     if data then
-      render.dropcap_png = directory .. "/" .. key .. "-dropcap.png"
-      assert(atomic_write(render.dropcap_png, data))
+      if data:sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE then
+        extension = ".pdf"
+      else
+        extension = ".png"
+      end
+      render.dropcap_file = directory .. "/" .. key .. "-dropcap" .. extension
+      assert(atomic_write(render.dropcap_file, data))
     end
   end
   resolve_manifest(render)
@@ -1842,8 +1876,8 @@ render_gabc = function(source, options, self, base_dir, dimensions_override, wid
   if render.image_pages[1] then
     if render.dropcap_print then
       render.image_pages[1].path = render.dropcap_print
-    elseif render.dropcap_png then
-      render.image_pages[1].path = render.dropcap_png
+    elseif render.dropcap_file then
+      render.image_pages[1].path = render.dropcap_file
     end
   end
   insert_render_systems(render)

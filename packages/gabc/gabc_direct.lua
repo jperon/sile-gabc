@@ -2,13 +2,15 @@ local gabc_pdf = require("gabc_pdf")
 local gabc_svg = require("gabc_svg")
 local gabc_musicfont = require("gabc_musicfont")
 local gabc_util = require("gabc_util")
+local gabc_pdf_image = require("gabc_pdf_image")
 local gabc_sha1 = require("gabc_sha1")
 local M = { }
 local atomic_write = gabc_util.atomic_write
 local file_exists = gabc_util.file_exists
 local DIRECT_SCALE = 0.75
 local BLACK = gabc_svg.BLACK
-local IMAGE_URI = "data:image/png;base64,"
+local PNG_URI = "data:image/png;base64,"
+local PDF_URI = "data:application/pdf;base64,"
 local music_store = nil
 local music_store_directory = nil
 local music_store_for
@@ -889,16 +891,27 @@ prepare_image = function(op, directory)
   if op.image_path then
     return true
   end
-  local payload = op.href:sub(#IMAGE_URI + 1)
+  local payload, extension, read_size = nil, nil, nil
+  if op.href:sub(1, #PNG_URI) == PNG_URI then
+    payload = op.href:sub(#PNG_URI + 1)
+    extension = ".png"
+    read_size = gabc_util.png_size
+  elseif op.href:sub(1, #PDF_URI) == PDF_URI then
+    payload = op.href:sub(#PDF_URI + 1)
+    extension = ".pdf"
+    read_size = gabc_pdf_image.size
+  else
+    return nil, "unreadable image: unsupported data URI"
+  end
   local data, err = gabc_util.base64_decode(payload)
   if not (data) then
     return nil, "unreadable image: " .. tostring(err)
   end
-  local size, size_err = gabc_util.png_size(data)
+  local size, size_err = read_size(data)
   if not (size) then
     return nil, "unreadable image: " .. tostring(size_err)
   end
-  local path = directory .. "/image-" .. gabc_sha1(data) .. ".png"
+  local path = directory .. "/image-" .. gabc_sha1(data) .. extension
   if not (file_exists(path)) then
     local written, write_err = atomic_write(path, data)
     if not (written) then

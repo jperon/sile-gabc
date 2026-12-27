@@ -524,6 +524,42 @@ scenario("image-real", function()
   assert_equal(1, SILE.scratch.gabc.lettrine_systemes, "single-system span")
   return assert_equal(SILE.scratch.gabc.lettrine_systemes, SILE.scratch.gabc.lettrine_fusion, "drop cap span merged")
 end)
+scenario("pdf-lettrine-renderers", function()
+  local lfs = require("lfs")
+  local _list_0 = {
+    "direct",
+    "sile"
+  }
+  for _index_0 = 1, #_list_0 do
+    local renderer = _list_0[_index_0]
+    local directory = "tmp/spec-sile/cache-pdf-" .. renderer
+    os.execute("rm -rf " .. directory)
+    local options = {
+      renderer = renderer,
+      cache = directory,
+      width = "200pt",
+      initial = "2",
+      initialopening = 0,
+      initialthreshold = 128,
+      initialimage = "spec/fixtures/lettrine-jpx-smask.pdf"
+    }
+    engrave(options, "(c4) P(t)uer(f) (::)")
+    engrave(options, "(c4) P(t)uer(f) (::)")
+    only_manifest(directory)
+    local found_pdf = false
+    local found_png = false
+    for entry in lfs.dir(directory) do
+      if entry:match("image%-%x+%.pdf$") or entry:match("%-dropcap%.pdf$") then
+        found_pdf = true
+      end
+      if entry:match("image%-%x+%.png$") then
+        found_png = true
+      end
+    end
+    assert_truthy(found_pdf, "PDF lettrine cached for " .. renderer)
+    assert_equal(false, found_png, "no temporary PNG for " .. renderer)
+  end
+end)
 scenario("dropcap-merge", function()
   local resultat = nil
   with_stub_engine(function()
@@ -1623,6 +1659,18 @@ scenario("helpers-image-loader", function()
   return assert_equal("nope.png", I.image_cache_key({
     initialimage = "nope.png"
   }, "."), "missing image key")
+end)
+scenario("helpers-pdf-image-loader", function()
+  local path = "spec/fixtures/lettrine-jpx-smask.pdf"
+  local loader = I.image_loader("", { })
+  local image = loader(path)
+  assert_truthy(image, "decoded PDF lettrine")
+  assert_equal(713, image.width, "PDF width")
+  assert_equal(1033, image.height, "PDF height")
+  assert_match("^data:application/pdf;base64,", image.href, "PDF href")
+  local raw_image = loader(read_file(path))
+  assert_truthy(raw_image, "raw PDF data")
+  return assert_equal(image.href, raw_image.href, "raw PDF href")
 end)
 scenario("special-chars", function()
   local directory = "tmp/spec-sile/cache-special"

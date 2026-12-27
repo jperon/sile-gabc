@@ -35,6 +35,7 @@ gabc_bars = require "gabc_bars"
 gabc_pdf = require "gabc_pdf"
 gabc_direct = require "gabc_direct"
 gabc_util = require "gabc_util"
+gabc_pdf_image = require "gabc_pdf_image"
 gabc_options = require "gabc_options"
 
 VERSION = "sile-gabc/0.1.9"
@@ -88,7 +89,7 @@ setting_declarations = {
    { "gabc.annotationcolor", "string", "", "Colour of the annotation; empty = engine default" }
    { "gabc.cache", "string", "tmp-gabc", "Cache directory for engraved systems" }
    { "gabc.initial", "string or nil", nil, "Drop cap height in lines: auto, none or N" }
-   { "gabc.initialimage", "string or nil", nil, "Drop cap image: PNG path or data" }
+   { "gabc.initialimage", "string or nil", nil, "Drop cap image: PNG or graduale PDF/JP2 path or data" }
    { "gabc.initialprint", "string or nil", nil, "Drop cap print image: file drawn instead of initialimage, which keeps contour and size" }
    { "gabc.initialmargin", "number or nil", nil, "Gap after the image ink, in staff intervals" }
    { "gabc.initialheight", "number or nil", nil, "Drop cap image height in lines; default: initial" }
@@ -504,10 +505,12 @@ have_rsvg = ->
 -- ---------------------------------------------------------------------------
 -- gabc_env.load_image(source) -> { width, height, rows, href }: rows is the
 -- binary ink mask (gabc_dropcap.mask_from_coverage) and href the SVG data
--- URI. PNG is decoded here without a heavy dependency: zlib ships with SILE,
--- the chunk and scanline handling is plain Lua.
+-- URI. PNG and the deterministic PDF/JP2 lettrines are decoded here without
+-- a heavy dependency: zlib ships with SILE, the chunk and scanline handling
+-- is plain Lua. PDF drawing still uses the complete PDF through drawImage.
 
 PNG_SIGNATURE = gabc_util.PNG_SIGNATURE
+PDF_SIGNATURE = gabc_pdf_image.SIGNATURE
 u32 = gabc_util.u32
 png_chunks = gabc_util.png_chunks
 paeth = gabc_util.paeth
@@ -517,6 +520,7 @@ luminance = gabc_util.luminance
 sliding_filter = gabc_util.sliding_filter
 open_mask = gabc_util.open_mask
 decode_png_mask = gabc_util.decode_png_mask
+decode_pdf_mask = gabc_pdf_image.decode
 base64 = gabc_util.base64
 
 -- One-entry caches of the drop cap image, shared by every render of the
@@ -531,10 +535,11 @@ copy_image = (image) ->
       copy[name] = value
    copy
 
--- A source is either raw PNG data or a path, looked up next to the GABC file
+-- A source is either raw PNG/PDF data or a path, looked up next to the GABC file
 -- first, then through SILE's input paths, then the current directory.
 read_image_source = (source, base_dir) ->
-   if source\sub(1, #PNG_SIGNATURE) == PNG_SIGNATURE
+   if source\sub(1, #PNG_SIGNATURE) == PNG_SIGNATURE or
+         source\sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE
       return source
    candidates = {}
    if base_dir and base_dir != ""
@@ -556,7 +561,8 @@ image_loader = (base_dir, options) ->
    (source) ->
       if type(source) != "string"
          return nil
-      source = source\match "^%s*(.-)%s*$"
+      is_raw = source\sub(1, #PNG_SIGNATURE) == PNG_SIGNATURE or source\sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE
+      source = source\match "^%s*(.-)%s*$" unless is_raw
       if source == ""
          return nil
       data = read_image_source source, base_dir
@@ -572,13 +578,15 @@ image_loader = (base_dir, options) ->
       if cached and cached.data == data and cached.threshold == threshold and
             cached.opening == opening
          return copy_image cached.image
-      decoded, err = decode_png_mask data, {
-         :threshold, :opening
-      }
+      is_pdf = data\sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE
+      decoded, err = if is_pdf
+         decode_pdf_mask data, { :threshold, :opening }
+      else
+         decode_png_mask data, { :threshold, :opening }
       if not decoded
          SU.warn "gabc: lettrine image ignorée : " .. tostring(err)
          return nil
-      decoded.href = "data:image/png;base64," .. base64(data)
+      decoded.href = (if is_pdf then "data:application/pdf;base64," else "data:image/png;base64,") .. base64(data)
       image_mask_cache = { :data, :threshold, :opening, image: decoded }
       copy_image decoded
 
@@ -1593,6 +1601,12 @@ publish_render_scratch = (render) ->
 render_gabc = (source, options, self, base_dir, dimensions_override, width_override) ->
    source, options, width, dimensions, renderer, directory, use_manifest = prepare_input(
       source, options, dimensions_override, width_override)
+   pdf_initial_image = option options, "initialimage"
+   if pdf_initial_image and pdf_initial_image != "" and renderer != "direct" and renderer != "sile"
+      pdf_data = read_image_source pdf_initial_image, base_dir
+      if pdf_data and pdf_data\sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE
+         SU.error "gabc: PDF lettrine avec initialimage nécessite renderer=direct ou renderer=sile"
+         return nil
    font_family = sile_font(option(options, "textfont")).family
    key = cache_key options, source, width, dimensions, base_dir
    -- direct caches its SVG slices like sile; the default renderer caches PDFs.
@@ -1617,8 +1631,8 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
       self\loadPackage "svg"
 
    -- renderer=sile draws the drop cap image with SILE's image outputter, from
-   -- the PNG file: keep it next to the cached slices.
-   render.dropcap_png = nil
+   -- the PNG or PDF file: keep it next to the cached slices.
+   render.dropcap_file = nil
    -- Fichier dessiné à la place de l'image de lettrine (initialprint), résolu
    -- à chaque rendu pour que le cache chaud et la relecture du manifeste
    -- suivent l'option de la pièce. Le SVG et la clé du cache n'en dépendent
@@ -1630,8 +1644,9 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    if renderer == "sile" and initial_image and initial_image != ""
       data = read_image_source initial_image, base_dir
       if data
-         render.dropcap_png = directory .. "/" .. key .. "-dropcap.png"
-         assert atomic_write render.dropcap_png, data
+         extension = if data\sub(1, #PDF_SIGNATURE) == PDF_SIGNATURE then ".pdf" else ".png"
+         render.dropcap_file = directory .. "/" .. key .. "-dropcap" .. extension
+         assert atomic_write render.dropcap_file, data
 
    resolve_manifest render
    load_render_cache render
@@ -1649,8 +1664,8 @@ render_gabc = (source, options, self, base_dir, dimensions_override, width_overr
    if render.image_pages[1]
       if render.dropcap_print
          render.image_pages[1].path = render.dropcap_print
-      elseif render.dropcap_png
-         render.image_pages[1].path = render.dropcap_png
+      elseif render.dropcap_file
+         render.image_pages[1].path = render.dropcap_file
 
    insert_render_systems render
    publish_render_scratch render

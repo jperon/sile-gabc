@@ -92,6 +92,18 @@ describe "gabc_direct.prepare_image", ->
       assert.are.equal op.image_path, again.image_path
       assert.are.equal "sentinelle", read again.image_path
 
+   it "conserve un PDF/JP2 avec masque sans créer de PNG temporaire", ->
+      handle = assert io.open "spec/fixtures/lettrine-jpx-smask.pdf", "rb"
+      pdf_data = handle\read "*a"
+      handle\close!
+      op = image_op!
+      op.href = "data:application/pdf;base64," .. u.base64 pdf_data
+      assert.is_true direct.prepare_image op, image_directory
+      assert.is_truthy op.image_path\match "image%-%x+%.pdf$"
+      assert.are.equal pdf_data, read op.image_path
+      assert.are.equal 713, op.image_width
+      assert.are.equal 1033, op.image_height
+
    it "replie sur une erreur lisible pour un PNG illisible", ->
       op = image_op!
       op.href = "data:image/png;base64,!!!!"

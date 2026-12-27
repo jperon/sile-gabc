@@ -989,8 +989,8 @@ end
 local walk_image
 walk_image = function(context, node, here)
   local href = node.attrs["xlink:href"] or node.attrs.href
-  if not (href and href:match("^data:image/png;base64,")) then
-    return "image without a PNG data URI"
+  if not (href and (href:match("^data:image/png;base64,") or href:match("^data:application/pdf;base64,"))) then
+    return "image without a PNG or PDF data URI"
   end
   local x, y = tonumber(node.attrs.x) or 0, tonumber(node.attrs.y) or 0
   local width, height = tonumber(node.attrs.width) or 0, tonumber(node.attrs.height) or 0
