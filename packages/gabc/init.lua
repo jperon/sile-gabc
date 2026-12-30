@@ -345,7 +345,7 @@ sile_measure = function(family, weight, style)
   local options = measure_font_options(family, weight, style)
   local layout
   layout = function(text)
-    local items = SILE.shaper:shapeToken(text, options)
+    local items = gabc_direct.shape_token(text, options)
     local width = 0
     for i = 1, #items do
       width = width + items[i].width

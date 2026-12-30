@@ -385,6 +385,90 @@ font_options = (family, size_px, style, weight, variant) ->
       options.features = features == "" and "+smcp" or features .. ",+smcp"
    options
 
+-- Diacritiques combinants (U+0300-U+036F) et leur équivalent espaçant
+-- présent dans la police principale. Clé/valeur en UTF-8.
+spacing_accent = {
+   "\204\129": "´"  -- U+0301
+   "\204\128": "`"  -- U+0300
+   "\204\136": "¨"  -- U+0308
+   "\204\132": "¯"  -- U+0304
+   "\204\130": "ˆ"  -- U+0302
+   "\204\131": "˜"  -- U+0303
+   "\204\134": "˘"  -- U+0306
+   "\204\140": "ˇ"  -- U+030C
+}
+
+has_combining = (text) ->
+   i = 1
+   n = #text
+   while i <= n
+      b = string.byte text, i
+      if b == 0xCC
+         b2 = string.byte text, i + 1
+         return true if b2 and b2 >= 0x80 and b2 <= 0xBF
+      elseif b == 0xCD
+         b2 = string.byte text, i + 1
+         return true if b2 and b2 >= 0x80 and b2 <= 0xAF
+      i += 1
+   false
+
+-- Copie superficielle d'un élément de mise en forme (ne pas muter un élément
+-- partagé par un cache du shaper).
+copy_item = (item) ->
+   copied = {}
+   for k, v in pairs item
+      copied[k] = v
+   copied
+
+-- Met en forme un texte. Pour une police sans diacritique combinant mais avec
+-- l'accent espaçant, remplace le .notdef du combinant par l'accent espaçant de
+-- la police demandée, centré sur la lettre de base, sans avance.
+shape_token = (text, options) ->
+   normal = -> SILE.shaper\shapeToken text, options
+   return normal! unless has_combining text
+   hb = require "shapers.harfbuzz"
+   items = hb.shapeToken SILE.shaper, text, options
+   -- Aucun glyphe manquant : rendu habituel (avec repli SILE éventuel).
+   missing = false
+   for item in *items
+      if item.gid == 0
+         missing = true
+         break
+   return normal! unless missing
+   -- Remplace chaque combinant manquant dont l'équivalent espaçant existe.
+   result = {}
+   for i = 1, #items
+      item = items[i]
+      if item.gid == 0 and item.text and spacing_accent[item.text]
+         accent_char = spacing_accent[item.text]
+         accent_items = hb.shapeToken SILE.shaper, accent_char, options
+         accent = accent_items and accent_items[1]
+         if not accent or accent.gid == 0
+            return normal!
+         -- Largeur de la lettre de base qui précède (œ = la lettre entière).
+         base_width = 0
+         if i > 1
+            prev = items[i - 1]
+            base_width = prev.width or prev.glyphAdvance or 0
+         accent_width = accent.width or accent.glyphAdvance or 0
+         replaced = copy_item item
+         replaced.gid = accent.gid
+         replaced.width = 0
+         replaced.glyphAdvance = 0
+         -- Centre l'accent sur la base : le stylo est après la base, on
+         -- remonte de (base + accent) / 2 pour aligner les centres.
+         replaced.x_offset = -((base_width + accent_width) / 2)
+         replaced.y_offset = 0
+         -- index conservé, fontOptions absent (police principale).
+         replaced.fontOptions = nil
+         result[#result + 1] = replaced
+      elseif item.gid == 0
+         -- Glyphe manquant sans équivalent : repli normal.
+         return normal!
+      else
+         result[#result + 1] = item
+   result
+
 -- Shape the characters into runs; a run is broken by a font change, an
 -- absolute x or a baseline shift. Returns the runs (with their shaped items
 -- and the colour of each item) and the layout events. Cached on the operation:
@@ -400,7 +484,7 @@ shape_text = (op) ->
       if text_run
          text_run.options = font_options text_run.family, text_run.size,
             text_run.style, text_run.weight, text_run.variant
-         text_run.items = SILE.shaper\shapeToken text_run.text, text_run.options
+         text_run.items = shape_token text_run.text, text_run.options
          text_run.width = 0
          -- Letter spacing: pango adds it to every glyph advance.
          spacing = (op.letter_spacing or 0) * DIRECT_SCALE
@@ -808,5 +892,6 @@ M.draw_image = draw_image
 
 -- Exposés pour les specs du dessin de texte.
 M.draw_text_run = draw_text_run
+M.shape_token = shape_token
 
 M

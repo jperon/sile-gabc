@@ -506,6 +506,99 @@ font_options = function(family, size_px, style, weight, variant)
   end
   return options
 end
+local spacing_accent = {
+  ["\204\129"] = "´",
+  ["\204\128"] = "`",
+  ["\204\136"] = "¨",
+  ["\204\132"] = "¯",
+  ["\204\130"] = "ˆ",
+  ["\204\131"] = "˜",
+  ["\204\134"] = "˘",
+  ["\204\140"] = "ˇ"
+}
+local has_combining
+has_combining = function(text)
+  local i = 1
+  local n = #text
+  while i <= n do
+    local b = string.byte(text, i)
+    if b == 0xCC then
+      local b2 = string.byte(text, i + 1)
+      if b2 and b2 >= 0x80 and b2 <= 0xBF then
+        return true
+      end
+    elseif b == 0xCD then
+      local b2 = string.byte(text, i + 1)
+      if b2 and b2 >= 0x80 and b2 <= 0xAF then
+        return true
+      end
+    end
+    i = i + 1
+  end
+  return false
+end
+local copy_item
+copy_item = function(item)
+  local copied = { }
+  for k, v in pairs(item) do
+    copied[k] = v
+  end
+  return copied
+end
+local shape_token
+shape_token = function(text, options)
+  local normal
+  normal = function()
+    return SILE.shaper:shapeToken(text, options)
+  end
+  if not (has_combining(text)) then
+    return normal()
+  end
+  local hb = require("shapers.harfbuzz")
+  local items = hb.shapeToken(SILE.shaper, text, options)
+  local missing = false
+  for _index_0 = 1, #items do
+    local item = items[_index_0]
+    if item.gid == 0 then
+      missing = true
+      break
+    end
+  end
+  if not (missing) then
+    return normal()
+  end
+  local result = { }
+  for i = 1, #items do
+    local item = items[i]
+    if item.gid == 0 and item.text and spacing_accent[item.text] then
+      local accent_char = spacing_accent[item.text]
+      local accent_items = hb.shapeToken(SILE.shaper, accent_char, options)
+      local accent = accent_items and accent_items[1]
+      if not accent or accent.gid == 0 then
+        return normal()
+      end
+      local base_width = 0
+      if i > 1 then
+        local prev = items[i - 1]
+        base_width = prev.width or prev.glyphAdvance or 0
+      end
+      local accent_width = accent.width or accent.glyphAdvance or 0
+      local replaced = copy_item(item)
+      replaced.gid = accent.gid
+      replaced.width = 0
+      replaced.glyphAdvance = 0
+      replaced.x_offset = -((base_width + accent_width) / 2)
+      replaced.y_offset = 0
+      replaced.fontOptions = nil
+      result[#result + 1] = replaced
+    elseif item.gid == 0 then
+      return normal()
+    else
+      result[#result + 1] = item
+    end
+  end
+  return result
+end
 local shape_text
 shape_text = function(op)
   if op.shaped_events then
@@ -519,7 +612,7 @@ shape_text = function(op)
   flush = function()
     if text_run then
       text_run.options = font_options(text_run.family, text_run.size, text_run.style, text_run.weight, text_run.variant)
-      text_run.items = SILE.shaper:shapeToken(text_run.text, text_run.options)
+      text_run.items = shape_token(text_run.text, text_run.options)
       text_run.width = 0
       local spacing = (op.letter_spacing or 0) * DIRECT_SCALE
       local _list_0 = text_run.items
@@ -1044,4 +1137,5 @@ M.prepare_image = prepare_image
 M.image_box = image_box
 M.draw_image = draw_image
 M.draw_text_run = draw_text_run
+M.shape_token = shape_token
 return M
