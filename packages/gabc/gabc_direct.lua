@@ -598,95 +598,27 @@ text_run_color = function(text_run, index)
   end
   return BLACK
 end
+local fallback_index
+fallback_index = function(text, item, cursor)
+  if item.text and item.text ~= "" then
+    local pos = string.find(text, item.text, cursor, true)
+    if pos then
+      return (pos - 1), (pos + #item.text)
+    end
+  end
+  return (item.index or 0), math.max(cursor, (item.index or 0) + 1 + #(item.text or ""))
+end
 local draw_text_run
 draw_text_run = function(text_run, pen_x, pen_y, x0, y0, scale)
-  local has_fallback_font = false
+  local groups = { }
+  local cursor = 1
   local _list_0 = text_run.items
   for _index_0 = 1, #_list_0 do
     local item = _list_0[_index_0]
-    if item.fontOptions ~= nil then
-      has_fallback_font = true
-      break
-    end
-  end
-  if not (has_fallback_font) then
-    SILE.outputter:setFont(text_run.options)
-    local groups = { }
-    local _list_1 = text_run.items
-    for _index_0 = 1, #_list_1 do
-      local item = _list_1[_index_0]
-      local color = text_run_color(text_run, item.index)
-      local key = table.concat(color, ",")
-      local group = groups[#groups]
-      if not (group and group.key == key) then
-        group = {
-          key = key,
-          color = color,
-          items = { },
-          width = 0
-        }
-        groups[#groups + 1] = group
-      end
-      group.items[#group.items + 1] = {
-        gid = item.gid,
-        glyphAdvance = item.glyphAdvance,
-        width = item.width,
-        x_offset = item.x_offset,
-        y_offset = item.y_offset
-      }
-      group.width = group.width + item.width
-    end
-    for _index_0 = 1, #groups do
-      local group = groups[_index_0]
-      SILE.outputter:setColor(SILE.types.color({
-        r = group.color[1] / 255,
-        g = group.color[2] / 255,
-        b = group.color[3] / 255
-      }))
-      SILE.outputter:setCursor((x0 + DIRECT_SCALE * pen_x) / scale, y0 + DIRECT_SCALE * pen_y)
-      local simple = true
-      local codes = { }
-      local _list_2 = group.items
-      for _index_1 = 1, #_list_2 do
-        local item = _list_2[_index_1]
-        if (item.x_offset or 0) ~= 0 or (item.y_offset or 0) ~= 0 then
-          simple = false
-        end
-        codes[#codes + 1] = item.gid
-      end
-      if simple then
-        SILE.outputter:drawHbox({
-          glyphString = codes
-        }, group.width)
-      else
-        SILE.outputter:drawHbox({
-          glyphString = { },
-          complex = true,
-          items = group.items
-        }, group.width)
-      end
-      pen_x = pen_x + (group.width / DIRECT_SCALE * scale)
-    end
-    return 
-  end
-  local fallback = SILE and SILE.shaper and SILE.shaper._name == "fallback"
-  local groups = { }
-  local cursor = 1
-  local _list_1 = text_run.items
-  for _index_0 = 1, #_list_1 do
-    local item = _list_1[_index_0]
     local font = item.fontOptions or text_run.options
     local index = item.index
-    if fallback and item.text and item.text ~= "" then
-      local pos = string.find(text_run.text, item.text, cursor, true)
-      if pos then
-        index = pos - 1
-        cursor = pos + #item.text
-      else
-        cursor = math.max(cursor, (index or 0) + 1 + #item.text)
-      end
-    else
-      cursor = math.max(cursor, (index or 0) + 1 + #(item.text or ""))
+    if item.fontOptions then
+      index, cursor = fallback_index(text_run.text, item, cursor)
     end
     local color = text_run_color(text_run, index)
     local key = table.concat(color, ",")
@@ -710,9 +642,13 @@ draw_text_run = function(text_run, pen_x, pen_y, x0, y0, scale)
     }
     group.width = group.width + item.width
   end
+  local current_font = nil
   for _index_0 = 1, #groups do
     local group = groups[_index_0]
-    SILE.outputter:setFont(group.font)
+    if group.font ~= current_font then
+      SILE.outputter:setFont(group.font)
+      current_font = group.font
+    end
     SILE.outputter:setColor(SILE.types.color({
       r = group.color[1] / 255,
       g = group.color[2] / 255,
@@ -721,9 +657,9 @@ draw_text_run = function(text_run, pen_x, pen_y, x0, y0, scale)
     SILE.outputter:setCursor((x0 + DIRECT_SCALE * pen_x) / scale, y0 + DIRECT_SCALE * pen_y)
     local simple = true
     local codes = { }
-    local _list_2 = group.items
-    for _index_1 = 1, #_list_2 do
-      local item = _list_2[_index_1]
+    local _list_1 = group.items
+    for _index_1 = 1, #_list_1 do
+      local item = _list_1[_index_1]
       if (item.x_offset or 0) ~= 0 or (item.y_offset or 0) ~= 0 then
         simple = false
       end
