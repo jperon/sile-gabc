@@ -18,7 +18,7 @@ local gabc_direct = require("gabc_direct")
 local gabc_util = require("gabc_util")
 local gabc_pdf_image = require("gabc_pdf_image")
 local gabc_options = require("gabc_options")
-local VERSION = "sile-gabc/0.1.9"
+local VERSION = "sile-gabc/0.1.10"
 local PDF_COMPATIBILITY = "1.4"
 local SVG_PER_PT = gabc_options.SVG_PER_PT
 local SVG_RIGHT_MARGIN = 12
@@ -345,7 +345,7 @@ sile_measure = function(family, weight, style)
   local options = measure_font_options(family, weight, style)
   local layout
   layout = function(text)
-    local items = SILE.shaper:shapeToken(text, options)
+    local items = gabc_direct.shape_token(text, options)
     local width = 0
     for i = 1, #items do
       width = width + items[i].width

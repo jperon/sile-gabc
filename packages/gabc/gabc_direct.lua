@@ -506,6 +506,83 @@ font_options = function(family, size_px, style, weight, variant)
   end
   return options
 end
+local spacing_accent = {
+  ["\204\129"] = "´",
+  ["\204\128"] = "`",
+  ["\204\136"] = "¨",
+  ["\204\132"] = "¯",
+  ["\204\130"] = "ˆ",
+  ["\204\131"] = "˜",
+  ["\204\134"] = "˘",
+  ["\204\140"] = "ˇ"
+}
+local has_combining
+has_combining = function(text)
+  return (text:find("\204[\128-\191]") or text:find("\205[\128-\175]")) ~= nil
+end
+local copy_item
+copy_item = function(item)
+  local copied = { }
+  for k, v in pairs(item) do
+    copied[k] = v
+  end
+  return copied
+end
+local shape_token
+shape_token = function(text, options)
+  local normal
+  normal = function()
+    return SILE.shaper:shapeToken(text, options)
+  end
+  if not (has_combining(text)) then
+    return normal()
+  end
+  local hb = require("shapers.harfbuzz")
+  local items = hb.shapeToken(SILE.shaper, text, options)
+  local missing = false
+  for _index_0 = 1, #items do
+    local item = items[_index_0]
+    if item.gid == 0 then
+      missing = true
+      break
+    end
+  end
+  if not (missing) then
+    return normal()
+  end
+  local result = { }
+  for i = 1, #items do
+    local item = items[i]
+    local mark = item.gid == 0 and item.text and item.text:match("[\204\205][\128-\191]$")
+    if mark and spacing_accent[mark] then
+      local accent_char = spacing_accent[mark]
+      local accent_items = hb.shapeToken(SILE.shaper, accent_char, options)
+      local accent = accent_items and accent_items[1]
+      if not accent or accent.gid == 0 then
+        return normal()
+      end
+      local base_width = 0
+      if i > 1 then
+        local prev = items[i - 1]
+        base_width = prev.width or prev.glyphAdvance or 0
+      end
+      local accent_width = accent.width or accent.glyphAdvance or 0
+      local replaced = copy_item(item)
+      replaced.gid = accent.gid
+      replaced.width = 0
+      replaced.glyphAdvance = 0
+      replaced.x_offset = -((base_width + accent_width) / 2)
+      replaced.y_offset = 0
+      replaced.fontOptions = nil
+      result[#result + 1] = replaced
+    elseif item.gid == 0 then
+      return normal()
+    else
+      result[#result + 1] = item
+    end
+  end
+  return result
+end
 local shape_text
 shape_text = function(op)
   if op.shaped_events then
@@ -519,7 +596,7 @@ shape_text = function(op)
   flush = function()
     if text_run then
       text_run.options = font_options(text_run.family, text_run.size, text_run.style, text_run.weight, text_run.variant)
-      text_run.items = SILE.shaper:shapeToken(text_run.text, text_run.options)
+      text_run.items = shape_token(text_run.text, text_run.options)
       text_run.width = 0
       local spacing = (op.letter_spacing or 0) * DIRECT_SCALE
       local _list_0 = text_run.items
@@ -598,18 +675,34 @@ text_run_color = function(text_run, index)
   end
   return BLACK
 end
+local fallback_index
+fallback_index = function(text, item, cursor)
+  if item.text and item.text ~= "" then
+    local pos = string.find(text, item.text, cursor, true)
+    if pos then
+      return (pos - 1), (pos + #item.text)
+    end
+  end
+  return (item.index or 0), math.max(cursor, (item.index or 0) + 1 + #(item.text or ""))
+end
 local draw_text_run
 draw_text_run = function(text_run, pen_x, pen_y, x0, y0, scale)
-  SILE.outputter:setFont(text_run.options)
   local groups = { }
+  local cursor = 1
   local _list_0 = text_run.items
   for _index_0 = 1, #_list_0 do
     local item = _list_0[_index_0]
-    local color = text_run_color(text_run, item.index)
+    local font = item.fontOptions or text_run.options
+    local index = item.index
+    if item.fontOptions then
+      index, cursor = fallback_index(text_run.text, item, cursor)
+    end
+    local color = text_run_color(text_run, index)
     local key = table.concat(color, ",")
     local group = groups[#groups]
-    if not (group and group.key == key) then
+    if not (group and group.font == font and group.key == key) then
       group = {
+        font = font,
         key = key,
         color = color,
         items = { },
@@ -626,8 +719,13 @@ draw_text_run = function(text_run, pen_x, pen_y, x0, y0, scale)
     }
     group.width = group.width + item.width
   end
+  local current_font = nil
   for _index_0 = 1, #groups do
     local group = groups[_index_0]
+    if group.font ~= current_font then
+      SILE.outputter:setFont(group.font)
+      current_font = group.font
+    end
     SILE.outputter:setColor(SILE.types.color({
       r = group.color[1] / 255,
       g = group.color[2] / 255,
@@ -1022,4 +1120,6 @@ M.bounded_cache = bounded_cache
 M.prepare_image = prepare_image
 M.image_box = image_box
 M.draw_image = draw_image
+M.draw_text_run = draw_text_run
+M.shape_token = shape_token
 return M

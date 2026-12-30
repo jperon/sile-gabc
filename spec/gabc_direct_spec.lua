@@ -260,7 +260,7 @@ describe("gabc_direct.draw_image", function()
     return assert.are.equal("img.png", op.image_path)
   end)
 end)
-return describe("gabc_direct.insert_system", function()
+describe("gabc_direct.insert_system", function()
   local state = { }
   before_each(function()
     os.execute("mkdir -p tmp/spec-direct-slice")
@@ -420,5 +420,547 @@ return describe("gabc_direct.insert_system", function()
     assert.are.equal(2, #state.images)
     assert.is_truthy(state.images[2].source:match("%.png$"))
     return assert.are_not.equal("lettrine.pdf", state.images[2].source)
+  end)
+end)
+describe("gabc_direct.shape_token", function()
+  local real_sile = nil
+  local real_hb = nil
+  before_each(function()
+    real_sile = _G.SILE
+    real_hb = package.loaded["shapers.harfbuzz"]
+  end)
+  after_each(function()
+    _G.SILE = real_sile
+    package.loaded["shapers.harfbuzz"] = real_hb
+  end)
+  it("sans combinant : appel unique inchangé", function()
+    local calls = { }
+    local sentinel = {
+      {
+        gid = 42,
+        width = 9,
+        glyphAdvance = 9
+      }
+    }
+    _G.SILE = {
+      shaper = {
+        shapeToken = function(self, text, options)
+          calls[#calls + 1] = {
+            text = text,
+            options = options
+          }
+          return sentinel
+        end
+      }
+    }
+    local options = {
+      family = "Minion Pro"
+    }
+    local result = direct.shape_token("abc", options)
+    assert.are.equal(sentinel, result)
+    assert.are.equal(1, #calls)
+    assert.are.equal("abc", calls[1].text)
+    return assert.are.equal(options, calls[1].options)
+  end)
+  return it("œ́ manquant : une seule œ, accent de largeur nulle centré, largeur totale = largeur sans accent", function()
+    local normal_calls = 0
+    _G.SILE = {
+      shaper = {
+        shapeToken = function(...)
+          normal_calls = normal_calls + 1
+        end,
+        { }
+      }
+    }
+    local hb_calls = { }
+    package.loaded["shapers.harfbuzz"] = {
+      shapeToken = function(self, text, options)
+        hb_calls[#hb_calls + 1] = {
+          text = text,
+          options = options
+        }
+        if text == "œ\204\129" then
+          return {
+            {
+              gid = 100,
+              width = 10,
+              glyphAdvance = 10,
+              text = "",
+              index = 0
+            },
+            {
+              gid = 0,
+              width = 0,
+              glyphAdvance = 0,
+              text = "œ\204\129",
+              index = 0
+            }
+          }
+        end
+        if text == "´" then
+          return {
+            {
+              gid = 200,
+              width = 4,
+              glyphAdvance = 4,
+              text = "´",
+              index = 0
+            }
+          }
+        end
+        return { }
+      end
+    }
+    local options = {
+      family = "Minion Pro"
+    }
+    local result = direct.shape_token("œ\204\129", options)
+    assert.are.equal(0, normal_calls)
+    assert.are.equal(2, #result)
+    assert.are.equal(100, result[1].gid)
+    assert.are.equal(10, result[1].width)
+    assert.are.equal(100, result[1].gid)
+    local accent = result[2]
+    assert.are.equal(200, accent.gid)
+    assert.are.equal(0, accent.width)
+    assert.are.equal(0, accent.glyphAdvance)
+    assert.are.equal(-7, accent.x_offset)
+    assert.are.equal(0, accent.y_offset)
+    assert.are.equal(0, accent.index)
+    assert.is_nil(accent.fontOptions)
+    local total = 0
+    for _index_0 = 1, #result do
+      local item = result[_index_0]
+      total = total + item.width
+    end
+    return assert.are.equal(10, total)
+  end)
+end)
+return describe("gabc_direct.draw_text_run", function()
+  it("garde le chemin sans fontOptions inchangé", function()
+    local calls = { }
+    local real = _G.SILE
+    _G.SILE = {
+      shaper = {
+        _name = "harfbuzz"
+      },
+      types = {
+        color = function(c)
+          return c
+        end
+      },
+      outputter = {
+        setFont = function(_, opts)
+          calls[#calls + 1] = {
+            kind = "setFont",
+            options = opts
+          }
+        end,
+        setColor = function(_, color)
+          calls[#calls + 1] = {
+            kind = "setColor",
+            color = color
+          }
+        end,
+        setCursor = function(_, x, y)
+          calls[#calls + 1] = {
+            kind = "setCursor",
+            x = x,
+            y = y
+          }
+        end,
+        drawHbox = function(_, spec, width)
+          calls[#calls + 1] = {
+            kind = "drawHbox",
+            spec = spec,
+            width = width
+          }
+        end
+      }
+    }
+    local opts = {
+      family = "Minion"
+    }
+    local black = {
+      0,
+      0,
+      0
+    }
+    local red = {
+      255,
+      0,
+      0
+    }
+    local run = {
+      options = opts,
+      text = "ab",
+      colors = {
+        [1] = black,
+        [2] = red
+      },
+      items = {
+        {
+          gid = 10,
+          glyphAdvance = 6,
+          width = 6,
+          x_offset = 0,
+          y_offset = 0,
+          index = 0,
+          text = "a"
+        },
+        {
+          gid = 11,
+          glyphAdvance = 7,
+          width = 7,
+          x_offset = 0,
+          y_offset = 0,
+          index = 1,
+          text = "b"
+        }
+      }
+    }
+    direct.draw_text_run(run, 0, 0, 100, 200, 1)
+    _G.SILE = real
+    local kinds
+    do
+      local _accum_0 = { }
+      local _len_0 = 1
+      for _index_0 = 1, #calls do
+        local c = calls[_index_0]
+        _accum_0[_len_0] = c.kind
+        _len_0 = _len_0 + 1
+      end
+      kinds = _accum_0
+    end
+    assert.are.same({
+      "setFont",
+      "setColor",
+      "setCursor",
+      "drawHbox",
+      "setColor",
+      "setCursor",
+      "drawHbox"
+    }, kinds)
+    assert.are.equal(opts, calls[1].options)
+    local hboxes
+    do
+      local _accum_0 = { }
+      local _len_0 = 1
+      for _index_0 = 1, #calls do
+        local c = calls[_index_0]
+        if c.kind == "drawHbox" then
+          _accum_0[_len_0] = c
+          _len_0 = _len_0 + 1
+        end
+      end
+      hboxes = _accum_0
+    end
+    assert.are.equal(2, #hboxes)
+    assert.are.same({
+      10
+    }, hboxes[1].spec.glyphString)
+    assert.are.same({
+      11
+    }, hboxes[2].spec.glyphString)
+    assert.are.equal(6, hboxes[1].width)
+    assert.are.equal(7, hboxes[2].width)
+    local cursors
+    do
+      local _accum_0 = { }
+      local _len_0 = 1
+      for _index_0 = 1, #calls do
+        local c = calls[_index_0]
+        if c.kind == "setCursor" then
+          _accum_0[_len_0] = c
+          _len_0 = _len_0 + 1
+        end
+      end
+      cursors = _accum_0
+    end
+    assert.near(100, cursors[1].x, 1e-9)
+    assert.near(200, cursors[1].y, 1e-9)
+    assert.near(100 + 6, cursors[2].x, 1e-9)
+    return assert.near(200, cursors[2].y, 1e-9)
+  end)
+  it("groupe par police et couleur avec un item de repli au milieu", function()
+    local calls = { }
+    local real = _G.SILE
+    _G.SILE = {
+      shaper = {
+        _name = "fallback"
+      },
+      types = {
+        color = function(c)
+          return c
+        end
+      },
+      outputter = {
+        setFont = function(_, opts)
+          calls[#calls + 1] = {
+            kind = "setFont",
+            options = opts
+          }
+        end,
+        setColor = function(_, color)
+          calls[#calls + 1] = {
+            kind = "setColor",
+            color = color
+          }
+        end,
+        setCursor = function(_, x, y)
+          calls[#calls + 1] = {
+            kind = "setCursor",
+            x = x,
+            y = y
+          }
+        end,
+        drawHbox = function(_, spec, width)
+          calls[#calls + 1] = {
+            kind = "drawHbox",
+            spec = spec,
+            width = width
+          }
+        end
+      }
+    }
+    local main_opts = {
+      family = "Minion"
+    }
+    local fallback_opts = {
+      family = "Garamond"
+    }
+    local black = {
+      0,
+      0,
+      0
+    }
+    local run = {
+      options = main_opts,
+      text = "axb",
+      colors = {
+        [1] = black,
+        [2] = black,
+        [3] = black
+      },
+      items = {
+        {
+          gid = 10,
+          glyphAdvance = 6,
+          width = 6,
+          x_offset = 0,
+          y_offset = 0,
+          index = 0,
+          text = "a"
+        },
+        {
+          gid = 99,
+          glyphAdvance = 8,
+          width = 8,
+          x_offset = 0,
+          y_offset = 0,
+          index = 0,
+          text = "x",
+          fontOptions = fallback_opts
+        },
+        {
+          gid = 11,
+          glyphAdvance = 7,
+          width = 7,
+          x_offset = 0,
+          y_offset = 0,
+          index = 2,
+          text = "b"
+        }
+      }
+    }
+    direct.draw_text_run(run, 10, 20, 100, 200, 1)
+    _G.SILE = real
+    local set_fonts
+    do
+      local _accum_0 = { }
+      local _len_0 = 1
+      for _index_0 = 1, #calls do
+        local c = calls[_index_0]
+        if c.kind == "setFont" then
+          _accum_0[_len_0] = c
+          _len_0 = _len_0 + 1
+        end
+      end
+      set_fonts = _accum_0
+    end
+    assert.are.equal(3, #set_fonts)
+    assert.are.equal(main_opts, set_fonts[1].options)
+    assert.are.equal(fallback_opts, set_fonts[2].options)
+    assert.are.equal(main_opts, set_fonts[3].options)
+    local hboxes
+    do
+      local _accum_0 = { }
+      local _len_0 = 1
+      for _index_0 = 1, #calls do
+        local c = calls[_index_0]
+        if c.kind == "drawHbox" then
+          _accum_0[_len_0] = c
+          _len_0 = _len_0 + 1
+        end
+      end
+      hboxes = _accum_0
+    end
+    assert.are.equal(3, #hboxes)
+    assert.are.same({
+      10
+    }, hboxes[1].spec.glyphString)
+    assert.are.equal(6, hboxes[1].width)
+    assert.are.same({
+      99
+    }, hboxes[2].spec.glyphString)
+    assert.are.equal(8, hboxes[2].width)
+    assert.are.same({
+      11
+    }, hboxes[3].spec.glyphString)
+    assert.are.equal(7, hboxes[3].width)
+    local cursors
+    do
+      local _accum_0 = { }
+      local _len_0 = 1
+      for _index_0 = 1, #calls do
+        local c = calls[_index_0]
+        if c.kind == "setCursor" then
+          _accum_0[_len_0] = c
+          _len_0 = _len_0 + 1
+        end
+      end
+      cursors = _accum_0
+    end
+    assert.near(100 + 0.75 * 10, cursors[1].x, 1e-9)
+    assert.near(100 + 0.75 * 10 + 6, cursors[2].x, 1e-9)
+    assert.near(100 + 0.75 * 10 + 6 + 8, cursors[3].x, 1e-9)
+    assert.near(200 + 0.75 * 20, cursors[1].y, 1e-9)
+    assert.near(200 + 0.75 * 20, cursors[2].y, 1e-9)
+    return assert.near(200 + 0.75 * 20, cursors[3].y, 1e-9)
+  end)
+  return it("retrouve la couleur d'un item de repli à index relatif", function()
+    local calls = { }
+    local real = _G.SILE
+    _G.SILE = {
+      shaper = {
+        _name = "fallback"
+      },
+      types = {
+        color = function(c)
+          return c
+        end
+      },
+      outputter = {
+        setFont = function(_, opts)
+          calls[#calls + 1] = {
+            kind = "setFont",
+            options = opts
+          }
+        end,
+        setColor = function(_, color)
+          calls[#calls + 1] = {
+            kind = "setColor",
+            color = color
+          }
+        end,
+        setCursor = function(_, x, y)
+          calls[#calls + 1] = {
+            kind = "setCursor",
+            x = x,
+            y = y
+          }
+        end,
+        drawHbox = function(_, spec, width)
+          calls[#calls + 1] = {
+            kind = "drawHbox",
+            spec = spec,
+            width = width
+          }
+        end
+      }
+    }
+    local main_opts = {
+      family = "Minion"
+    }
+    local fallback_opts = {
+      family = "Garamond"
+    }
+    local red = {
+      255,
+      0,
+      0
+    }
+    local green = {
+      0,
+      255,
+      0
+    }
+    local blue = {
+      0,
+      0,
+      255
+    }
+    local run = {
+      options = main_opts,
+      text = "axb",
+      colors = {
+        [1] = red,
+        [2] = green,
+        [3] = blue
+      },
+      items = {
+        {
+          gid = 10,
+          glyphAdvance = 6,
+          width = 6,
+          x_offset = 0,
+          y_offset = 0,
+          index = 0,
+          text = "a"
+        },
+        {
+          gid = 99,
+          glyphAdvance = 8,
+          width = 8,
+          x_offset = 0,
+          y_offset = 0,
+          index = 0,
+          text = "x",
+          fontOptions = fallback_opts
+        },
+        {
+          gid = 11,
+          glyphAdvance = 7,
+          width = 7,
+          x_offset = 0,
+          y_offset = 0,
+          index = 2,
+          text = "b"
+        }
+      }
+    }
+    direct.draw_text_run(run, 0, 0, 0, 0, 1)
+    _G.SILE = real
+    local colors_seen
+    do
+      local _accum_0 = { }
+      local _len_0 = 1
+      for _index_0 = 1, #calls do
+        local c = calls[_index_0]
+        if c.kind == "setColor" then
+          _accum_0[_len_0] = c.color
+          _len_0 = _len_0 + 1
+        end
+      end
+      colors_seen = _accum_0
+    end
+    assert.are.equal(3, #colors_seen)
+    local is_color
+    is_color = function(c, r, g, b)
+      return c and math.abs(c.r - r) < 1e-9 and math.abs(c.g - g) < 1e-9 and math.abs(c.b - b) < 1e-9
+    end
+    assert.is_true(is_color(colors_seen[1], 1, 0, 0))
+    assert.is_true(is_color(colors_seen[2], 0, 1, 0))
+    return assert.is_true(is_color(colors_seen[3], 0, 0, 1))
   end)
 end)

@@ -317,3 +317,210 @@ describe "gabc_direct.insert_system", ->
       assert.are.equal 2, #state.images
       assert.is_truthy state.images[2].source\match "%.png$"
       assert.are_not.equal "lettrine.pdf", state.images[2].source
+
+describe "gabc_direct.shape_token", ->
+   real_sile = nil
+   real_hb = nil
+
+   before_each ->
+      real_sile = _G.SILE
+      real_hb = package.loaded["shapers.harfbuzz"]
+
+   after_each ->
+      _G.SILE = real_sile
+      package.loaded["shapers.harfbuzz"] = real_hb
+
+   it "sans combinant : appel unique inchangé", ->
+      calls = {}
+      sentinel = { { gid: 42, width: 9, glyphAdvance: 9 } }
+      _G.SILE = { shaper: { shapeToken: (self, text, options) ->
+         calls[#calls + 1] = { :text, :options }
+         sentinel } }
+      options = { family: "Minion Pro" }
+      result = direct.shape_token "abc", options
+      assert.are.equal sentinel, result
+      assert.are.equal 1, #calls
+      assert.are.equal "abc", calls[1].text
+      assert.are.equal options, calls[1].options
+
+   it "œ́ manquant : une seule œ, accent de largeur nulle centré, largeur totale = largeur sans accent", ->
+      normal_calls = 0
+      _G.SILE = { shaper: { shapeToken: (...) -> normal_calls += 1
+         {} } }
+      hb_calls = {}
+      package.loaded["shapers.harfbuzz"] = {
+         shapeToken: (self, text, options) ->
+            hb_calls[#hb_calls + 1] = { :text, :options }
+            -- La grappe œ + U+0301 : œ connue, combinant manquant.
+            if text == "œ\204\129"
+               return {
+                  { gid: 100, width: 10, glyphAdvance: 10, text: "", index: 0 }
+                  { gid: 0, width: 0, glyphAdvance: 0, text: "œ\204\129", index: 0 }
+               }
+            -- L'accent espaçant, mis en forme seul.
+            if text == "´"
+               return {
+                  { gid: 200, width: 4, glyphAdvance: 4, text: "´", index: 0 }
+               }
+            {}
+      }
+      options = { family: "Minion Pro" }
+      result = direct.shape_token "œ\204\129", options
+      assert.are.equal 0, normal_calls
+      assert.are.equal 2, #result
+      -- Une seule œ, inchangée.
+      assert.are.equal 100, result[1].gid
+      assert.are.equal 10, result[1].width
+      assert.are.equal 100, result[1].gid
+      -- Accent remplaçant : gid de l'accent espaçant, largeur nulle, centré.
+      accent = result[2]
+      assert.are.equal 200, accent.gid
+      assert.are.equal 0, accent.width
+      assert.are.equal 0, accent.glyphAdvance
+      assert.are.equal -7, accent.x_offset
+      assert.are.equal 0, accent.y_offset
+      assert.are.equal 0, accent.index
+      assert.is_nil accent.fontOptions
+      -- Largeur totale = largeur sans accent.
+      total = 0
+      for item in *result
+         total += item.width
+      assert.are.equal 10, total
+
+describe "gabc_direct.draw_text_run", ->
+   it "garde le chemin sans fontOptions inchangé", ->
+      calls = {}
+      real = _G.SILE
+      _G.SILE = {
+         shaper: { _name: "harfbuzz" }
+         types: { color: (c) -> c }
+         outputter: {
+            setFont: (_, opts) -> calls[#calls + 1] = { kind: "setFont", options: opts }
+            setColor: (_, color) -> calls[#calls + 1] = { kind: "setColor", color: color }
+            setCursor: (_, x, y) -> calls[#calls + 1] = { kind: "setCursor", x: x, y: y }
+            drawHbox: (_, spec, width) -> calls[#calls + 1] = { kind: "drawHbox", spec: spec, width: width }
+         }
+      }
+      opts = { family: "Minion" }
+      black = { 0, 0, 0 }
+      red = { 255, 0, 0 }
+      run = {
+         options: opts
+         text: "ab"
+         colors: { [1]: black, [2]: red }
+         items: {
+            { gid: 10, glyphAdvance: 6, width: 6, x_offset: 0, y_offset: 0, index: 0, text: "a" }
+            { gid: 11, glyphAdvance: 7, width: 7, x_offset: 0, y_offset: 0, index: 1, text: "b" }
+         }
+      }
+      direct.draw_text_run run, 0, 0, 100, 200, 1
+      _G.SILE = real
+
+      kinds = [c.kind for c in *calls]
+      -- Un seul setFont, avant les groupes, comme avant.
+      assert.are.same { "setFont", "setColor", "setCursor", "drawHbox", "setColor", "setCursor", "drawHbox" }, kinds
+      assert.are.equal opts, calls[1].options
+
+      hboxes = [c for c in *calls when c.kind == "drawHbox"]
+      assert.are.equal 2, #hboxes
+      assert.are.same { 10 }, hboxes[1].spec.glyphString
+      assert.are.same { 11 }, hboxes[2].spec.glyphString
+      assert.are.equal 6, hboxes[1].width
+      assert.are.equal 7, hboxes[2].width
+
+      cursors = [c for c in *calls when c.kind == "setCursor"]
+      assert.near 100, cursors[1].x, 1e-9
+      assert.near 200, cursors[1].y, 1e-9
+      assert.near 100 + 6, cursors[2].x, 1e-9
+      assert.near 200, cursors[2].y, 1e-9
+
+   it "groupe par police et couleur avec un item de repli au milieu", ->
+      calls = {}
+      real = _G.SILE
+      _G.SILE = {
+         shaper: { _name: "fallback" }
+         types: { color: (c) -> c }
+         outputter: {
+            setFont: (_, opts) -> calls[#calls + 1] = { kind: "setFont", options: opts }
+            setColor: (_, color) -> calls[#calls + 1] = { kind: "setColor", color: color }
+            setCursor: (_, x, y) -> calls[#calls + 1] = { kind: "setCursor", x: x, y: y }
+            drawHbox: (_, spec, width) -> calls[#calls + 1] = { kind: "drawHbox", spec: spec, width: width }
+         }
+      }
+      main_opts = { family: "Minion" }
+      fallback_opts = { family: "Garamond" }
+      black = { 0, 0, 0 }
+      run = {
+         options: main_opts
+         text: "axb"
+         colors: { [1]: black, [2]: black, [3]: black }
+         items: {
+            { gid: 10, glyphAdvance: 6, width: 6, x_offset: 0, y_offset: 0, index: 0, text: "a" }
+            { gid: 99, glyphAdvance: 8, width: 8, x_offset: 0, y_offset: 0, index: 0, text: "x", fontOptions: fallback_opts }
+            { gid: 11, glyphAdvance: 7, width: 7, x_offset: 0, y_offset: 0, index: 2, text: "b" }
+         }
+      }
+      direct.draw_text_run run, 10, 20, 100, 200, 1
+      _G.SILE = real
+
+      set_fonts = [c for c in *calls when c.kind == "setFont"]
+      assert.are.equal 3, #set_fonts
+      assert.are.equal main_opts, set_fonts[1].options
+      assert.are.equal fallback_opts, set_fonts[2].options
+      assert.are.equal main_opts, set_fonts[3].options
+
+      hboxes = [c for c in *calls when c.kind == "drawHbox"]
+      assert.are.equal 3, #hboxes
+      assert.are.same { 10 }, hboxes[1].spec.glyphString
+      assert.are.equal 6, hboxes[1].width
+      assert.are.same { 99 }, hboxes[2].spec.glyphString
+      assert.are.equal 8, hboxes[2].width
+      assert.are.same { 11 }, hboxes[3].spec.glyphString
+      assert.are.equal 7, hboxes[3].width
+
+      cursors = [c for c in *calls when c.kind == "setCursor"]
+      assert.near 100 + 0.75 * 10, cursors[1].x, 1e-9
+      assert.near 100 + 0.75 * 10 + 6, cursors[2].x, 1e-9
+      assert.near 100 + 0.75 * 10 + 6 + 8, cursors[3].x, 1e-9
+      assert.near 200 + 0.75 * 20, cursors[1].y, 1e-9
+      assert.near 200 + 0.75 * 20, cursors[2].y, 1e-9
+      assert.near 200 + 0.75 * 20, cursors[3].y, 1e-9
+
+   it "retrouve la couleur d'un item de repli à index relatif", ->
+      calls = {}
+      real = _G.SILE
+      _G.SILE = {
+         shaper: { _name: "fallback" }
+         types: { color: (c) -> c }
+         outputter: {
+            setFont: (_, opts) -> calls[#calls + 1] = { kind: "setFont", options: opts }
+            setColor: (_, color) -> calls[#calls + 1] = { kind: "setColor", color: color }
+            setCursor: (_, x, y) -> calls[#calls + 1] = { kind: "setCursor", x: x, y: y }
+            drawHbox: (_, spec, width) -> calls[#calls + 1] = { kind: "drawHbox", spec: spec, width: width }
+         }
+      }
+      main_opts = { family: "Minion" }
+      fallback_opts = { family: "Garamond" }
+      red = { 255, 0, 0 }
+      green = { 0, 255, 0 }
+      blue = { 0, 0, 255 }
+      run = {
+         options: main_opts
+         text: "axb"
+         colors: { [1]: red, [2]: green, [3]: blue }
+         items: {
+            { gid: 10, glyphAdvance: 6, width: 6, x_offset: 0, y_offset: 0, index: 0, text: "a" }
+            { gid: 99, glyphAdvance: 8, width: 8, x_offset: 0, y_offset: 0, index: 0, text: "x", fontOptions: fallback_opts }
+            { gid: 11, glyphAdvance: 7, width: 7, x_offset: 0, y_offset: 0, index: 2, text: "b" }
+         }
+      }
+      direct.draw_text_run run, 0, 0, 0, 0, 1
+      _G.SILE = real
+
+      colors_seen = [c.color for c in *calls when c.kind == "setColor"]
+      assert.are.equal 3, #colors_seen
+      is_color = (c, r, g, b) ->
+         c and math.abs(c.r - r) < 1e-9 and math.abs(c.g - g) < 1e-9 and math.abs(c.b - b) < 1e-9
+      assert.is_true is_color colors_seen[1], 1, 0, 0
+      assert.is_true is_color colors_seen[2], 0, 1, 0
+      assert.is_true is_color colors_seen[3], 0, 0, 1

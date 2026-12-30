@@ -38,7 +38,7 @@ gabc_util = require "gabc_util"
 gabc_pdf_image = require "gabc_pdf_image"
 gabc_options = require "gabc_options"
 
-VERSION = "sile-gabc/0.1.9"
+VERSION = "sile-gabc/0.1.10"
 -- libtexpdf accepts Ghostscript's PDF 1.4 output. At 1.3 Ghostscript has no
 -- transparency and flattens a page containing an image with alpha (the drop
 -- cap) into one big raster; 1.4 keeps the vectors and a small image + SMask.
@@ -182,7 +182,7 @@ measure_font_options = (family, weight, style) ->
 sile_measure = (family, weight, style) ->
    options = measure_font_options family, weight, style
    layout = (text) ->
-      items = SILE.shaper\shapeToken text, options
+      items = gabc_direct.shape_token text, options
       width = 0
       for i = 1, #items
          width = width + items[i].width
