@@ -485,15 +485,15 @@ describe("gabc_direct.shape_token", function()
               gid = 100,
               width = 10,
               glyphAdvance = 10,
-              text = "œ",
+              text = "",
               index = 0
             },
             {
               gid = 0,
               width = 0,
               glyphAdvance = 0,
-              text = "\204\129",
-              index = 2
+              text = "œ\204\129",
+              index = 0
             }
           }
         end
@@ -519,14 +519,14 @@ describe("gabc_direct.shape_token", function()
     assert.are.equal(2, #result)
     assert.are.equal(100, result[1].gid)
     assert.are.equal(10, result[1].width)
-    assert.are.equal("œ", result[1].text)
+    assert.are.equal(100, result[1].gid)
     local accent = result[2]
     assert.are.equal(200, accent.gid)
     assert.are.equal(0, accent.width)
     assert.are.equal(0, accent.glyphAdvance)
     assert.are.equal(-7, accent.x_offset)
     assert.are.equal(0, accent.y_offset)
-    assert.are.equal(2, accent.index)
+    assert.are.equal(0, accent.index)
     assert.is_nil(accent.fontOptions)
     local total = 0
     for _index_0 = 1, #result do

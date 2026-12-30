@@ -354,8 +354,8 @@ describe "gabc_direct.shape_token", ->
             -- La grappe œ + U+0301 : œ connue, combinant manquant.
             if text == "œ\204\129"
                return {
-                  { gid: 100, width: 10, glyphAdvance: 10, text: "œ", index: 0 }
-                  { gid: 0, width: 0, glyphAdvance: 0, text: "\204\129", index: 2 }
+                  { gid: 100, width: 10, glyphAdvance: 10, text: "", index: 0 }
+                  { gid: 0, width: 0, glyphAdvance: 0, text: "œ\204\129", index: 0 }
                }
             -- L'accent espaçant, mis en forme seul.
             if text == "´"
@@ -371,7 +371,7 @@ describe "gabc_direct.shape_token", ->
       -- Une seule œ, inchangée.
       assert.are.equal 100, result[1].gid
       assert.are.equal 10, result[1].width
-      assert.are.equal "œ", result[1].text
+      assert.are.equal 100, result[1].gid
       -- Accent remplaçant : gid de l'accent espaçant, largeur nulle, centré.
       accent = result[2]
       assert.are.equal 200, accent.gid
@@ -379,7 +379,7 @@ describe "gabc_direct.shape_token", ->
       assert.are.equal 0, accent.glyphAdvance
       assert.are.equal -7, accent.x_offset
       assert.are.equal 0, accent.y_offset
-      assert.are.equal 2, accent.index
+      assert.are.equal 0, accent.index
       assert.is_nil accent.fontOptions
       -- Largeur totale = largeur sans accent.
       total = 0

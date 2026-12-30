@@ -518,24 +518,7 @@ local spacing_accent = {
 }
 local has_combining
 has_combining = function(text)
-  local i = 1
-  local n = #text
-  while i <= n do
-    local b = string.byte(text, i)
-    if b == 0xCC then
-      local b2 = string.byte(text, i + 1)
-      if b2 and b2 >= 0x80 and b2 <= 0xBF then
-        return true
-      end
-    elseif b == 0xCD then
-      local b2 = string.byte(text, i + 1)
-      if b2 and b2 >= 0x80 and b2 <= 0xAF then
-        return true
-      end
-    end
-    i = i + 1
-  end
-  return false
+  return (text:find("\204[\128-\191]") or text:find("\205[\128-\175]")) ~= nil
 end
 local copy_item
 copy_item = function(item)
@@ -570,8 +553,9 @@ shape_token = function(text, options)
   local result = { }
   for i = 1, #items do
     local item = items[i]
-    if item.gid == 0 and item.text and spacing_accent[item.text] then
-      local accent_char = spacing_accent[item.text]
+    local mark = item.gid == 0 and item.text and item.text:match("[\204\205][\128-\191]$")
+    if mark and spacing_accent[mark] then
+      local accent_char = spacing_accent[mark]
       local accent_items = hb.shapeToken(SILE.shaper, accent_char, options)
       local accent = accent_items and accent_items[1]
       if not accent or accent.gid == 0 then

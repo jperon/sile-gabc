@@ -399,18 +399,7 @@ spacing_accent = {
 }
 
 has_combining = (text) ->
-   i = 1
-   n = #text
-   while i <= n
-      b = string.byte text, i
-      if b == 0xCC
-         b2 = string.byte text, i + 1
-         return true if b2 and b2 >= 0x80 and b2 <= 0xBF
-      elseif b == 0xCD
-         b2 = string.byte text, i + 1
-         return true if b2 and b2 >= 0x80 and b2 <= 0xAF
-      i += 1
-   false
+   (text\find("\204[\128-\191]") or text\find("\205[\128-\175]")) != nil
 
 -- Copie superficielle d'un élément de mise en forme (ne pas muter un élément
 -- partagé par un cache du shaper).
@@ -439,8 +428,10 @@ shape_token = (text, options) ->
    result = {}
    for i = 1, #items
       item = items[i]
-      if item.gid == 0 and item.text and spacing_accent[item.text]
-         accent_char = spacing_accent[item.text]
+      -- HarfBuzz donne au .notdef le texte de toute la grappe (« œ́ »).
+      mark = item.gid == 0 and item.text and item.text\match "[\204\205][\128-\191]$"
+      if mark and spacing_accent[mark]
+         accent_char = spacing_accent[mark]
          accent_items = hb.shapeToken SILE.shaper, accent_char, options
          accent = accent_items and accent_items[1]
          if not accent or accent.gid == 0
