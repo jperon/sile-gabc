@@ -422,6 +422,120 @@ describe("gabc_direct.insert_system", function()
     return assert.are_not.equal("lettrine.pdf", state.images[2].source)
   end)
 end)
+describe("gabc_direct.shape_token", function()
+  local real_sile = nil
+  local real_hb = nil
+  before_each(function()
+    real_sile = _G.SILE
+    real_hb = package.loaded["shapers.harfbuzz"]
+  end)
+  after_each(function()
+    _G.SILE = real_sile
+    package.loaded["shapers.harfbuzz"] = real_hb
+  end)
+  it("sans combinant : appel unique inchangé", function()
+    local calls = { }
+    local sentinel = {
+      {
+        gid = 42,
+        width = 9,
+        glyphAdvance = 9
+      }
+    }
+    _G.SILE = {
+      shaper = {
+        shapeToken = function(self, text, options)
+          calls[#calls + 1] = {
+            text = text,
+            options = options
+          }
+          return sentinel
+        end
+      }
+    }
+    local options = {
+      family = "Minion Pro"
+    }
+    local result = direct.shape_token("abc", options)
+    assert.are.equal(sentinel, result)
+    assert.are.equal(1, #calls)
+    assert.are.equal("abc", calls[1].text)
+    return assert.are.equal(options, calls[1].options)
+  end)
+  return it("œ́ manquant : une seule œ, accent de largeur nulle centré, largeur totale = largeur sans accent", function()
+    local normal_calls = 0
+    _G.SILE = {
+      shaper = {
+        shapeToken = function(...)
+          normal_calls = normal_calls + 1
+        end,
+        { }
+      }
+    }
+    local hb_calls = { }
+    package.loaded["shapers.harfbuzz"] = {
+      shapeToken = function(self, text, options)
+        hb_calls[#hb_calls + 1] = {
+          text = text,
+          options = options
+        }
+        if text == "œ\204\129" then
+          return {
+            {
+              gid = 100,
+              width = 10,
+              glyphAdvance = 10,
+              text = "œ",
+              index = 0
+            },
+            {
+              gid = 0,
+              width = 0,
+              glyphAdvance = 0,
+              text = "\204\129",
+              index = 2
+            }
+          }
+        end
+        if text == "´" then
+          return {
+            {
+              gid = 200,
+              width = 4,
+              glyphAdvance = 4,
+              text = "´",
+              index = 0
+            }
+          }
+        end
+        return { }
+      end
+    }
+    local options = {
+      family = "Minion Pro"
+    }
+    local result = direct.shape_token("œ\204\129", options)
+    assert.are.equal(0, normal_calls)
+    assert.are.equal(2, #result)
+    assert.are.equal(100, result[1].gid)
+    assert.are.equal(10, result[1].width)
+    assert.are.equal("œ", result[1].text)
+    local accent = result[2]
+    assert.are.equal(200, accent.gid)
+    assert.are.equal(0, accent.width)
+    assert.are.equal(0, accent.glyphAdvance)
+    assert.are.equal(-7, accent.x_offset)
+    assert.are.equal(0, accent.y_offset)
+    assert.are.equal(2, accent.index)
+    assert.is_nil(accent.fontOptions)
+    local total = 0
+    for _index_0 = 1, #result do
+      local item = result[_index_0]
+      total = total + item.width
+    end
+    return assert.are.equal(10, total)
+  end)
+end)
 return describe("gabc_direct.draw_text_run", function()
   it("garde le chemin sans fontOptions inchangé", function()
     local calls = { }
