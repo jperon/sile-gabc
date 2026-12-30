@@ -456,14 +456,83 @@ text_run_color = (text_run, index) ->
 -- horizontal scale (lyric condensation) is already applied by the caller's
 -- coordinate system, so positions are divided by it.
 draw_text_run = (text_run, pen_x, pen_y, x0, y0, scale) ->
-   SILE.outputter\setFont text_run.options
-   groups = {}
+   has_fallback_font = false
    for item in *text_run.items
-      color = text_run_color text_run, item.index
+      if item.fontOptions != nil
+         has_fallback_font = true
+         break
+
+   unless has_fallback_font
+      -- Original path: identical calls when no fallback font is involved.
+      SILE.outputter\setFont text_run.options
+      groups = {}
+      for item in *text_run.items
+         color = text_run_color text_run, item.index
+         key = table.concat color, ","
+         group = groups[#groups]
+         unless group and group.key == key
+            group = { key: key, color: color, items: {}, width: 0 }
+            groups[#groups + 1] = group
+         group.items[#group.items + 1] = {
+            gid: item.gid
+            glyphAdvance: item.glyphAdvance
+            width: item.width
+            x_offset: item.x_offset
+            y_offset: item.y_offset
+         }
+         group.width += item.width
+      for group in *groups
+         SILE.outputter\setColor SILE.types.color {
+            r: group.color[1] / 255
+            g: group.color[2] / 255
+            b: group.color[3] / 255
+         }
+         SILE.outputter\setCursor (x0 + DIRECT_SCALE * pen_x) / scale,
+            y0 + DIRECT_SCALE * pen_y
+         -- One string for a whole group: SILE's outputter pushes and pops a
+         -- colour around every string it draws, so fewer strings also means
+         -- fewer colour changes. Per-glyph offsets (rare) need the item path.
+         simple = true
+         codes = {}
+         for item in *group.items
+            if (item.x_offset or 0) != 0 or (item.y_offset or 0) != 0
+               simple = false
+            codes[#codes + 1] = item.gid
+         if simple
+            SILE.outputter\drawHbox { glyphString: codes }, group.width
+         else
+            SILE.outputter\drawHbox {
+               glyphString: {}
+               complex: true
+               items: group.items
+            }, group.width
+         -- Inside the horizontal scale the drawn advance is scaled too.
+         pen_x += group.width / DIRECT_SCALE * scale
+      return
+
+   -- Fallback path: group by (font, color). An item from the fallback
+   -- shaper carries its own fontOptions and an index relative to the chunk
+   -- it was reshaped from, so recover its real byte offset in the run.
+   fallback = SILE and SILE.shaper and SILE.shaper._name == "fallback"
+   groups = {}
+   cursor = 1
+   for item in *text_run.items
+      font = item.fontOptions or text_run.options
+      index = item.index
+      if fallback and item.text and item.text != ""
+         pos = string.find text_run.text, item.text, cursor, true
+         if pos
+            index = pos - 1
+            cursor = pos + #item.text
+         else
+            cursor = math.max cursor, (index or 0) + 1 + #item.text
+      else
+         cursor = math.max cursor, (index or 0) + 1 + #(item.text or "")
+      color = text_run_color text_run, index
       key = table.concat color, ","
       group = groups[#groups]
-      unless group and group.key == key
-         group = { key: key, color: color, items: {}, width: 0 }
+      unless group and group.font == font and group.key == key
+         group = { font: font, key: key, color: color, items: {}, width: 0 }
          groups[#groups + 1] = group
       group.items[#group.items + 1] = {
          gid: item.gid
@@ -474,6 +543,7 @@ draw_text_run = (text_run, pen_x, pen_y, x0, y0, scale) ->
       }
       group.width += item.width
    for group in *groups
+      SILE.outputter\setFont group.font
       SILE.outputter\setColor SILE.types.color {
          r: group.color[1] / 255
          g: group.color[2] / 255
@@ -481,9 +551,6 @@ draw_text_run = (text_run, pen_x, pen_y, x0, y0, scale) ->
       }
       SILE.outputter\setCursor (x0 + DIRECT_SCALE * pen_x) / scale,
          y0 + DIRECT_SCALE * pen_y
-      -- One string for a whole group: SILE's outputter pushes and pops a
-      -- colour around every string it draws, so fewer strings also means
-      -- fewer colour changes. Per-glyph offsets (rare) need the item path.
       simple = true
       codes = {}
       for item in *group.items
@@ -498,7 +565,6 @@ draw_text_run = (text_run, pen_x, pen_y, x0, y0, scale) ->
             complex: true
             items: group.items
          }, group.width
-      -- Inside the horizontal scale the drawn advance is scaled too.
       pen_x += group.width / DIRECT_SCALE * scale
 
 -- Draw a <text> element: runs positioned in order, the whole element under a
@@ -789,5 +855,8 @@ M.bounded_cache = bounded_cache
 M.prepare_image = prepare_image
 M.image_box = image_box
 M.draw_image = draw_image
+
+-- Exposés pour les specs du dessin de texte.
+M.draw_text_run = draw_text_run
 
 M
