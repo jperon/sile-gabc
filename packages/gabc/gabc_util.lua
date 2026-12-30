@@ -199,39 +199,128 @@ paeth = function(a, b, c)
   end
   return c
 end
+local unfilter_line
+unfilter_line = function(raw, position, stride, bpp, previous, row)
+  local filter = raw:byte(position)
+  if not (filter) then
+    return nil, "truncated PNG data"
+  end
+  position = position + 1
+  if filter == 0 then
+    for start = 1, stride, 256 do
+      local stop = math.min(stride, start + 255)
+      local bytes = {
+        raw:byte(position + start - 1, position + stop - 1)
+      }
+      if #bytes < stop - start + 1 then
+        return nil, "truncated PNG data"
+      end
+      for i = start, stop do
+        row[i] = bytes[i - start + 1]
+      end
+    end
+  elseif filter == 1 then
+    for start = 1, stride, 256 do
+      local stop = math.min(stride, start + 255)
+      local bytes = {
+        raw:byte(position + start - 1, position + stop - 1)
+      }
+      if #bytes < stop - start + 1 then
+        return nil, "truncated PNG data"
+      end
+      for i = start, stop do
+        local left = i > bpp and row[i - bpp] or 0
+        row[i] = (bytes[i - start + 1] + left) % 256
+      end
+    end
+  elseif filter == 2 then
+    for start = 1, stride, 256 do
+      local stop = math.min(stride, start + 255)
+      local bytes = {
+        raw:byte(position + start - 1, position + stop - 1)
+      }
+      if #bytes < stop - start + 1 then
+        return nil, "truncated PNG data"
+      end
+      for i = start, stop do
+        row[i] = (bytes[i - start + 1] + (previous[i] or 0)) % 256
+      end
+    end
+  elseif filter == 3 then
+    for start = 1, stride, 256 do
+      local stop = math.min(stride, start + 255)
+      local bytes = {
+        raw:byte(position + start - 1, position + stop - 1)
+      }
+      if #bytes < stop - start + 1 then
+        return nil, "truncated PNG data"
+      end
+      for i = start, stop do
+        local left = i > bpp and row[i - bpp] or 0
+        row[i] = (bytes[i - start + 1] + math.floor((left + (previous[i] or 0)) / 2)) % 256
+      end
+    end
+  elseif filter == 4 then
+    for start = 1, stride, 256 do
+      local stop = math.min(stride, start + 255)
+      local bytes = {
+        raw:byte(position + start - 1, position + stop - 1)
+      }
+      if #bytes < stop - start + 1 then
+        return nil, "truncated PNG data"
+      end
+      for i = start, stop do
+        local left = i > bpp and row[i - bpp] or 0
+        local up = previous[i] or 0
+        local upleft = i > bpp and previous[i - bpp] or 0
+        local p = left + up - upleft
+        local pa, pb, pc = math.abs(p - left), math.abs(p - up), math.abs(p - upleft)
+        local predictor
+        if pa <= pb and pa <= pc then
+          predictor = left
+        elseif pb <= pc then
+          predictor = up
+        else
+          predictor = upleft
+        end
+        row[i] = (bytes[i - start + 1] + predictor) % 256
+      end
+    end
+  elseif stride > 0 then
+    if not raw:byte(position) then
+      return nil, "truncated PNG data"
+    end
+    return nil, "unknown PNG filter " .. filter
+  end
+  return position + stride
+end
+local each_unfiltered_line
+each_unfiltered_line = function(raw, height, stride, bpp, fn)
+  local position = 1
+  local previous = { }
+  local row = { }
+  for y = 1, height do
+    local err
+    position, err = unfilter_line(raw, position, stride, bpp, previous, row)
+    if not (position) then
+      return nil, err
+    end
+    fn(row, y)
+    previous, row = row, previous
+  end
+  return true
+end
 local unfilter_png
 unfilter_png = function(raw, height, stride, bpp)
   local rows = { }
   local position = 1
   local previous = { }
   for y = 1, height do
-    local filter = raw:byte(position)
-    position = position + 1
-    if not filter then
-      return nil, "truncated PNG data"
-    end
     local row = { }
-    for i = 1, stride do
-      local byte = raw:byte(position)
-      position = position + 1
-      if not byte then
-        return nil, "truncated PNG data"
-      end
-      local left = i > bpp and row[i - bpp] or 0
-      local up = previous[i] or 0
-      local upleft = i > bpp and previous[i - bpp] or 0
-      if filter == 1 then
-        byte = (byte + left) % 256
-      elseif filter == 2 then
-        byte = (byte + up) % 256
-      elseif filter == 3 then
-        byte = (byte + math.floor((left + up) / 2)) % 256
-      elseif filter == 4 then
-        byte = (byte + paeth(left, up, upleft)) % 256
-      elseif filter ~= 0 then
-        return nil, "unknown PNG filter " .. filter
-      end
-      row[i] = byte
+    local err
+    position, err = unfilter_line(raw, position, stride, bpp, previous, row)
+    if not (position) then
+      return nil, err
     end
     rows[y] = row
     previous = row
@@ -380,8 +469,8 @@ png_mask_header = function(chunks)
     color = color
   }
 end
-local png_mask_rows
-png_mask_rows = function(chunks, width, height, channels, depth)
+local png_inflated
+png_inflated = function(chunks)
   local compressed = table.concat(chunks.IDAT or { })
   if #compressed == 0 then
     return nil, "missing PNG image data"
@@ -394,6 +483,14 @@ png_mask_rows = function(chunks, width, height, channels, depth)
   local raw, inflated = inflate(compressed, "finish")
   if not inflated or not raw then
     return nil, "corrupt PNG image data"
+  end
+  return raw
+end
+local png_mask_rows
+png_mask_rows = function(chunks, width, height, channels, depth)
+  local raw, inflate_err = png_inflated(chunks)
+  if not (raw) then
+    return nil, inflate_err
   end
   local bits = channels * depth
   local stride = math.floor((width * bits + 7) / 8)
@@ -478,14 +575,43 @@ decode_png_mask = function(data, mask_options)
   if depth ~= 8 and depth ~= 16 and not (color == 0 or color == 3) then
     return nil, "unsupported PNG bit depth " .. tostring(depth)
   end
+  local threshold = mask_options and mask_options.threshold or 128
+  local opening = mask_options and mask_options.opening or 0
+  if depth == 8 and (color == 4 or color == 6) and not (opening and opening > 0) then
+    local raw, raw_err = png_inflated(chunks)
+    if not (raw) then
+      return nil, raw_err
+    end
+    local bits = channels * depth
+    local stride = math.floor((width * bits + 7) / 8)
+    local bpp = math.max(1, math.floor((bits + 7) / 8))
+    local rows_mask = { }
+    local ok, stream_err = each_unfiltered_line(raw, height, stride, bpp, function(row, y)
+      local sparse = { }
+      for x = width, 1, -1 do
+        if row[(x - 1) * channels + channels] >= threshold then
+          sparse[x] = true
+          break
+        end
+      end
+      rows_mask[y] = sparse
+    end)
+    if not (ok) then
+      return nil, stream_err
+    end
+    return {
+      width = width,
+      height = height,
+      rows = rows_mask
+    }
+  end
   local rows, rows_err = png_mask_rows(chunks, width, height, channels, depth)
   if not (rows) then
     return nil, rows_err
   end
   local palette, transparency = png_palette(chunks)
   local coverage = png_coverage(rows, width, height, color, depth, palette, transparency)
-  local mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height, mask_options and mask_options.threshold or 128)
-  local opening = mask_options and mask_options.opening or 0
+  local mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height, threshold)
   local rows_mask = mask.rows
   if opening and opening > 0 then
     rows_mask = open_mask(rows_mask, width, height, opening * height)
@@ -717,6 +843,8 @@ M.u32 = u32
 M.png_chunks = png_chunks
 M.paeth = paeth
 M.unfilter_png = unfilter_png
+M.unfilter_line = unfilter_line
+M.each_unfiltered_line = each_unfiltered_line
 M.png_sample = png_sample
 M.png_size = png_size
 M.scaled_sample = scaled_sample

@@ -147,6 +147,26 @@ decode = (data, mask_options) ->
    inflate = zlib.inflate!
    raw, inflated = inflate info.mask.stream, "finish"
    return nil, "corrupt PDF SMask data" unless inflated and raw
+   threshold = mask_options and mask_options.threshold or 128
+   opening = mask_options and mask_options.opening or 0
+   -- Sans ouverture, le moteur ne lit du masque que le point d'encre le plus
+   -- à droite de chaque ligne (band_rightmosts) : parcours au fil de l'eau
+   -- et rangée creuse {[x] = true}, sans recopier les lignes pleines.
+   unless opening and opening > 0
+      rows_mask = {}
+      ok, rows_err = gabc_util.each_unfiltered_line raw, info.height, info.width, 1, (line, y) ->
+         sparse = {}
+         for x = info.width, 1, -1
+            if line[x] >= threshold
+               sparse[x] = true
+               break
+         rows_mask[y] = sparse
+      return nil, rows_err unless ok
+      return {
+         width: info.width
+         height: info.height
+         rows: rows_mask
+      }
    rows, rows_err = gabc_util.unfilter_png raw, info.height, info.width, 1
    return nil, rows_err unless rows
    coverage = {}
@@ -155,10 +175,8 @@ decode = (data, mask_options) ->
       for x = 1, info.width
          line[x] = rows[y][x] or 0
       coverage[y] = line
-   mask = require("gabc_dropcap").mask_from_coverage coverage, info.width, info.height,
-      mask_options and mask_options.threshold or 128
+   mask = require("gabc_dropcap").mask_from_coverage coverage, info.width, info.height, threshold
    rows_mask = mask.rows
-   opening = mask_options and mask_options.opening or 0
    if opening and opening > 0
       rows_mask = gabc_util.open_mask rows_mask, info.width, info.height, opening * info.height
    {

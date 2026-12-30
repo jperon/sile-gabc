@@ -2,6 +2,7 @@
 -- LuaJIT with busted, never loads SILE.
 
 u = require "gabc_util"
+dropcap = require "gabc_dropcap"
 
 -- Run a function that is expected to fail, return the error message.
 fails = (f) ->
@@ -552,7 +553,7 @@ filter_rows = (rows, bpp, filter) ->
 
 -- A PNG whose IDAT is the filtered scanlines themselves, for the fake zlib.
 png_mask = (width, height, color, rows, filter, mask_options) ->
-   bpp = if color == 2 then 3 else 1
+   bpp = if color == 6 then 4 elseif color == 4 then 2 elseif color == 2 then 3 else 1
    data = png(
       chunk("IHDR", ihdr(width, height, 8, color)),
       chunk("IDAT", filter_rows(rows, bpp, filter)),
@@ -611,6 +612,52 @@ describe "gabc_util.decode_png_mask (nominal)", ->
          { false, false, false }
       }, opened.rows
 
+   it "unfilter_png keeps bpp 3 and 4 through every filter", ->
+      rows3 = {
+         { 10, 20, 30, 40, 50, 60 }
+         { 255, 0, 128, 7, 99, 3 }
+      }
+      rows4 = {
+         { 10, 20, 30, 40, 50, 60, 70, 80 }
+         { 255, 0, 128, 7, 99, 3, 200, 42 }
+      }
+      for filter = 0, 4
+         assert.are.same rows3, u.unfilter_png(filter_rows(rows3, 3, filter), 2, 6, 3)
+         assert.are.same rows4, u.unfilter_png(filter_rows(rows4, 4, filter), 2, 8, 4)
+
+   it "streams 8-bit alpha without opening into sparse rows, keeping the old bands", ->
+      -- Alpha per pixel: empty, full, partial, below threshold, full.
+      alphas = {
+         { 0, 0, 0, 0 }
+         { 255, 255, 255, 255 }
+         { 255, 0, 200, 10 }
+         { 0, 0, 0, 127 }
+         { 10, 20, 30, 255 }
+      }
+      old_mask = dropcap.mask_from_coverage(alphas, 4, 5, 128)
+      sparse = { {}, { [4]: true }, { [3]: true }, {}, { [4]: true } }
+      for color in *{ 6, 4 }
+         rows = {}
+         for _, line in ipairs alphas
+            bytes = {}
+            for _, alpha in ipairs line
+               if color == 6
+                  bytes[#bytes + 1] = 10
+                  bytes[#bytes + 1] = 20
+                  bytes[#bytes + 1] = 30
+                  bytes[#bytes + 1] = alpha
+               else
+                  bytes[#bytes + 1] = 128
+                  bytes[#bytes + 1] = alpha
+            rows[#rows + 1] = bytes
+         for filter = 0, 4
+            mask, err = png_mask 4, 5, color, rows, filter
+            assert.is_nil err
+            assert.are.same sparse, mask.rows
+            for lines = 1, 4
+               expected_bands = dropcap.band_rightmosts(old_mask, lines)
+               assert.are.same expected_bands, dropcap.band_rightmosts(mask, lines)
+
    it "decodes palette, alpha and 16-bit variants", ->
       -- Palette with tRNS: entry 1 opaque black, entry 2 fully transparent.
       data = png(
@@ -622,14 +669,15 @@ describe "gabc_util.decode_png_mask (nominal)", ->
       mask, err = u.decode_png_mask data
       assert.is_nil err
       assert.are.same { { true, false } }, mask.rows
-      -- RGBA: the alpha channel is the coverage.
+      -- RGBA: the alpha channel is the coverage. 8-bit alpha without
+      -- opening streams into sparse rows (rightmost ink point only).
       data = png(
          chunk("IHDR", ihdr(2, 1, 8, 6)),
          chunk("IDAT", "\0" .. string.char(255, 0, 0, 255, 0, 255, 0, 10)),
          chunk("IEND", ""))
       mask, err = u.decode_png_mask data
       assert.is_nil err
-      assert.are.same { { true, false } }, mask.rows
+      assert.are.same { { [1]: true } }, mask.rows
       -- Grey + alpha.
       data = png(
          chunk("IHDR", ihdr(2, 1, 8, 4)),
@@ -637,7 +685,7 @@ describe "gabc_util.decode_png_mask (nominal)", ->
          chunk("IEND", ""))
       mask, err = u.decode_png_mask data
       assert.is_nil err
-      assert.are.same { { true, false } }, mask.rows
+      assert.are.same { { [1]: true } }, mask.rows
       -- 16-bit grey: the high byte is the sample.
       data = png(
          chunk("IHDR", ihdr(2, 1, 16, 0)),
