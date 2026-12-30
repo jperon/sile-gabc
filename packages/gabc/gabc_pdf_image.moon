@@ -154,18 +154,23 @@ decode = (data, mask_options) ->
    -- et rangée creuse {[x] = true}, sans recopier les lignes pleines.
    unless opening and opening > 0
       rows_mask = {}
+      rightmosts = {}
       ok, rows_err = gabc_util.each_unfiltered_line raw, info.height, info.width, 1, (line, y) ->
          sparse = {}
+         rightmost = 0
          for x = info.width, 1, -1
             if line[x] >= threshold
                sparse[x] = true
+               rightmost = x
                break
          rows_mask[y] = sparse
+         rightmosts[y] = rightmost
       return nil, rows_err unless ok
       return {
          width: info.width
          height: info.height
          rows: rows_mask
+         rightmosts: rightmosts
       }
    rows, rows_err = gabc_util.unfilter_png raw, info.height, info.width, 1
    return nil, rows_err unless rows

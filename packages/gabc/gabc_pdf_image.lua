@@ -208,16 +208,20 @@ decode = function(data, mask_options)
   local opening = mask_options and mask_options.opening or 0
   if not (opening and opening > 0) then
     local rows_mask = { }
+    local rightmosts = { }
     local rows_err
     ok, rows_err = gabc_util.each_unfiltered_line(raw, info.height, info.width, 1, function(line, y)
       local sparse = { }
+      local rightmost = 0
       for x = info.width, 1, -1 do
         if line[x] >= threshold then
           sparse[x] = true
+          rightmost = x
           break
         end
       end
       rows_mask[y] = sparse
+      rightmosts[y] = rightmost
     end)
     if not (ok) then
       return nil, rows_err
@@ -225,7 +229,8 @@ decode = function(data, mask_options)
     return {
       width = info.width,
       height = info.height,
-      rows = rows_mask
+      rows = rows_mask,
+      rightmosts = rightmosts
     }
   end
   local rows, rows_err = gabc_util.unfilter_png(raw, info.height, info.width, 1)

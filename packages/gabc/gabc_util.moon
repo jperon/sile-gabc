@@ -511,15 +511,19 @@ decode_png_mask = (data, mask_options) ->
       stride = math.floor((width * bits + 7) / 8)
       bpp = math.max(1, math.floor((bits + 7) / 8))
       rows_mask = {}
+      rightmosts = {}
       ok, stream_err = each_unfiltered_line raw, height, stride, bpp, (row, y) ->
          sparse = {}
+         rightmost = 0
          for x = width, 1, -1
             if row[(x - 1) * channels + channels] >= threshold
                sparse[x] = true
+               rightmost = x
                break
          rows_mask[y] = sparse
+         rightmosts[y] = rightmost
       return nil, stream_err unless ok
-      return { width: width, height: height, rows: rows_mask }
+      return { width: width, height: height, rows: rows_mask, rightmosts: rightmosts }
    rows, rows_err = png_mask_rows chunks, width, height, channels, depth
    return nil, rows_err unless rows
    palette, transparency = png_palette chunks
@@ -547,31 +551,62 @@ base64 = (data) ->
    table.concat out
 
 -- Decode a base64 string (whitespace ignored, padding optional) into its
--- bytes. Pure arithmetic, so it runs under LuaJIT and Lua 5.4 alike. Returns
--- nil and an error message on a bad character, a truncated group or non-zero
--- padding bits.
-BASE64_VALUES = {}
+-- bytes. Pure arithmetic, so it runs under LuaJIT and Lua 5.4 alike. Four
+-- characters at a time, in blocks, so a large payload builds few strings.
+-- Returns nil and an error message on a bad character, a truncated group or
+-- non-zero padding bits, exactly as the former per-character decoder.
+BASE64_BYTE_VALUES = {}
 for index = 1, #BASE64
-   BASE64_VALUES[BASE64\sub index, index] = index - 1
+   BASE64_BYTE_VALUES[BASE64\byte index] = index - 1
 
 base64_decode = (text) ->
    data = tostring(text or "")\gsub "%s", ""
    data = data\gsub "=+$", ""
    out = {}
-   buffer, bits = 0, 0
-   for index = 1, #data
-      value = BASE64_VALUES[data\sub index, index]
-      return nil, "invalid base64 character" unless value
-      buffer = buffer * 64 + value
-      bits += 6
-      if bits >= 8
-         bits -= 8
-         out[#out + 1] = string.char math.floor(buffer / 2 ^ bits) % 256
-         buffer = buffer % 2 ^ bits
-   if bits >= 6
-      return nil, "truncated base64"
-   if bits > 0 and buffer != 0
-      return nil, "non-zero base64 padding"
+   block = {}
+   length = #data
+   full = length - length % 4
+   position = 1
+   while position <= full
+      block_last = math.min(full - 3, position + 4092)
+      for i = position, block_last, 4
+         a, b, c, d = data\byte i, i + 3
+         va, vb = BASE64_BYTE_VALUES[a], BASE64_BYTE_VALUES[b]
+         vc, vd = BASE64_BYTE_VALUES[c], BASE64_BYTE_VALUES[d]
+         unless va and vb and vc and vd
+            return nil, "invalid base64 character"
+         n = va * 262144 + vb * 4096 + vc * 64 + vd
+         block[#block + 1] = string.char(
+            math.floor(n / 65536) % 256,
+            math.floor(n / 256) % 256,
+            n % 256)
+      out[#out + 1] = table.concat block
+      block = {}
+      position = block_last + 4
+   remaining = length - full
+   if remaining > 0
+      a, b, c = data\byte full + 1, length
+      va = BASE64_BYTE_VALUES[a]
+      unless va
+         return nil, "invalid base64 character"
+      if remaining == 1
+         return nil, "truncated base64"
+      vb = BASE64_BYTE_VALUES[b]
+      unless vb
+         return nil, "invalid base64 character"
+      if remaining == 2
+         if vb % 16 != 0
+            return nil, "non-zero base64 padding"
+         out[#out + 1] = string.char(va * 4 + math.floor(vb / 16))
+      else
+         vc = BASE64_BYTE_VALUES[c]
+         unless vc
+            return nil, "invalid base64 character"
+         if vc % 4 != 0
+            return nil, "non-zero base64 padding"
+         out[#out + 1] = string.char(
+            va * 4 + math.floor(vb / 16),
+            (vb % 16) * 16 + math.floor(vc / 4))
    table.concat out
 
 -- ---------------------------------------------------------------------------

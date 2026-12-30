@@ -105,6 +105,32 @@ describe("gabc_direct.prepare_image", function()
     assert.are.equal(op.image_path, again.image_path)
     return assert.are.equal("sentinelle", read(again.image_path))
   end)
+  it("ne décode base64 qu'une fois pour deux opérations portant la même image", function()
+    local directory = "tmp/spec-direct-image-once"
+    os.execute("mkdir -p " .. directory)
+    local real_decode = u.base64_decode
+    local calls = 0
+    u.base64_decode = function(text)
+      calls = calls + 1
+      return real_decode(text)
+    end
+    local op = image_op()
+    assert.is_true(direct.prepare_image(op, directory))
+    assert.are.equal(1, calls)
+    local again = image_op()
+    assert.is_true(direct.prepare_image(again, directory))
+    assert.are.equal(1, calls)
+    assert.are.equal(op.image_path, again.image_path)
+    assert.are.equal(7, again.image_width)
+    assert.are.equal(5, again.image_height)
+    os.remove(op.image_path)
+    local third = image_op()
+    assert.is_true(direct.prepare_image(third, directory))
+    assert.are.equal(2, calls)
+    assert.are.equal(png_data, read(third.image_path))
+    u.base64_decode = real_decode
+    return os.execute("rm -rf " .. directory)
+  end)
   it("conserve un PDF/JP2 avec masque sans créer de PNG temporaire", function()
     local handle = assert(io.open("spec/fixtures/lettrine-jpx-smask.pdf", "rb"))
     local pdf_data = handle:read("*a")

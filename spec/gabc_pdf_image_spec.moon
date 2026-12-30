@@ -107,6 +107,10 @@ describe "gabc_pdf_image", ->
          assert.are.same { [rightmost(2)]: true }, mask.rows[2]
          assert.are.same { [W]: true }, mask.rows[5]
          assert.are.same { [rightmost(H)]: true }, mask.rows[H]
+         assert.are.equal 0, mask.rightmosts[1]
+         assert.are.equal rightmost(2), mask.rightmosts[2]
+         assert.are.equal W, mask.rightmosts[5]
+         assert.are.equal rightmost(H), mask.rightmosts[H]
 
       it "keeps width, height and band_rightmosts (lines 1 to 4) for every PNG filter", ->
          reference = old_mask!

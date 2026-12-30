@@ -586,15 +586,19 @@ decode_png_mask = function(data, mask_options)
     local stride = math.floor((width * bits + 7) / 8)
     local bpp = math.max(1, math.floor((bits + 7) / 8))
     local rows_mask = { }
+    local rightmosts = { }
     local ok, stream_err = each_unfiltered_line(raw, height, stride, bpp, function(row, y)
       local sparse = { }
+      local rightmost = 0
       for x = width, 1, -1 do
         if row[(x - 1) * channels + channels] >= threshold then
           sparse[x] = true
+          rightmost = x
           break
         end
       end
       rows_mask[y] = sparse
+      rightmosts[y] = rightmost
     end)
     if not (ok) then
       return nil, stream_err
@@ -602,7 +606,8 @@ decode_png_mask = function(data, mask_options)
     return {
       width = width,
       height = height,
-      rows = rows_mask
+      rows = rows_mask,
+      rightmosts = rightmosts
     }
   end
   local rows, rows_err = png_mask_rows(chunks, width, height, channels, depth)
@@ -638,34 +643,64 @@ base64 = function(data)
   end
   return table.concat(out)
 end
-local BASE64_VALUES = { }
+local BASE64_BYTE_VALUES = { }
 for index = 1, #BASE64 do
-  BASE64_VALUES[BASE64:sub(index, index)] = index - 1
+  BASE64_BYTE_VALUES[BASE64:byte(index)] = index - 1
 end
 local base64_decode
 base64_decode = function(text)
   local data = tostring(text or ""):gsub("%s", "")
   data = data:gsub("=+$", "")
   local out = { }
-  local buffer, bits = 0, 0
-  for index = 1, #data do
-    local value = BASE64_VALUES[data:sub(index, index)]
-    if not (value) then
+  local block = { }
+  local length = #data
+  local full = length - length % 4
+  local position = 1
+  while position <= full do
+    local block_last = math.min(full - 3, position + 4092)
+    for i = position, block_last, 4 do
+      local a, b, c, d = data:byte(i, i + 3)
+      local va, vb = BASE64_BYTE_VALUES[a], BASE64_BYTE_VALUES[b]
+      local vc, vd = BASE64_BYTE_VALUES[c], BASE64_BYTE_VALUES[d]
+      if not (va and vb and vc and vd) then
+        return nil, "invalid base64 character"
+      end
+      local n = va * 262144 + vb * 4096 + vc * 64 + vd
+      block[#block + 1] = string.char(math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256)
+    end
+    out[#out + 1] = table.concat(block)
+    block = { }
+    position = block_last + 4
+  end
+  local remaining = length - full
+  if remaining > 0 then
+    local a, b, c = data:byte(full + 1, length)
+    local va = BASE64_BYTE_VALUES[a]
+    if not (va) then
       return nil, "invalid base64 character"
     end
-    buffer = buffer * 64 + value
-    bits = bits + 6
-    if bits >= 8 then
-      bits = bits - 8
-      out[#out + 1] = string.char(math.floor(buffer / 2 ^ bits) % 256)
-      buffer = buffer % 2 ^ bits
+    if remaining == 1 then
+      return nil, "truncated base64"
     end
-  end
-  if bits >= 6 then
-    return nil, "truncated base64"
-  end
-  if bits > 0 and buffer ~= 0 then
-    return nil, "non-zero base64 padding"
+    local vb = BASE64_BYTE_VALUES[b]
+    if not (vb) then
+      return nil, "invalid base64 character"
+    end
+    if remaining == 2 then
+      if vb % 16 ~= 0 then
+        return nil, "non-zero base64 padding"
+      end
+      out[#out + 1] = string.char(va * 4 + math.floor(vb / 16))
+    else
+      local vc = BASE64_BYTE_VALUES[c]
+      if not (vc) then
+        return nil, "invalid base64 character"
+      end
+      if vc % 4 ~= 0 then
+        return nil, "non-zero base64 padding"
+      end
+      out[#out + 1] = string.char(va * 4 + math.floor(vb / 16), (vb % 16) * 16 + math.floor(vc / 4))
+    end
   end
   return table.concat(out)
 end

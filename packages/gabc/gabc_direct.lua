@@ -13,6 +13,8 @@ local PNG_URI = "data:image/png;base64,"
 local PDF_URI = "data:application/pdf;base64,"
 local music_store = nil
 local music_store_directory = nil
+local prepared_image_key = nil
+local prepared_image = nil
 local music_store_for
 music_store_for = function(directory)
   if not (music_store and music_store_directory == directory) then
@@ -1001,6 +1003,12 @@ prepare_image = function(op, directory)
   else
     return nil, "unreadable image: unsupported data URI"
   end
+  if prepared_image and prepared_image_key == directory .. extension and prepared_image.href == op.href and file_exists(prepared_image.path) then
+    op.image_path = prepared_image.path
+    op.image_width = prepared_image.width
+    op.image_height = prepared_image.height
+    return true
+  end
   local data, err = gabc_util.base64_decode(payload)
   if not (data) then
     return nil, "unreadable image: " .. tostring(err)
@@ -1019,6 +1027,13 @@ prepare_image = function(op, directory)
   op.image_path = path
   op.image_width = size.width
   op.image_height = size.height
+  prepared_image_key = directory .. extension
+  prepared_image = {
+    href = op.href,
+    path = path,
+    width = size.width,
+    height = size.height
+  }
   return true
 end
 local direct_slice

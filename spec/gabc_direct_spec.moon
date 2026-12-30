@@ -92,6 +92,32 @@ describe "gabc_direct.prepare_image", ->
       assert.are.equal op.image_path, again.image_path
       assert.are.equal "sentinelle", read again.image_path
 
+   it "ne décode base64 qu'une fois pour deux opérations portant la même image", ->
+      directory = "tmp/spec-direct-image-once"
+      os.execute "mkdir -p " .. directory
+      real_decode = u.base64_decode
+      calls = 0
+      u.base64_decode = (text) ->
+         calls += 1
+         real_decode text
+      op = image_op!
+      assert.is_true direct.prepare_image op, directory
+      assert.are.equal 1, calls
+      again = image_op!
+      assert.is_true direct.prepare_image again, directory
+      assert.are.equal 1, calls
+      assert.are.equal op.image_path, again.image_path
+      assert.are.equal 7, again.image_width
+      assert.are.equal 5, again.image_height
+      -- Fichier disparu : file_exists le voit, l'image est recodée et réécrite.
+      os.remove op.image_path
+      third = image_op!
+      assert.is_true direct.prepare_image third, directory
+      assert.are.equal 2, calls
+      assert.are.equal png_data, read third.image_path
+      u.base64_decode = real_decode
+      os.execute "rm -rf " .. directory
+
    it "conserve un PDF/JP2 avec masque sans créer de PNG temporaire", ->
       handle = assert io.open "spec/fixtures/lettrine-jpx-smask.pdf", "rb"
       pdf_data = handle\read "*a"

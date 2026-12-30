@@ -335,6 +335,31 @@ describe "gabc_util.base64", ->
       assert.are.equal "Zm9vYmE=", u.base64 "fooba"
       assert.are.equal "Zm9vYmFy", u.base64 "foobar"
 
+-- Former per-character decoder, kept as the oracle for the block decoder.
+reference_base64_decode = (text) ->
+   alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+   values = {}
+   for index = 1, #alphabet
+      values[alphabet\sub index, index] = index - 1
+   data = tostring(text or "")\gsub "%s", ""
+   data = data\gsub "=+$", ""
+   out = {}
+   buffer, bits = 0, 0
+   for index = 1, #data
+      value = values[data\sub index, index]
+      return nil, "invalid base64 character" unless value
+      buffer = buffer * 64 + value
+      bits += 6
+      if bits >= 8
+         bits -= 8
+         out[#out + 1] = string.char math.floor(buffer / 2 ^ bits) % 256
+         buffer = buffer % 2 ^ bits
+   if bits >= 6
+      return nil, "truncated base64"
+   if bits > 0 and buffer != 0
+      return nil, "non-zero base64 padding"
+   table.concat out
+
 describe "gabc_util.base64_decode", ->
    it "decodes the RFC 4648 vectors, padding or not", ->
       assert.are.equal "", u.base64_decode ""
@@ -363,6 +388,45 @@ describe "gabc_util.base64_decode", ->
       value, err = u.base64_decode "Zh=="
       assert.is_nil value
       assert.are.equal "non-zero base64 padding", err
+
+   it "matches the former decoder for lengths 0 to 10, padding or not, with whitespace", ->
+      for length = 0, 10
+         for seed = 0, 2
+            data = ""
+            for i = 1, length
+               data = data .. string.char((i * 37 + seed * 61 + length * 17) % 256)
+            encoded = u.base64 data
+            candidates = {
+               encoded
+               encoded\gsub("=+$", "")
+               " \n" .. encoded\sub(1, 2) .. " \t" .. encoded\sub(3) .. "\n"
+            }
+            for candidate in *candidates
+               got, got_err = u.base64_decode candidate
+               want, want_err = reference_base64_decode candidate
+               assert.are.equal want, got
+               assert.are.equal want_err, got_err
+               assert.are.equal data, got
+      -- Several blocks (4096 characters each) against the oracle.
+      large = {}
+      for i = 1, 10000
+         large[#large + 1] = string.char((i * 31) % 256)
+      large = table.concat large
+      assert.are.equal large, u.base64_decode(u.base64 large)
+      assert.are.equal reference_base64_decode(u.base64 large), u.base64_decode(u.base64 large)
+
+   it "matches the former decoder on every error case", ->
+      cases = {
+         "!", "Zm9v!", "Zm9vY", "Z", "Zh", "Zh==", "Zm9", "Zm9=", "Zm9vYQ",
+         "Zm9vYR==", "Zm9=YQ==", "=Zm9v", "Zg==Zg==", "====", "Zg===",
+         "Z===", "Zm9v====", "Zm*v", "Zm9v\n!", "Zg = =!", "====!", "A",
+         "AB", "AC", "AD", "AAA", "AAB", "AAC", "AAD", "Zm9vYQ==", "Zm9vYR"
+      }
+      for candidate in *cases
+         got, got_err = u.base64_decode candidate
+         want, want_err = reference_base64_decode candidate
+         assert.are.equal want, got, candidate
+         assert.are.equal want_err, got_err, candidate
 
 describe "gabc_util.pad_svg_right", ->
    it "widens the width and the viewBox on the right", ->
@@ -654,6 +718,7 @@ describe "gabc_util.decode_png_mask (nominal)", ->
             mask, err = png_mask 4, 5, color, rows, filter
             assert.is_nil err
             assert.are.same sparse, mask.rows
+            assert.are.same { 0, 4, 3, 0, 4 }, mask.rightmosts
             for lines = 1, 4
                expected_bands = dropcap.band_rightmosts(old_mask, lines)
                assert.are.same expected_bands, dropcap.band_rightmosts(mask, lines)
