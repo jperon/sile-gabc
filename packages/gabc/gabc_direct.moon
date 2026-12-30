@@ -486,9 +486,8 @@ shape_text = (op) ->
          -- Letter spacing: pango adds it to every glyph advance.
          spacing = (op.letter_spacing or 0) * DIRECT_SCALE
          for item in *text_run.items
-            if spacing != 0
-               item.width += spacing
-               item.glyphAdvance += spacing
+            -- glyphAdvance stays the font's advance: the drawing compares both.
+            item.width += spacing if spacing != 0
             -- Layout positions are in SVG user units; the shaped width is in
             -- points.
             text_run.width += item.width / DIRECT_SCALE
@@ -580,11 +579,13 @@ draw_text_run = (text_run, pen_x, pen_y, x0, y0, scale) ->
          y0 + DIRECT_SCALE * pen_y
       -- One string for a whole group: SILE's outputter pushes and pops a
       -- colour around every string it draws, so fewer strings also means
-      -- fewer colour changes. Per-glyph offsets (rare) need the item path.
+      -- fewer colour changes. That string advances by the font's own widths:
+      -- kerning, letter spacing and offsets need the item path, as in SILE's
+      -- shaper (preAddNodes).
       simple = true
       codes = {}
       for item in *group.items
-         if (item.x_offset or 0) != 0 or (item.y_offset or 0) != 0
+         if (item.x_offset or 0) != 0 or (item.y_offset or 0) != 0 or item.width != item.glyphAdvance
             simple = false
          codes[#codes + 1] = item.gid
       if simple

@@ -864,7 +864,7 @@ return describe("gabc_direct.draw_text_run", function()
     assert.near(200 + 0.75 * 20, cursors[2].y, 1e-9)
     return assert.near(200 + 0.75 * 20, cursors[3].y, 1e-9)
   end)
-  return it("retrouve la couleur d'un item de repli à index relatif", function()
+  it("retrouve la couleur d'un item de repli à index relatif", function()
     local calls = { }
     local real = _G.SILE
     _G.SILE = {
@@ -988,5 +988,75 @@ return describe("gabc_direct.draw_text_run", function()
     assert.is_true(is_color(colors_seen[1], 1, 0, 0))
     assert.is_true(is_color(colors_seen[2], 0, 1, 0))
     return assert.is_true(is_color(colors_seen[3], 0, 0, 1))
+  end)
+  return it("dessine glyphe par glyphe un texte crénelé", function()
+    local boxes = { }
+    local real = _G.SILE
+    local noop
+    noop = function() end
+    _G.SILE = {
+      shaper = {
+        _name = "harfbuzz"
+      },
+      types = {
+        color = function(c)
+          return c
+        end
+      },
+      outputter = {
+        setFont = noop,
+        setColor = noop,
+        setCursor = noop,
+        drawHbox = function(_, spec, width)
+          boxes[#boxes + 1] = {
+            spec = spec,
+            width = width
+          }
+        end
+      }
+    }
+    local draw
+    draw = function(width)
+      return direct.draw_text_run({
+        options = {
+          family = "Minion"
+        },
+        text = "Tr",
+        colors = {
+          {
+            0,
+            0,
+            0
+          }
+        },
+        items = {
+          {
+            gid = 53,
+            glyphAdvance = 6.3,
+            width = width,
+            index = 0,
+            text = "T"
+          },
+          {
+            gid = 83,
+            glyphAdvance = 3.9,
+            width = 3.9,
+            index = 1,
+            text = "r"
+          }
+        }
+      }, 0, 0, 0, 0, 1)
+    end
+    draw(5.5)
+    draw(6.3)
+    _G.SILE = real
+    assert.is_true(boxes[1].spec.complex)
+    assert.are.equal(5.5, boxes[1].spec.items[1].width)
+    assert.are.equal(6.3, boxes[1].spec.items[1].glyphAdvance)
+    assert.is_nil(boxes[2].spec.complex)
+    return assert.are.same({
+      53,
+      83
+    }, boxes[2].spec.glyphString)
   end)
 end)

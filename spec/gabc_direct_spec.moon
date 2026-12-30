@@ -550,3 +550,32 @@ describe "gabc_direct.draw_text_run", ->
       assert.is_true is_color colors_seen[1], 1, 0, 0
       assert.is_true is_color colors_seen[2], 0, 1, 0
       assert.is_true is_color colors_seen[3], 0, 0, 1
+
+   it "dessine glyphe par glyphe un texte crénelé", ->
+      boxes = {}
+      real = _G.SILE
+      noop = ->
+      _G.SILE = {
+         shaper: { _name: "harfbuzz" }
+         types: { color: (c) -> c }
+         outputter: {
+            setFont: noop, setColor: noop, setCursor: noop
+            drawHbox: (_, spec, width) -> boxes[#boxes + 1] = { :spec, :width }
+         }
+      }
+      draw = (width) ->
+         direct.draw_text_run {
+            options: { family: "Minion" }, text: "Tr", colors: { { 0, 0, 0 } }
+            items: {
+               { gid: 53, glyphAdvance: 6.3, :width, index: 0, text: "T" }
+               { gid: 83, glyphAdvance: 3.9, width: 3.9, index: 1, text: "r" }
+            }
+         }, 0, 0, 0, 0, 1
+      draw 5.5
+      draw 6.3
+      _G.SILE = real
+      assert.is_true boxes[1].spec.complex
+      assert.are.equal 5.5, boxes[1].spec.items[1].width
+      assert.are.equal 6.3, boxes[1].spec.items[1].glyphAdvance
+      assert.is_nil boxes[2].spec.complex
+      assert.are.same { 53, 83 }, boxes[2].spec.glyphString

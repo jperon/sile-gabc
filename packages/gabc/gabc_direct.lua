@@ -606,7 +606,6 @@ shape_text = function(op)
         local item = _list_0[_index_0]
         if spacing ~= 0 then
           item.width = item.width + spacing
-          item.glyphAdvance = item.glyphAdvance + spacing
         end
         text_run.width = text_run.width + (item.width / DIRECT_SCALE)
       end
@@ -739,7 +738,7 @@ draw_text_run = function(text_run, pen_x, pen_y, x0, y0, scale)
     local _list_1 = group.items
     for _index_1 = 1, #_list_1 do
       local item = _list_1[_index_1]
-      if (item.x_offset or 0) ~= 0 or (item.y_offset or 0) ~= 0 then
+      if (item.x_offset or 0) ~= 0 or (item.y_offset or 0) ~= 0 or item.width ~= item.glyphAdvance then
         simple = false
       end
       codes[#codes + 1] = item.gid
