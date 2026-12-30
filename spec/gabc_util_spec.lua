@@ -603,6 +603,38 @@ describe("gabc_util.base64", function()
     return assert.are.equal("Zm9vYmFy", u.base64("foobar"))
   end)
 end)
+local reference_base64_decode
+reference_base64_decode = function(text)
+  local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  local values = { }
+  for index = 1, #alphabet do
+    values[alphabet:sub(index, index)] = index - 1
+  end
+  local data = tostring(text or ""):gsub("%s", "")
+  data = data:gsub("=+$", "")
+  local out = { }
+  local buffer, bits = 0, 0
+  for index = 1, #data do
+    local value = values[data:sub(index, index)]
+    if not (value) then
+      return nil, "invalid base64 character"
+    end
+    buffer = buffer * 64 + value
+    bits = bits + 6
+    if bits >= 8 then
+      bits = bits - 8
+      out[#out + 1] = string.char(math.floor(buffer / 2 ^ bits) % 256)
+      buffer = buffer % 2 ^ bits
+    end
+  end
+  if bits >= 6 then
+    return nil, "truncated base64"
+  end
+  if bits > 0 and buffer ~= 0 then
+    return nil, "non-zero base64 padding"
+  end
+  return table.concat(out)
+end
 describe("gabc_util.base64_decode", function()
   it("decodes the RFC 4648 vectors, padding or not", function()
     assert.are.equal("", u.base64_decode(""))
@@ -622,7 +654,7 @@ describe("gabc_util.base64_decode", function()
     data = table.concat(data)
     return assert.are.equal(data, u.base64_decode(u.base64(data)))
   end)
-  return it("reports a bad character, a truncated group and bad padding", function()
+  it("reports a bad character, a truncated group and bad padding", function()
     local value, err = u.base64_decode("Zm9v!")
     assert.is_nil(value)
     assert.are.equal("invalid base64 character", err)
@@ -632,6 +664,79 @@ describe("gabc_util.base64_decode", function()
     value, err = u.base64_decode("Zh==")
     assert.is_nil(value)
     return assert.are.equal("non-zero base64 padding", err)
+  end)
+  it("matches the former decoder for lengths 0 to 10, padding or not, with whitespace", function()
+    for length = 0, 10 do
+      for seed = 0, 2 do
+        local data = ""
+        for i = 1, length do
+          data = data .. string.char((i * 37 + seed * 61 + length * 17) % 256)
+        end
+        local encoded = u.base64(data)
+        local candidates = {
+          encoded,
+          encoded:gsub("=+$", ""),
+          " \n" .. encoded:sub(1, 2) .. " \t" .. encoded:sub(3) .. "\n"
+        }
+        for _index_0 = 1, #candidates do
+          local candidate = candidates[_index_0]
+          local got, got_err = u.base64_decode(candidate)
+          local want, want_err = reference_base64_decode(candidate)
+          assert.are.equal(want, got)
+          assert.are.equal(want_err, got_err)
+          assert.are.equal(data, got)
+        end
+      end
+    end
+    local large = { }
+    for i = 1, 10000 do
+      large[#large + 1] = string.char((i * 31) % 256)
+    end
+    large = table.concat(large)
+    assert.are.equal(large, u.base64_decode(u.base64(large)))
+    return assert.are.equal(reference_base64_decode(u.base64(large)), u.base64_decode(u.base64(large)))
+  end)
+  return it("matches the former decoder on every error case", function()
+    local cases = {
+      "!",
+      "Zm9v!",
+      "Zm9vY",
+      "Z",
+      "Zh",
+      "Zh==",
+      "Zm9",
+      "Zm9=",
+      "Zm9vYQ",
+      "Zm9vYR==",
+      "Zm9=YQ==",
+      "=Zm9v",
+      "Zg==Zg==",
+      "====",
+      "Zg===",
+      "Z===",
+      "Zm9v====",
+      "Zm*v",
+      "Zm9v\n!",
+      "Zg = =!",
+      "====!",
+      "A",
+      "AB",
+      "AC",
+      "AD",
+      "AAA",
+      "AAB",
+      "AAC",
+      "AAD",
+      "Zm9vYQ==",
+      "Zm9vYR"
+    }
+    for _index_0 = 1, #cases do
+      local candidate = cases[_index_0]
+      local got, got_err = u.base64_decode(candidate)
+      local want, want_err = reference_base64_decode(candidate)
+      assert.are.equal(want, got, candidate)
+      assert.are.equal(want_err, got_err, candidate)
+    end
   end)
 end)
 describe("gabc_util.pad_svg_right", function()
@@ -1149,6 +1254,13 @@ describe("gabc_util.decode_png_mask (nominal)", function()
         local mask, err = png_mask(4, 5, color, rows, filter)
         assert.is_nil(err)
         assert.are.same(sparse, mask.rows)
+        assert.are.same({
+          0,
+          4,
+          3,
+          0,
+          4
+        }, mask.rightmosts)
         for lines = 1, 4 do
           local expected_bands = dropcap.band_rightmosts(old_mask, lines)
           assert.are.same(expected_bands, dropcap.band_rightmosts(mask, lines))

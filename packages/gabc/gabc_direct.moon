@@ -37,6 +37,12 @@ PDF_URI = "data:application/pdf;base64,"
 music_store = nil
 music_store_directory = nil
 
+-- Dernière image préparée (clé directory..extension, puis href) : son
+-- décodage base64 ne se refait pas à chaque tranche, et seule elle est
+-- gardée pour ne pas retenir les images des autres pièces.
+prepared_image_key = nil
+prepared_image = nil
+
 music_store_for = (directory) ->
    unless music_store and music_store_directory == directory
       music_store = gabc_musicfont.Store.new {
@@ -772,6 +778,12 @@ prepare_image = (op, directory) ->
       read_size = gabc_pdf_image.size
    else
       return nil, "unreadable image: unsupported data URI"
+   if prepared_image and prepared_image_key == directory .. extension and
+         prepared_image.href == op.href and file_exists prepared_image.path
+      op.image_path = prepared_image.path
+      op.image_width = prepared_image.width
+      op.image_height = prepared_image.height
+      return true
    data, err = gabc_util.base64_decode payload
    return nil, "unreadable image: " .. tostring(err) unless data
    size, size_err = read_size data
@@ -784,6 +796,8 @@ prepare_image = (op, directory) ->
    op.image_path = path
    op.image_width = size.width
    op.image_height = size.height
+   prepared_image_key = directory .. extension
+   prepared_image = { href: op.href, path: path, width: size.width, height: size.height }
    true
 
 -- The operations one slice shows: its window of the piece, or nil and the

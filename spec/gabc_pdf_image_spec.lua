@@ -118,9 +118,13 @@ return describe("gabc_pdf_image", function()
       assert.are.same({
         [W] = true
       }, mask.rows[5])
-      return assert.are.same({
+      assert.are.same({
         [rightmost(H)] = true
       }, mask.rows[H])
+      assert.are.equal(0, mask.rightmosts[1])
+      assert.are.equal(rightmost(2), mask.rightmosts[2])
+      assert.are.equal(W, mask.rightmosts[5])
+      return assert.are.equal(rightmost(H), mask.rightmosts[H])
     end)
     return it("keeps width, height and band_rightmosts (lines 1 to 4) for every PNG filter", function()
       local reference = old_mask()
