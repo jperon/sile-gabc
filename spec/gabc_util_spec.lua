@@ -1,4 +1,5 @@
 local u = require("gabc_util")
+local dropcap = require("gabc_dropcap")
 local fails
 fails = function(f)
   local ok, err = pcall(f)
@@ -881,7 +882,11 @@ end
 local png_mask
 png_mask = function(width, height, color, rows, filter, mask_options)
   local bpp
-  if color == 2 then
+  if color == 6 then
+    bpp = 4
+  elseif color == 4 then
+    bpp = 2
+  elseif color == 2 then
     bpp = 3
   else
     bpp = 1
@@ -1025,6 +1030,132 @@ describe("gabc_util.decode_png_mask (nominal)", function()
       }
     }, opened.rows)
   end)
+  it("unfilter_png keeps bpp 3 and 4 through every filter", function()
+    local rows3 = {
+      {
+        10,
+        20,
+        30,
+        40,
+        50,
+        60
+      },
+      {
+        255,
+        0,
+        128,
+        7,
+        99,
+        3
+      }
+    }
+    local rows4 = {
+      {
+        10,
+        20,
+        30,
+        40,
+        50,
+        60,
+        70,
+        80
+      },
+      {
+        255,
+        0,
+        128,
+        7,
+        99,
+        3,
+        200,
+        42
+      }
+    }
+    for filter = 0, 4 do
+      assert.are.same(rows3, u.unfilter_png(filter_rows(rows3, 3, filter), 2, 6, 3))
+      assert.are.same(rows4, u.unfilter_png(filter_rows(rows4, 4, filter), 2, 8, 4))
+    end
+  end)
+  it("streams 8-bit alpha without opening into sparse rows, keeping the old bands", function()
+    local alphas = {
+      {
+        0,
+        0,
+        0,
+        0
+      },
+      {
+        255,
+        255,
+        255,
+        255
+      },
+      {
+        255,
+        0,
+        200,
+        10
+      },
+      {
+        0,
+        0,
+        0,
+        127
+      },
+      {
+        10,
+        20,
+        30,
+        255
+      }
+    }
+    local old_mask = dropcap.mask_from_coverage(alphas, 4, 5, 128)
+    local sparse = {
+      { },
+      {
+        [4] = true
+      },
+      {
+        [3] = true
+      },
+      { },
+      {
+        [4] = true
+      }
+    }
+    local _list_0 = {
+      6,
+      4
+    }
+    for _index_0 = 1, #_list_0 do
+      local color = _list_0[_index_0]
+      local rows = { }
+      for _, line in ipairs(alphas) do
+        local bytes = { }
+        for _, alpha in ipairs(line) do
+          if color == 6 then
+            bytes[#bytes + 1] = 10
+            bytes[#bytes + 1] = 20
+            bytes[#bytes + 1] = 30
+            bytes[#bytes + 1] = alpha
+          else
+            bytes[#bytes + 1] = 128
+            bytes[#bytes + 1] = alpha
+          end
+        end
+        rows[#rows + 1] = bytes
+      end
+      for filter = 0, 4 do
+        local mask, err = png_mask(4, 5, color, rows, filter)
+        assert.is_nil(err)
+        assert.are.same(sparse, mask.rows)
+        for lines = 1, 4 do
+          local expected_bands = dropcap.band_rightmosts(old_mask, lines)
+          assert.are.same(expected_bands, dropcap.band_rightmosts(mask, lines))
+        end
+      end
+    end
+  end)
   it("decodes palette, alpha and 16-bit variants", function()
     local data = png(chunk("IHDR", ihdr(2, 1, 8, 3)), chunk("PLTE", string.char(0, 0, 0, 255, 255, 255)), chunk("tRNS", string.char(255, 0)), chunk("IDAT", "\0" .. string.char(0, 1)), chunk("IEND", ""))
     local mask, err = u.decode_png_mask(data)
@@ -1040,8 +1171,7 @@ describe("gabc_util.decode_png_mask (nominal)", function()
     assert.is_nil(err)
     assert.are.same({
       {
-        true,
-        false
+        [1] = true
       }
     }, mask.rows)
     data = png(chunk("IHDR", ihdr(2, 1, 8, 4)), chunk("IDAT", "\0" .. string.char(0, 255, 200, 10)), chunk("IEND", ""))
@@ -1049,8 +1179,7 @@ describe("gabc_util.decode_png_mask (nominal)", function()
     assert.is_nil(err)
     assert.are.same({
       {
-        true,
-        false
+        [1] = true
       }
     }, mask.rows)
     data = png(chunk("IHDR", ihdr(2, 1, 16, 0)), chunk("IDAT", "\0" .. string.char(10, 0, 200, 0)), chunk("IEND", ""))

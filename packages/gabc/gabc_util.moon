@@ -207,36 +207,93 @@ paeth = (a, b, c) ->
       return b
    c
 
+-- Undo the filter of one scanline of `raw` starting at `position` (on its
+-- filter byte) into `row`, against the already unfiltered `previous` line.
+-- Returns the position after the line, or nil and an error message. Bytes
+-- are read in blocks of at most 256, with one loop per filter type.
+unfilter_line = (raw, position, stride, bpp, previous, row) ->
+   filter = raw\byte position
+   unless filter
+      return nil, "truncated PNG data"
+   position += 1
+   if filter == 0
+      for start = 1, stride, 256
+         stop = math.min stride, start + 255
+         bytes = { raw\byte(position + start - 1, position + stop - 1) }
+         if #bytes < stop - start + 1
+            return nil, "truncated PNG data"
+         for i = start, stop
+            row[i] = bytes[i - start + 1]
+   elseif filter == 1
+      for start = 1, stride, 256
+         stop = math.min stride, start + 255
+         bytes = { raw\byte(position + start - 1, position + stop - 1) }
+         if #bytes < stop - start + 1
+            return nil, "truncated PNG data"
+         for i = start, stop
+            left = i > bpp and row[i - bpp] or 0
+            row[i] = (bytes[i - start + 1] + left) % 256
+   elseif filter == 2
+      for start = 1, stride, 256
+         stop = math.min stride, start + 255
+         bytes = { raw\byte(position + start - 1, position + stop - 1) }
+         if #bytes < stop - start + 1
+            return nil, "truncated PNG data"
+         for i = start, stop
+            row[i] = (bytes[i - start + 1] + (previous[i] or 0)) % 256
+   elseif filter == 3
+      for start = 1, stride, 256
+         stop = math.min stride, start + 255
+         bytes = { raw\byte(position + start - 1, position + stop - 1) }
+         if #bytes < stop - start + 1
+            return nil, "truncated PNG data"
+         for i = start, stop
+            left = i > bpp and row[i - bpp] or 0
+            row[i] = (bytes[i - start + 1] + math.floor((left + (previous[i] or 0)) / 2)) % 256
+   elseif filter == 4
+      for start = 1, stride, 256
+         stop = math.min stride, start + 255
+         bytes = { raw\byte(position + start - 1, position + stop - 1) }
+         if #bytes < stop - start + 1
+            return nil, "truncated PNG data"
+         for i = start, stop
+            left = i > bpp and row[i - bpp] or 0
+            up = previous[i] or 0
+            upleft = i > bpp and previous[i - bpp] or 0
+            p = left + up - upleft
+            pa, pb, pc = math.abs(p - left), math.abs(p - up), math.abs(p - upleft)
+            predictor = if pa <= pb and pa <= pc then left elseif pb <= pc then up else upleft
+            row[i] = (bytes[i - start + 1] + predictor) % 256
+   elseif stride > 0
+      if not raw\byte position
+         return nil, "truncated PNG data"
+      return nil, "unknown PNG filter " .. filter
+   position + stride
+
+-- Call fn(row, y) for every unfiltered scanline of `raw`, keeping only the
+-- previous and current lines (two reused tables; fn must not retain row).
+-- Returns true, or nil and an error message.
+each_unfiltered_line = (raw, height, stride, bpp, fn) ->
+   position = 1
+   previous = {}
+   row = {}
+   for y = 1, height
+      position, err = unfilter_line raw, position, stride, bpp, previous, row
+      unless position
+         return nil, err
+      fn row, y
+      previous, row = row, previous
+   true
+
 -- Undo the per-scanline filters; rows[y] is an array of bytes.
 unfilter_png = (raw, height, stride, bpp) ->
    rows = {}
    position = 1
    previous = {}
    for y = 1, height
-      filter = raw\byte position
-      position = position + 1
-      if not filter
-         return nil, "truncated PNG data"
       row = {}
-      for i = 1, stride
-         byte = raw\byte position
-         position = position + 1
-         if not byte
-            return nil, "truncated PNG data"
-         left = i > bpp and row[i - bpp] or 0
-         up = previous[i] or 0
-         upleft = i > bpp and previous[i - bpp] or 0
-         if filter == 1
-            byte = (byte + left) % 256
-         elseif filter == 2
-            byte = (byte + up) % 256
-         elseif filter == 3
-            byte = (byte + math.floor((left + up) / 2)) % 256
-         elseif filter == 4
-            byte = (byte + paeth(left, up, upleft)) % 256
-         elseif filter != 0
-            return nil, "unknown PNG filter " .. filter
-         row[i] = byte
+      position, err = unfilter_line raw, position, stride, bpp, previous, row
+      return nil, err unless position
       rows[y] = row
       previous = row
    rows
@@ -356,9 +413,9 @@ png_mask_header = (chunks) ->
       return nil, "interlaced PNG unsupported"
    { width: width, height: height, depth: depth, color: color }
 
--- Inflated and unfiltered scanlines of the PNG image data, or nil and an
+-- Inflated (still filtered) scanlines of the PNG image data, or nil and an
 -- error message.
-png_mask_rows = (chunks, width, height, channels, depth) ->
+png_inflated = (chunks) ->
    compressed = table.concat chunks.IDAT or {}
    if #compressed == 0
       return nil, "missing PNG image data"
@@ -369,6 +426,13 @@ png_mask_rows = (chunks, width, height, channels, depth) ->
    raw, inflated = inflate compressed, "finish"
    if not inflated or not raw
       return nil, "corrupt PNG image data"
+   raw
+
+-- Inflated and unfiltered scanlines of the PNG image data, or nil and an
+-- error message.
+png_mask_rows = (chunks, width, height, channels, depth) ->
+   raw, inflate_err = png_inflated chunks
+   return nil, inflate_err unless raw
    bits = channels * depth
    stride = math.floor((width * bits + 7) / 8)
    bpp = math.max(1, math.floor((bits + 7) / 8))
@@ -436,13 +500,31 @@ decode_png_mask = (data, mask_options) ->
       return nil, "unsupported PNG colour type " .. tostring(color)
    if depth != 8 and depth != 16 and not (color == 0 or color == 3)
       return nil, "unsupported PNG bit depth " .. tostring(depth)
+   threshold = mask_options and mask_options.threshold or 128
+   opening = mask_options and mask_options.opening or 0
+   -- 8-bit alpha without opening: stream the lines and keep, per line, only
+   -- the rightmost ink point (all the engine reads, via band_rightmosts).
+   if depth == 8 and (color == 4 or color == 6) and not (opening and opening > 0)
+      raw, raw_err = png_inflated chunks
+      return nil, raw_err unless raw
+      bits = channels * depth
+      stride = math.floor((width * bits + 7) / 8)
+      bpp = math.max(1, math.floor((bits + 7) / 8))
+      rows_mask = {}
+      ok, stream_err = each_unfiltered_line raw, height, stride, bpp, (row, y) ->
+         sparse = {}
+         for x = width, 1, -1
+            if row[(x - 1) * channels + channels] >= threshold
+               sparse[x] = true
+               break
+         rows_mask[y] = sparse
+      return nil, stream_err unless ok
+      return { width: width, height: height, rows: rows_mask }
    rows, rows_err = png_mask_rows chunks, width, height, channels, depth
    return nil, rows_err unless rows
    palette, transparency = png_palette chunks
    coverage = png_coverage rows, width, height, color, depth, palette, transparency
-   mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height,
-      mask_options and mask_options.threshold or 128)
-   opening = mask_options and mask_options.opening or 0
+   mask = require("gabc_dropcap").mask_from_coverage(coverage, width, height, threshold)
    rows_mask = mask.rows
    if opening and opening > 0
       rows_mask = open_mask rows_mask, width, height, opening * height
@@ -659,6 +741,8 @@ M.u32 = u32
 M.png_chunks = png_chunks
 M.paeth = paeth
 M.unfilter_png = unfilter_png
+M.unfilter_line = unfilter_line
+M.each_unfiltered_line = each_unfiltered_line
 M.png_sample = png_sample
 M.png_size = png_size
 M.scaled_sample = scaled_sample
